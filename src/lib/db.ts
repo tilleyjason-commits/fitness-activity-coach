@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { describeFunctionsInvokeError } from './macro-errors';
+import { encodeMealPhoto } from './meal-photo';
 import { storedFromUnits, unitsFromStored, type UnitSystem } from './units';
 import type { RuleResult } from './evaluate';
 import type {
@@ -358,6 +359,33 @@ export async function calculateMacros(
   if (error) throw new Error(await describeFunctionsInvokeError(error));
   if (!data || !Array.isArray(data.foods)) {
     throw new Error('Macro calculator returned an unexpected response.');
+  }
+  return data;
+}
+
+/** Analyze a photo for the same account that selected it, without persisting the image. */
+export async function calculatePhotoMacros(
+  file: File,
+  mealSlot: MealSlot,
+  userId: string,
+  signal: AbortSignal,
+): Promise<MacrosFromAI> {
+  signal.throwIfAborted();
+  const photo = await encodeMealPhoto(file);
+  signal.throwIfAborted();
+  const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+  signal.throwIfAborted();
+  if (sessionError || session?.user.id !== userId || !session.access_token) {
+    throw new Error('Sign in again to analyze a photo, or add food manually.');
+  }
+  const { data, error } = await supabase.functions.invoke<MacrosFromAI>('calculate-macros', {
+    body: { photo, meal_slot: mealSlot },
+    headers: { Authorization: `Bearer ${session.access_token}` },
+    signal,
+  });
+  if (error) throw new Error(await describeFunctionsInvokeError(error));
+  if (!data || !Array.isArray(data.foods) || data.foods.length === 0) {
+    throw new Error('No foods were returned. Try another photo or add food manually.');
   }
   return data;
 }

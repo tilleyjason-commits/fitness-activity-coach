@@ -68,6 +68,8 @@ export interface MacroHandlerDeps {
   consumeRateLimit: (userId: string, authHeader: string) => Promise<RateLimitDecision>;
   /** Primary provider (OpenRouter). */
   callPrimaryProvider: (description: string, mealSlot: MealSlot) => Promise<ProviderAttempt>;
+  /** Photo requests go only to OpenRouter. */
+  callPhotoProvider: (photo: string, mealSlot: MealSlot) => Promise<ProviderAttempt>;
   /**
    * Fallback provider (NVIDIA). Return null when the fallback key is not
    * configured so the handler can report a clear dual-failure.
@@ -78,6 +80,46 @@ export interface MacroHandlerDeps {
 }
 
 export const MAX_REQUEST_BYTES = 16_384;
+const MAX_PHOTO_REQUEST_BYTES = 1_400_000;
+const MAX_JPEG_BYTES = 1_000_000;
+const JPEG_PREFIX = 'data:image/jpeg;base64,';
+
+type MacroInput = { description: string } | { photo: string };
+
+async function readBoundedBody(req: Request) {
+  if (Number(req.headers.get('Content-Length')) > MAX_PHOTO_REQUEST_BYTES || !req.body) {
+    throw new Error('Request is empty or too large.');
+  }
+  const reader = req.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let bytes = 0;
+  let text = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_PHOTO_REQUEST_BYTES) throw new Error('Request is too large.');
+      text += decoder.decode(value, { stream: true });
+    }
+    return { text: text + decoder.decode(), bytes };
+  } catch (error) {
+    void reader.cancel().catch(() => undefined);
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function isBoundedJpeg(value: unknown): value is string {
+  if (typeof value !== 'string' || !value.startsWith(JPEG_PREFIX)) return false;
+  const encoded = value.slice(JPEG_PREFIX.length);
+  if (encoded.length % 4 !== 0 || encoded.length > Math.ceil(MAX_JPEG_BYTES / 3) * 4 ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return false;
+  const bytes = atob(encoded);
+  return bytes.length >= 4 && bytes.length <= MAX_JPEG_BYTES &&
+    bytes.startsWith('\xff\xd8\xff') && bytes.endsWith('\xff\xd9');
+}
 export const MAX_DESCRIPTION_CHARS = 2_000;
 export const MAX_FOODS = 25;
 const MAX_FOOD_NAME_CHARS = 120;
@@ -177,7 +219,7 @@ export function normalizeFoods(raw: unknown): AIFood[] {
   });
 }
 
-export function parseProviderCompletion(providerRes: Response): Promise<{ foods: AIFood[]; meal_total: { calories: number; protein_g: number; carbs_g: number; fat_g: number } }> {
+export function parseProviderCompletion(providerRes: Response, allowEmpty = false): Promise<{ foods: AIFood[]; meal_total: { calories: number; protein_g: number; carbs_g: number; fat_g: number } }> {
   return providerRes.json().then((completion) => {
     const payload = completion as {
       choices?: {
@@ -197,7 +239,9 @@ export function parseProviderCompletion(providerRes: Response): Promise<{ foods:
     if (!content) throw new Error('Empty completion from model');
 
     const parsed = JSON.parse(extractJson(content)) as { foods?: unknown };
-    const foods = normalizeFoods(parsed.foods);
+    const foods = allowEmpty && Array.isArray(parsed.foods) && parsed.foods.length === 0
+      ? []
+      : normalizeFoods(parsed.foods);
 
     const meal_total = foods.reduce(
       (acc, food) => ({
@@ -226,6 +270,27 @@ function providerFailureMessage(status: number, label: string): string {
   return `${label} returned HTTP ${status}.`;
 }
 
+async function analyzePhoto(deps: MacroHandlerDeps, photo: string, mealSlot: MealSlot) {
+  let attempt: ProviderAttempt;
+  try {
+    attempt = await deps.callPhotoProvider(photo, mealSlot);
+    if (!attempt.response.ok) throw new Error();
+  } catch {
+    deps.log('calculate-macros photo provider unavailable');
+    return errorResponse(503, 'provider_unavailable', 'Photo analysis is unavailable. Retry or enter the meal manually.');
+  }
+  try {
+    const parsed = await parseProviderCompletion(attempt.response, true);
+    if (parsed.foods.length === 0) {
+      return errorResponse(422, 'no_food_detected', 'No food was detected. Try a clearer photo or enter the meal manually.');
+    }
+    return jsonResponse({ ...parsed, provider: attempt.provider, model: attempt.model, fallback: false });
+  } catch {
+    deps.log('calculate-macros photo output unparseable');
+    return errorResponse(502, 'provider_invalid_output', 'The photo estimate could not be read. Retry or enter the meal manually.');
+  }
+}
+
 export function createMacroHandler(deps: MacroHandlerDeps) {
   return async function handle(req: Request): Promise<Response> {
     if (req.method === 'OPTIONS') {
@@ -252,29 +317,31 @@ export function createMacroHandler(deps: MacroHandlerDeps) {
       }
 
       // 2. Validation. The user identity is NEVER read from the body.
-      let description: string;
+      let input: MacroInput;
       let mealSlot: MealSlot;
       try {
-        const contentLength = Number(req.headers.get('Content-Length') ?? '0');
-        if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BYTES) {
-          throw new Error(`request body exceeds ${MAX_REQUEST_BYTES} bytes`);
-        }
-        const rawBody = await req.text();
-        if (new TextEncoder().encode(rawBody).byteLength > MAX_REQUEST_BYTES) {
-          throw new Error(`request body exceeds ${MAX_REQUEST_BYTES} bytes`);
-        }
-        const body = JSON.parse(rawBody) as { description?: unknown; meal_slot?: unknown };
-        if (typeof body.description !== 'string') throw new Error('description must be a string');
-        description = body.description.trim();
+        const { text, bytes } = await readBoundedBody(req);
+        const body = JSON.parse(text) as { description?: unknown; meal_slot?: unknown; photo?: unknown };
         mealSlot = body.meal_slot as MealSlot;
-        if (!description) throw new Error('description is required');
-        if (description.length > MAX_DESCRIPTION_CHARS) {
-          throw new Error(`description must be ${MAX_DESCRIPTION_CHARS} characters or fewer`);
+        if (!MEAL_SLOTS.includes(mealSlot)) {
+          return errorResponse(400, 'invalid_request', 'Meal slot is invalid.');
         }
-        if (!MEAL_SLOTS.includes(mealSlot)) throw new Error('meal_slot is invalid');
-      } catch (e) {
-        const message = e instanceof Error ? e.message : 'Invalid request body';
-        return errorResponse(400, 'invalid_request', message);
+        if (Object.hasOwn(body, 'photo')) {
+          if (Object.hasOwn(body, 'description') || !isBoundedJpeg(body.photo)) {
+            return errorResponse(400, 'invalid_request', 'Choose one valid meal photo and try again.');
+          }
+          input = { photo: body.photo };
+        } else {
+          if (bytes > MAX_REQUEST_BYTES || Number(req.headers.get('Content-Length')) > MAX_REQUEST_BYTES ||
+              typeof body.description !== 'string' || !body.description.trim() ||
+              body.description.trim().length > MAX_DESCRIPTION_CHARS) {
+            return errorResponse(400, 'invalid_request', `Enter a description of up to ${MAX_DESCRIPTION_CHARS} characters.`);
+          }
+          input = { description: body.description.trim() };
+        }
+      } catch {
+        // JSON parse errors in some runtimes include excerpts of the photo or description.
+        return errorResponse(400, 'invalid_request', 'Request is invalid or too large.');
       }
 
       // 3. Server-enforced per-user quota (counts attempts, success or not).
@@ -291,7 +358,10 @@ export function createMacroHandler(deps: MacroHandlerDeps) {
         );
       }
 
-      // 4. OpenRouter first.
+      if ('photo' in input) return analyzePhoto(deps, input.photo, mealSlot);
+      const { description } = input;
+
+      // 4. OpenRouter first for text requests.
       let primary: ProviderAttempt | null = null;
       let primaryError = 'OpenRouter was unreachable.';
       try {
