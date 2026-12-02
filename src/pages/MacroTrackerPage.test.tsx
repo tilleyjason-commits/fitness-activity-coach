@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import MacroTrackerPage from '~/pages/MacroTrackerPage';
 import type { DailyLog, MealFood, MealLog } from '~/lib/types';
@@ -12,6 +13,7 @@ import type { DailyLog, MealFood, MealLog } from '~/lib/types';
 
 const getMealLogsMock = vi.fn();
 const getMealFoodsMock = vi.fn();
+const getRecentMealsMock = vi.fn();
 
 vi.mock('~/context/AuthContext', () => ({
   useAuth: () => ({ user: { id: 'user-1', email: 't@t.com' }, loading: false }),
@@ -21,10 +23,11 @@ vi.mock('~/lib/db', () => ({
   getMealLogs: (...args: unknown[]) => getMealLogsMock(...args),
   getMealFoods: (...args: unknown[]) => getMealFoodsMock(...args),
   getProfile: () => Promise.resolve(null),
-  getRecentMeals: () => Promise.resolve([]),
+  getRecentMeals: () => getRecentMealsMock(),
   saveMeal: vi.fn(),
   deleteMeal: vi.fn(),
   calculateMacros: vi.fn(),
+  calculatePhotoMacros: vi.fn(),
 }));
 
 const dailyLog = { id: 'dl-1' } as DailyLog;
@@ -93,8 +96,35 @@ async function mealCardRegions() {
 describe('MacroTrackerPage slot rendering', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
+    getRecentMealsMock.mockResolvedValue([]);
     getMealLogsMock.mockResolvedValue([]);
     getMealFoodsMock.mockResolvedValue([]);
+  });
+
+  it('favorites a saved meal with no description using its saved food names', async () => {
+    getMealLogsMock.mockResolvedValue([mealLog('lunch-id', 'lunch', 300, 30, 20, 10)]);
+    getMealFoodsMock.mockResolvedValue([
+      mealFood('f-1', 'lunch-id', 'Rice', 100),
+      mealFood('f-2', 'lunch-id', 'Chicken', 200),
+    ]);
+    const user = userEvent.setup();
+    render(<MemoryRouter><MacroTrackerPage /></MemoryRouter>);
+    await user.click(await screen.findByRole('button', { name: 'Save as favorite' }));
+    expect(screen.getByRole('button', { name: 'Remove from favorites' })).toHaveAttribute('aria-pressed', 'true');
+    expect(localStorage.getItem('fac-meal-favorites-v1:user-1')).toContain('Chicken + Rice');
+    await user.click(screen.getByRole('button', { name: 'Remove from favorites' }));
+    expect(screen.getByRole('button', { name: 'Save as favorite' })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('shows a recent meal with no description using its saved food names', async () => {
+    getRecentMealsMock.mockResolvedValue([{
+      log: mealLog('prior-lunch', 'lunch', 300, 30, 20, 10),
+      foods: [mealFood('f-1', 'prior-lunch', 'Chicken', 200), mealFood('f-2', 'prior-lunch', 'Rice', 100)],
+    }]);
+    render(<MemoryRouter><MacroTrackerPage /></MemoryRouter>);
+    const lunch = await screen.findByRole('region', { name: 'Lunch' });
+    expect(await within(lunch).findByRole('button', { name: 'Chicken + Rice' })).toBeVisible();
   });
 
   it('renders seven meal cards in the exact approved DOM order', async () => {

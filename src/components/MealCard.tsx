@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Clock, Loader2, Pencil, Plus, Sparkles, Star, Trash2, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Camera, Clock, ImagePlus, Loader2, Pencil, Plus, Sparkles, Star, Trash2, X } from 'lucide-react';
 import { MEAL_SLOT_ICONS, MEAL_SLOT_LABELS, MEAL_SLOT_TIMES } from '~/lib/constants';
 import { toHHMM } from '~/lib/evaluate';
 import type { FavoriteFood, MealFavorite } from '~/lib/meal-favorites';
@@ -10,6 +10,8 @@ export type MealSlotTimeMeta = { start: string; hint: string };
 type CardState = 'idle' | 'calculating' | 'results' | 'saved' | 'error';
 
 type Confidence = 'high' | 'medium' | 'low' | null;
+const MACRO_FIELDS = ['calories', 'protein_g', 'carbs_g', 'fat_g'] as const;
+type PhotoPortion = Pick<MacrosFromAI['foods'][number], (typeof MACRO_FIELDS)[number] | 'quantity' | 'unit'>;
 
 /** Editable food row — numeric fields kept as strings while typing. */
 interface FoodDraft {
@@ -21,6 +23,7 @@ interface FoodDraft {
   carbs_g: string;
   fat_g: string;
   confidence: Confidence;
+  photoPortion?: PhotoPortion;
 }
 
 export interface MealSaveInput {
@@ -54,6 +57,7 @@ interface MealCardProps {
   /** Profile-resolved slot times; defaults to the Jason baseline schedule. */
   slotTimes?: Record<MealSlot, MealSlotTimeMeta>;
   onCalculate: (description: string, slot: MealSlot) => Promise<MacrosFromAI>;
+  onCalculatePhoto?: (photo: File, slot: MealSlot, signal: AbortSignal) => Promise<MacrosFromAI>;
   onSave: (slot: MealSlot, input: MealSaveInput) => Promise<void>;
   onClear: (slot: MealSlot) => Promise<void>;
   /** Favorited meals for this slot, newest first — one-tap re-log without AI. */
@@ -78,7 +82,7 @@ function toDraft(food: MealFood): FoodDraft {
   };
 }
 
-function aiToDraft(food: MacrosFromAI['foods'][number]): FoodDraft {
+function aiToDraft(food: MacrosFromAI['foods'][number], fromPhoto = false): FoodDraft {
   return {
     food_name: food.food_name,
     quantity: String(food.quantity),
@@ -88,7 +92,34 @@ function aiToDraft(food: MacrosFromAI['foods'][number]): FoodDraft {
     carbs_g: String(food.carbs_g),
     fat_g: String(food.fat_g),
     confidence: food.confidence,
+    photoPortion: fromPhoto ? food : undefined,
   };
+}
+
+function applyDraftEdit(draft: FoodDraft, patch: Partial<FoodDraft>): FoodDraft {
+  const next = { ...draft, ...patch };
+  const portion = draft.photoPortion;
+  if (!portion || next.unit.trim().toLowerCase() !== portion.unit.trim().toLowerCase()) return next;
+  if (!next.quantity.trim()) return next;
+  const ratio = Number(next.quantity) / portion.quantity;
+  if (!Number.isFinite(ratio) || ratio <= 0) return next;
+
+  if (patch.quantity !== undefined) {
+    for (const field of MACRO_FIELDS) {
+      const precision = field === 'calories' ? 1 : 10;
+      const scaled = Math.round(portion[field] * ratio * precision) / precision;
+      if (Number.isFinite(scaled)) next[field] = String(scaled);
+    }
+  } else if (MACRO_FIELDS.some((field) => patch[field] !== undefined)) {
+    // A manual macro correction becomes the reference for that field only.
+    const updated = { ...portion };
+    for (const field of MACRO_FIELDS) {
+      const value = Number(patch[field]);
+      if (Number.isFinite(value / ratio) && value >= 0) updated[field] = value / ratio;
+    }
+    next.photoPortion = updated;
+  }
+  return next;
 }
 
 function num(value: string): number {
@@ -174,6 +205,7 @@ export function MealCard({
   foods,
   slotTimes = MEAL_SLOT_TIMES,
   onCalculate,
+  onCalculatePhoto,
   onSave,
   onClear,
   favorites = [],
@@ -190,6 +222,11 @@ export function MealCard({
   const [drafts, setDrafts] = useState<FoodDraft[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [photo, setPhoto] = useState<File | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [photoEstimates, setPhotoEstimates] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const photoRequest = useRef<AbortController | null>(null);
   /** Visible notice when the backup model served — never silent. */
   const [providerNotice, setProviderNotice] = useState<{
     model: string;
@@ -201,6 +238,10 @@ export function MealCard({
   // Re-sync only when the underlying row appears/disappears, so in-progress
   // edits on other cards survive parent reloads.
   useEffect(() => {
+    setPhoto(null);
+    setPhotoError(null);
+    setPhotoEstimates(false);
+    setPhotoBusy(false);
     if (mealLog) {
       setDescription(mealLog.raw_input ?? '');
       setMealTime(toHHMM(mealLog.meal_time) ?? slotMeta.start);
@@ -215,18 +256,56 @@ export function MealCard({
     }
     setError(null);
     setProviderNotice(null);
+    return () => {
+      photoRequest.current?.abort();
+      photoRequest.current = null;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mealLog?.id, slotMeta.start]);
+
+  function discardPhoto() {
+    setPhoto(null);
+    setPhotoError(null);
+  }
+
+  async function handleCalculatePhoto() {
+    if (!photo || !onCalculatePhoto || busy || photoRequest.current) return;
+    const controller = new AbortController();
+    photoRequest.current = controller;
+    setPhotoBusy(true);
+    setPhotoError(null);
+    try {
+      const result = await onCalculatePhoto(photo, slot, controller.signal);
+      if (controller.signal.aborted) return;
+      discardPhoto();
+      setDescription('');
+      setProviderNotice(null);
+      setPhotoEstimates(true);
+      setDrafts(result.foods.map((food) => aiToDraft(food, true)));
+      setState('results');
+    } catch (e) {
+      if (!controller.signal.aborted) {
+        setPhotoError(e instanceof Error ? e.message : 'Photo analysis failed. Try again or add food manually.');
+      }
+    } finally {
+      if (photoRequest.current === controller) {
+        photoRequest.current = null;
+        setPhotoBusy(false);
+      }
+    }
+  }
 
   async function handleCalculate() {
     const trimmed = description.trim();
     if (!trimmed) return;
+    discardPhoto();
     setState('calculating');
     setError(null);
     setProviderNotice(null);
     try {
       const result = await onCalculate(trimmed, slot);
-      setDrafts(result.foods.map(aiToDraft));
+      setPhotoEstimates(false);
+      setDrafts(result.foods.map((food) => aiToDraft(food)));
       if (result.fallback) {
         setProviderNotice({
           model: result.model ?? 'the backup model',
@@ -243,6 +322,7 @@ export function MealCard({
   }
 
   async function handleSave() {
+    discardPhoto();
     setSaving(true);
     setError(null);
     try {
@@ -270,6 +350,8 @@ export function MealCard({
   }
 
   async function handleClear() {
+    discardPhoto();
+    setPhotoEstimates(false);
     setError(null);
     if (!mealLog) {
       setDescription('');
@@ -292,6 +374,7 @@ export function MealCard({
 
   /** One-tap re-log a favorited or recent meal — skips AI and manual entry entirely. */
   async function handleQuickLog(option: QuickAddOption) {
+    discardPhoto();
     setSaving(true);
     setError(null);
     try {
@@ -317,13 +400,14 @@ export function MealCard({
 
   /** Manual entry stays available when AI fails (or is never used). */
   function addManualFood() {
+    discardPhoto();
     setError(null);
     setDrafts((prev) => [...prev, emptyDraft()]);
     setState('results');
   }
 
   function updateDraft(index: number, patch: Partial<FoodDraft>) {
-    setDrafts((prev) => prev.map((d, i) => (i === index ? { ...d, ...patch } : d)));
+    setDrafts((prev) => prev.map((d, i) => (i === index ? applyDraftEdit(d, patch) : d)));
   }
 
   function removeDraft(index: number) {
@@ -331,7 +415,7 @@ export function MealCard({
   }
 
   const totals = draftTotals(drafts);
-  const busy = state === 'calculating' || saving;
+  const busy = state === 'calculating' || photoBusy || saving;
   const SlotIcon = MEAL_SLOT_ICONS[slot];
 
   // Favorites first, then recents not already favorited — one-tap re-log,
@@ -524,6 +608,62 @@ export function MealCard({
               />
             </div>
           )}
+          {onCalculatePhoto && (
+            <div className="mb-3 rounded-xl border border-slate-200 p-2.5 dark:border-slate-700">
+              <div className="flex flex-wrap gap-2">
+                {([
+                  { label: 'Take photo', capture: 'environment', Icon: Camera },
+                  { label: 'Choose photo', capture: undefined, Icon: ImagePlus },
+                ] as const).map(({ label, capture, Icon }) => (
+                  <label key={label} className="relative flex-1">
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture={capture}
+                      disabled={busy}
+                      className="peer sr-only"
+                      onChange={(e) => {
+                        const file = e.currentTarget.files?.[0];
+                        e.currentTarget.value = '';
+                        if (file) {
+                          setPhoto(file);
+                          setPhotoError(null);
+                        }
+                      }}
+                    />
+                    <span className="flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-300 px-2 text-sm font-medium peer-focus-visible:ring-2 peer-focus-visible:ring-emerald-500 peer-disabled:cursor-not-allowed peer-disabled:opacity-50 dark:border-slate-600">
+                      <Icon className="h-4 w-4 shrink-0" aria-hidden />
+                      {label}
+                    </span>
+                  </label>
+                ))}
+              </div>
+              {photo && (
+                <div className="mt-2 space-y-2">
+                  <p className="truncate text-sm">{photo.name}</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Analysis sends the photo to OpenRouter. The photo is not saved with your meal.
+                    {drafts.length > 0 && ' A new estimate replaces the food rows below.'}
+                  </p>
+                  {photoError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{photoError}</p>}
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleCalculatePhoto()}
+                      className="min-h-11 rounded-lg bg-emerald-700 px-3 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                    >
+                      {photoBusy ? 'Analyzing photo…' : photoError ? 'Retry photo analysis' : 'Analyze photo'}
+                    </button>
+                    <button type="button" onClick={discardPhoto} disabled={busy}
+                      className="min-h-11 rounded-lg px-2 text-sm font-medium disabled:opacity-50">
+                      Remove photo
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
           <textarea
             value={description}
             onChange={(e) => setDescription(e.target.value)}
@@ -535,7 +675,12 @@ export function MealCard({
           />
 
           {(state === 'results' || drafts.length > 0) && (
-            <div className="mb-3 space-y-2">
+            <fieldset disabled={busy} aria-label="Meal foods" className="mb-3 min-w-0 space-y-2">
+              {photoEstimates && (
+                <p role="status" className="text-xs text-slate-500 dark:text-slate-400">
+                  Photo estimates aren’t exact. Changing a quantity scales that food’s macros if the unit stays the same.
+                </p>
+              )}
               {drafts.map((draft, i) => (
                 <div
                   key={i}
@@ -564,6 +709,11 @@ export function MealCard({
                       <X className="h-4 w-4" />
                     </button>
                   </div>
+                  {photoEstimates && draft.confidence === 'low' && (
+                    <p className="mb-2 text-xs font-medium text-amber-800 dark:text-amber-300">
+                      Uncertain estimate — check this food and portion.
+                    </p>
+                  )}
                   <div className="grid grid-cols-6 gap-1.5">
                     <label className="col-span-1 block">
                       <span className="block text-xs text-slate-500 dark:text-slate-400">Qty</span>
@@ -631,7 +781,7 @@ export function MealCard({
                 Total: {Math.round(totals.calories)} cal · P {Math.round(totals.protein * 10) / 10}g
                 · C {Math.round(totals.carbs * 10) / 10}g · F {Math.round(totals.fat * 10) / 10}g
               </p>
-            </div>
+            </fieldset>
           )}
 
           <div className="flex gap-2">

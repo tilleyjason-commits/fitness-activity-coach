@@ -54,6 +54,7 @@ function makeDeps(overrides: Partial<MacroHandlerDeps> = {}): MacroHandlerDeps {
     verifyUser: vi.fn().mockResolvedValue('user-1'),
     consumeRateLimit: vi.fn().mockResolvedValue({ allowed: true }),
     callPrimaryProvider: vi.fn().mockResolvedValue(openrouterOk()),
+    callPhotoProvider: vi.fn().mockResolvedValue(openrouterOk()),
     callFallbackProvider: vi.fn().mockResolvedValue(nvidiaOk()),
     log: vi.fn(),
     ...overrides,
@@ -68,6 +69,25 @@ function post(body: unknown, headers: Record<string, string> = {}): Request {
   });
 }
 
+import { requestPhotoEstimate } from './photo-provider.ts';
+
+it('uses inline photo input and retention-restricted OpenRouter routing', async () => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response('{}'));
+  const photo = 'data:image/jpeg;base64,/9j/2Q==';
+  await requestPhotoEstimate(photo, 'lunch', 'test-key', fetcher);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  const [url, options] = fetcher.mock.calls[0];
+  expect(url).toBe('https://openrouter.ai/api/v1/chat/completions');
+  expect(options?.redirect).toBe('error');
+  const body = JSON.parse(String(options?.body));
+  expect(body.model).toBe('openai/gpt-4o-mini');
+  expect(body.provider).toMatchObject({ zdr: true, data_collection: 'deny' });
+  expect(body.messages[1].content).toEqual([
+    { type: 'text', text: expect.stringContaining('lunch') },
+    { type: 'image_url', image_url: { url: photo } },
+  ]);
+});
+
 const VALID_BODY = { description: DESCRIPTION, meal_slot: 'lunch' };
 const AUTH = { Authorization: 'Bearer some-user-jwt' };
 
@@ -76,6 +96,65 @@ describe('calculate-macros handler', () => {
 
   beforeEach(() => {
     deps = makeDeps();
+  });
+
+  // Minimal JPEG markers for request routing tests; the provider is not called over the network.
+  const photo = 'data:image/jpeg;base64,/9j/2Q==';
+  const photoBody = { photo, meal_slot: 'lunch' };
+
+  it('sends a photo without a description only to the authorized photo provider', async () => {
+    const response = await createMacroHandler(deps)(post(photoBody, AUTH));
+    expect(response.status).toBe(200);
+    expect((await response.json()).meal_total).toEqual(SAMPLE_FOODS.meal_total);
+    expect(deps.consumeRateLimit).toHaveBeenCalledExactlyOnceWith('user-1', AUTH.Authorization);
+    expect(deps.callPhotoProvider).toHaveBeenCalledExactlyOnceWith(photo, 'lunch');
+    expect(deps.callPrimaryProvider).not.toHaveBeenCalled();
+    expect(deps.callFallbackProvider).not.toHaveBeenCalled();
+    expect(deps.log).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { photo: 'https://example.test/plate.jpg' },
+    { photo: 'data:image/jpeg;base64,dGVzdA==' },
+    { photo: 'data:image/jpeg;base64,/9j/2Q==\n' },
+    { photo, description: 'side dish' },
+    { photo, padding: 'A'.repeat(1_500_000) },
+  ])('rejects invalid or oversized photo input before quota and provider calls', async (overrides) => {
+    const response = await createMacroHandler(deps)(post({ ...photoBody, ...overrides }, AUTH));
+    expect(response.status).toBe(400);
+    expect(deps.consumeRateLimit).not.toHaveBeenCalled();
+    expect(deps.callPhotoProvider).not.toHaveBeenCalled();
+  });
+
+  it('requires a signed-in user before forwarding photos', async () => {
+    expect((await createMacroHandler(deps)(post(photoBody))).status).toBe(401);
+    expect(deps.callPhotoProvider).not.toHaveBeenCalled();
+  });
+
+  it('uses the same per-user limit for photos without forwarding denied requests', async () => {
+    deps = makeDeps({ consumeRateLimit: vi.fn().mockResolvedValue({ allowed: false }) });
+    expect((await createMacroHandler(deps)(post(photoBody, AUTH))).status).toBe(429);
+    expect(deps.callPhotoProvider).not.toHaveBeenCalled();
+  });
+
+  it('does not retry or send photos to the text fallback when the provider is unavailable', async () => {
+    deps = makeDeps({ callPhotoProvider: vi.fn().mockRejectedValue(new Error(photo)) });
+    const response = await createMacroHandler(deps)(post(photoBody, AUTH));
+    expect(response.status).toBe(503);
+    expect(await response.text()).not.toContain(photo);
+    expect(JSON.stringify(vi.mocked(deps.log).mock.calls)).not.toContain(photo);
+    expect(deps.callPhotoProvider).toHaveBeenCalledTimes(1);
+    expect(deps.callFallbackProvider).not.toHaveBeenCalled();
+  });
+
+  it('does not offer a meal to save when the AI sees no food', async () => {
+    deps = makeDeps({ callPhotoProvider: vi.fn().mockResolvedValue({
+      ...openrouterOk(), response: providerOk({ foods: [] }),
+    }) });
+    const response = await createMacroHandler(deps)(post(photoBody, AUTH));
+    expect(response.status).toBe(422);
+    expect((await response.json()).error.code).toBe('no_food_detected');
+    expect(deps.callFallbackProvider).not.toHaveBeenCalled();
   });
 
   it('rejects requests without an Authorization header with 401 before touching the provider', async () => {

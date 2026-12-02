@@ -23,6 +23,7 @@ vi.mock('~/lib/db', () => ({
   saveMeal: vi.fn(),
   deleteMeal: vi.fn(),
   calculateMacros: vi.fn(),
+  calculatePhotoMacros: vi.fn(),
 }));
 
 vi.mock('~/hooks/useDailyLog', () => ({

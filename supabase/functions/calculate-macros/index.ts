@@ -19,9 +19,8 @@ import {
   type ProviderAttempt,
   type RateLimitDecision,
 } from './handler.ts';
+import { OPENROUTER_API_URL, OPENROUTER_MODEL, requestPhotoEstimate } from './photo-provider.ts';
 
-const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
-const OPENROUTER_MODEL = 'openai/gpt-4o-mini';
 const NVIDIA_API_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
 const NVIDIA_MODEL = 'z-ai/glm-5.2';
 
@@ -130,6 +129,7 @@ const handler = createMacroHandler({
   verifyUser,
   consumeRateLimit,
   callPrimaryProvider,
+  callPhotoProvider: (photo, slot) => requestPhotoEstimate(photo, slot, Deno.env.get('OPENROUTER_API_KEY') ?? ''),
   callFallbackProvider,
   log: (...parts: string[]) => console.error(...parts),
 });

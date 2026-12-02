@@ -5,6 +5,7 @@ import { useAuth } from '~/context/AuthContext';
 import { useDailyLog } from '~/hooks/useDailyLog';
 import {
   calculateMacros,
+  calculatePhotoMacros,
   deleteMeal,
   getDailyLog,
   getMealFoods,
@@ -35,12 +36,18 @@ import { DayMacroSummary } from '~/components/DayMacroSummary';
 
 const MAX_RECENTS_PER_SLOT = 3;
 
-/** Most recent distinct meals per slot (by description), newest first. */
+function mealLabel(log: MealLog, foods: MealFood[]): string {
+  if (log.raw_input?.trim()) return log.raw_input;
+  // Stable across reads even when several food rows share a creation timestamp.
+  return [...new Set(foods.map((food) => food.food_name.trim()).filter(Boolean))].sort().join(' + ');
+}
+
+/** Most recent distinct meals per slot (by label), newest first. */
 function groupRecentsBySlot(recent: RecentMeal[]): Record<MealSlot, QuickAddOption[]> {
   const bySlot = {} as Record<MealSlot, QuickAddOption[]>;
   for (const slot of MEAL_SLOTS) bySlot[slot] = [];
   for (const { log, foods } of recent) {
-    const label = log.raw_input?.trim();
+    const label = mealLabel(log, foods).trim();
     if (!label || foods.length === 0) continue;
     const forSlot = bySlot[log.meal_slot];
     if (forSlot.length >= MAX_RECENTS_PER_SLOT) continue;
@@ -200,10 +207,11 @@ export default function MacroTrackerPage() {
 
   /** Add/remove the currently saved meal for this slot from local favorites. */
   function handleToggleFavorite(slot: MealSlot, mealLog: MealLog, foods: MealFood[]) {
-    if (!user || !mealLog.raw_input) return;
+    const label = mealLabel(mealLog, foods);
+    if (!user || !label) return;
     const userId = user.id;
     const existing = favoritesBySlot[slot] ?? [];
-    const match = existing.find((f) => f.label === mealLog.raw_input);
+    const match = existing.find((f) => f.label === label);
     if (match) {
       removeFavorite(userId, match.id);
       setFavoritesBySlot((prev) => ({
@@ -214,7 +222,7 @@ export default function MacroTrackerPage() {
     }
     const created = addFavorite(userId, {
       slot,
-      label: mealLog.raw_input,
+      label,
       mealTime: mealLog.meal_time,
       foods: foods.map((f) => ({
         food_name: f.food_name,
@@ -314,24 +322,25 @@ export default function MacroTrackerPage() {
             const mealLog = mealBySlot.get(slot) ?? null;
             const slotFoods = mealLog ? (foodsByMealId.get(mealLog.id) ?? []) : [];
             const slotFavorites = favoritesBySlot[slot] ?? [];
+            const label = mealLog ? mealLabel(mealLog, slotFoods) : null;
             return (
               <MealCard
-                key={`${date}-${slot}`}
+                key={`${user?.id}-${date}-${slot}`}
                 slot={slot}
                 mealLog={mealLog}
                 foods={slotFoods}
                 slotTimes={slotTimes}
                 onCalculate={calculateMacros}
+                onCalculatePhoto={user ? (photo, mealSlot, signal) => (
+                  calculatePhotoMacros(photo, mealSlot, user.id, signal)
+                ) : undefined}
                 onSave={handleSave}
                 onClear={handleClear}
                 favorites={slotFavorites}
                 recents={recentsBySlot[slot] ?? []}
-                isFavorited={
-                  mealLog?.raw_input != null &&
-                  slotFavorites.some((f) => f.label === mealLog.raw_input)
-                }
+                isFavorited={slotFavorites.some((f) => f.label === label)}
                 onToggleFavorite={
-                  mealLog ? () => handleToggleFavorite(slot, mealLog, slotFoods) : undefined
+                  mealLog && label ? () => handleToggleFavorite(slot, mealLog, slotFoods) : undefined
                 }
               />
             );
