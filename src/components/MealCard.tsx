@@ -479,7 +479,7 @@ export function MealCard({
                     onClick={onToggleFavorite}
                     aria-pressed={isFavorited}
                     aria-label={isFavorited ? 'Remove from favorites' : 'Save as favorite'}
-                    className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-500 transition dark:text-slate-400-colors hover:bg-slate-100 hover:text-amber-500 dark:hover:bg-slate-700/60"
+                    className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-500 transition-colors dark:text-slate-400 hover:bg-slate-100 hover:text-amber-500 dark:hover:bg-slate-700/60"
                   >
                     <Star
                       className={`h-4 w-4 ${isFavorited ? 'fill-amber-500 text-amber-500' : ''}`}
@@ -704,7 +704,7 @@ export function MealCard({
                       type="button"
                       onClick={() => removeDraft(i)}
                       aria-label={`Remove ${draft.food_name}`}
-                      className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 transition dark:text-slate-400-colors hover:bg-slate-100 hover:text-red-500 dark:hover:bg-slate-700"
+                      className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors dark:text-slate-400 hover:bg-slate-100 hover:text-red-500 dark:hover:bg-slate-700"
                     >
                       <X className="h-4 w-4" />
                     </button>

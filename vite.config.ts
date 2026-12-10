@@ -30,6 +30,28 @@ export default defineConfig({
     // The hand-written service worker uses this to precache lazy route chunks,
     // not just the entry JS/CSS visible in index.html.
     manifest: 'asset-manifest.json',
+    rollupOptions: {
+      output: {
+        // Isolate heavy chart deps so they never leak into shared hook chunks,
+        // and group tiny icon / date-fns helpers to avoid dozens of <1 KB chunks.
+        manualChunks(id) {
+          if (
+            id.includes('/node_modules/recharts/') ||
+            id.includes('/node_modules/d3-') ||
+            id.includes('/node_modules/victory-vendor/')
+          ) {
+            return 'recharts';
+          }
+          if (id.includes('/node_modules/lucide-react/')) {
+            return 'lucide';
+          }
+          if (id.includes('/node_modules/date-fns/')) {
+            return 'date-fns';
+          }
+          return undefined;
+        },
+      },
+    },
   },
   resolve: {
     alias: {

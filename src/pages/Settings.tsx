@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Bell, ChevronRight, Loader2, LogOut, Moon, Pill, UserRound } from 'lucide-react';
 import { useAuth } from '~/context/AuthContext';
+import { useProfile } from '~/context/ProfileContext';
 import { getPreferredUnits, getProfile, savePreferredUnits, upsertProfile } from '~/lib/db';
 import {
   convertTyped,
@@ -26,7 +27,7 @@ import {
 import { applyTheme, getStoredTheme, type Theme } from '~/lib/theme';
 import type { Profile } from '~/lib/types';
 import { PageHeader } from '~/components/PageHeader';
-import { downloadTrainingCsv } from '~/components/ProgressSurfaces';
+import { downloadTrainingCsv } from '~/lib/export';
 import { deleteOwnAccount } from '~/lib/plan-repo';
 import { ToggleRow } from '~/components/ToggleRow';
 
@@ -57,6 +58,7 @@ const NO_FLAGS: string[] = [];
 export default function Settings() {
   const navigate = useNavigate();
   const { user, signOut } = useAuth();
+  const { setProfile: setSharedProfile } = useProfile();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
   const [theme, setTheme] = useState<Theme>(getStoredTheme());
@@ -191,6 +193,7 @@ export default function Settings() {
       });
       await savePreferredUnits(user.id, units);
       setProfile(updated);
+      setSharedProfile(updated);
       setSaved(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to save profile');

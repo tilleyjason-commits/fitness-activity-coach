@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { addDays, format, startOfWeek, subDays } from 'date-fns';
 import { CheckCircle2, ChevronLeft, ChevronRight, Target } from 'lucide-react';
@@ -15,11 +15,11 @@ import {
   YAxis,
 } from 'recharts';
 import { useAuth } from '~/context/AuthContext';
+import { useProfile } from '~/context/ProfileContext';
 import {
   dismissRecommendation,
   getExerciseLogs,
   getLogsBetween,
-  getProfile,
   getRecommendationsBetween,
   upsertWeeklySummary,
 } from '~/lib/db';
@@ -41,9 +41,10 @@ import {
   type WeeklyDerived,
 } from '~/lib/evaluate';
 import { CHART, resolveTargets } from '~/lib/constants';
-import { SEVERITY_ORDER, type DailyLog, type Profile, type Recommendation } from '~/lib/types';
+import { SEVERITY_ORDER, type DailyLog, type Recommendation } from '~/lib/types';
 import { PageHeader } from '~/components/PageHeader';
-import { ProgressSurfaces } from '~/components/ProgressSurfaces';
+
+const ProgressSurfaces = lazy(() => import('~/components/ProgressSurfaces'));
 import { RecommendationCard } from '~/components/RecommendationCard';
 import { SkeletonCard } from '~/components/Skeleton';
 import { useIsDark } from '~/hooks/useIsDark';
@@ -118,7 +119,7 @@ export default function WeeklySummary() {
   const [rangeWeeks, setRangeWeeks] = useState<RangeWeeks>(4);
   const [rangeLogs, setRangeLogs] = useState<DailyLog[]>([]);
   const [buckets, setBuckets] = useState<WeekBucket[]>([]);
-  const [profile, setProfile] = useState<Profile | null>(null);
+  const { profile } = useProfile();
 
   // 0 = the current Monday–Sunday window; positive values page back in time.
   const [weekOffset, setWeekOffset] = useState(0);
@@ -227,9 +228,6 @@ export default function WeeklySummary() {
     }
 
     void loadRange();
-    getProfile(userId)
-      .then((data) => active && setProfile(data))
-      .catch(() => active && setProfile(null));
     return () => {
       active = false;
     };
@@ -387,8 +385,10 @@ export default function WeeklySummary() {
         </div>
       </section>
 
+      {(weightTrend.length >= 2 || hasMacroTrend || hasVolumeTrend) && (
+        <div className="mb-4 grid gap-4 lg:grid-cols-2">
       {weightTrend.length >= 2 && (
-        <section className="card mb-4" aria-label="Weight trend">
+        <section className="card" aria-label="Weight trend">
           <h2 className="section-title">Weight</h2>
           <div className="h-40">
             <ResponsiveContainer width="100%" height="100%">
@@ -441,7 +441,7 @@ export default function WeeklySummary() {
       )}
 
       {hasMacroTrend && (
-        <section className="card mb-4" aria-label="Macro adherence trend">
+        <section className="card" aria-label="Macro adherence trend">
           <div className="mb-1 flex items-baseline justify-between">
             <h2 className="section-title mb-0">Macro adherence</h2>
             <span className="text-xs text-slate-500 dark:text-slate-400">
@@ -519,7 +519,7 @@ export default function WeeklySummary() {
       )}
 
       {hasVolumeTrend && (
-        <section className="card mb-4" aria-label="Training volume trend">
+        <section className="card" aria-label="Training volume trend">
           <h2 className="section-title">Training volume</h2>
           <div className="h-40">
             <ResponsiveContainer width="100%" height="100%">
@@ -556,6 +556,8 @@ export default function WeeklySummary() {
           </p>
         </section>
       )}
+        </div>
+      )}
     </>
   );
 
@@ -581,7 +583,9 @@ export default function WeeklySummary() {
       <div>
         <PageHeader title="Progress" />
         {lensBar}
-        <ProgressSurfaces lens={lens} />
+        <Suspense fallback={<SkeletonCard label="Loading progress" lines={['w-1/3', 'w-full', 'w-2/3']} />}>
+          <ProgressSurfaces lens={lens} />
+        </Suspense>
       </div>
     );
   }

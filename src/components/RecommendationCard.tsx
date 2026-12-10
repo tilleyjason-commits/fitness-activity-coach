@@ -112,7 +112,7 @@ export function RecommendationCard({
           type="button"
           onClick={onDismiss}
           aria-label="Dismiss recommendation"
-          className="-m-2.5 flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 transition dark:text-slate-400-colors hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+          className="-m-2.5 flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors dark:text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-200"
         >
           <X className="h-4 w-4" />
         </button>

@@ -270,7 +270,7 @@ export default function RoutinesPage() {
                       type="button"
                       onClick={() => setExercises((prev) => prev.filter((_, i) => i !== index))}
                       aria-label={`Remove ${item.exercise.name}`}
-                      className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-500 transition dark:text-slate-400-colors hover:bg-red-500/10 hover:text-red-500"
+                      className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-500 transition-colors dark:text-slate-400 hover:bg-red-500/10 hover:text-red-500"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -294,7 +294,7 @@ export default function RoutinesPage() {
                         setCardioExercises((prev) => prev.filter((_, i) => i !== index))
                       }
                       aria-label={`Remove ${item.equipment.name}`}
-                      className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-500 transition dark:text-slate-400-colors hover:bg-red-500/10 hover:text-red-500"
+                      className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-500 transition-colors dark:text-slate-400 hover:bg-red-500/10 hover:text-red-500"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>

@@ -3,13 +3,13 @@ import { Link } from 'react-router-dom';
 import { addDays, format, startOfWeek, subDays } from 'date-fns';
 import { ChevronRight, CheckCircle2, Dumbbell, Play } from 'lucide-react';
 import { useAuth } from '~/context/AuthContext';
+import { useProfile } from '~/context/ProfileContext';
 import { useDailyLog } from '~/hooks/useDailyLog';
 import { useSupplements } from '~/hooks/useSupplements';
 import {
   dismissRecommendation,
   getExerciseLogs,
   getLogsBetween,
-  getProfile,
   getRecentWeighIns,
   reconcileInapplicableRecommendations,
   syncRecommendations,
@@ -34,7 +34,6 @@ import {
   SEVERITY_ORDER,
   type DailyLog,
   type DailyRoutine,
-  type Profile,
   type Recommendation,
   type WorkoutState,
 } from '~/lib/types';
@@ -175,7 +174,7 @@ function coachLine(today: TodayWorkout): string | null {
 function TodayWorkoutCard({ today, onRetry }: { today: TodayWorkout; onRetry: () => void }) {
   if (today.kind === 'loading') {
     return (
-      <section className="card mb-4" aria-label="Today's workout">
+      <section className="card" aria-label="Today's workout">
         <h2 className="section-title">Today&apos;s workout</h2>
         <div className="flex items-center justify-between gap-3">
           <span className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -193,7 +192,7 @@ function TodayWorkoutCard({ today, onRetry }: { today: TodayWorkout; onRetry: ()
 
   if (today.kind === 'error') {
     return (
-      <section className="card mb-4" aria-label="Today's workout">
+      <section className="card" aria-label="Today's workout">
         <h2 className="section-title">Today&apos;s workout</h2>
         <div className="flex items-center justify-between gap-3">
           <p role="alert" className="text-sm text-red-600 dark:text-red-400">
@@ -235,7 +234,7 @@ function TodayWorkoutCard({ today, onRetry }: { today: TodayWorkout; onRetry: ()
   }
 
   return (
-    <section className="card mb-4" aria-label="Today's workout">
+    <section className="card" aria-label="Today's workout">
       <h2 className="section-title">Today&apos;s workout</h2>
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -279,8 +278,8 @@ interface MacroReadingProps {
 
 const TONE_TEXT: Record<MacroReadingProps['tone'], string> = {
   ok: '',
-  short: 'text-amber-500',
-  over: 'text-red-500',
+  short: 'text-amber-600 dark:text-amber-400',
+  over: 'text-red-600 dark:text-red-400',
 };
 
 const TONE_BAR: Record<MacroReadingProps['tone'], string> = {
@@ -352,7 +351,7 @@ function MacroHero({ log, targets }: { log: DailyLog | null; targets: MacroTarge
   return (
     <Link
       to="/macros"
-      className="card mb-4 block transition-colors hover:border-emerald-500/50"
+      className="card block transition-colors hover:border-emerald-500/50"
       aria-label="Today's macros — open the meal tracker"
     >
       <div className="mb-3 flex items-start justify-between gap-4">
@@ -392,8 +391,7 @@ export default function Dashboard() {
   const { user } = useAuth();
   const today = format(new Date(), 'yyyy-MM-dd');
   const { log, loading } = useDailyLog(today);
-  const [profile, setProfile] = useState<Profile | null>(null);
-  const [profileLoaded, setProfileLoaded] = useState(false);
+  const { profile, loaded: profileLoaded } = useProfile();
   const [recs, setRecs] = useState<Recommendation[]>([]);
   const [weighIns, setWeighIns] = useState<DailyLog[]>([]);
   const [weekly, setWeekly] = useState<WeeklyDerived>(EMPTY_WEEKLY);
@@ -417,10 +415,6 @@ export default function Dashboard() {
 
   useEffect(() => {
     if (!user) return;
-    getProfile(user.id)
-      .then(setProfile)
-      .catch(() => setProfile(null))
-      .finally(() => setProfileLoaded(true));
     getRecentWeighIns(user.id, 8)
       .then(setWeighIns)
       .catch(() => setWeighIns([]));
@@ -611,15 +605,17 @@ export default function Dashboard() {
         )}
       </header>
 
-      <MacroHero log={log} targets={targets} />
+      <div className="mb-4 grid gap-4 md:grid-cols-2">
+        <MacroHero log={log} targets={targets} />
 
-      <TodayWorkoutCard
-        today={todayWorkout}
-        onRetry={() => {
-          setTodayWorkout({ kind: 'loading' });
-          setWorkoutAttempt((n) => n + 1);
-        }}
-      />
+        <TodayWorkoutCard
+          today={todayWorkout}
+          onRetry={() => {
+            setTodayWorkout({ kind: 'loading' });
+            setWorkoutAttempt((n) => n + 1);
+          }}
+        />
+      </div>
 
       {/* Secondary glance: status only, each dot still its own shortcut. */}
       <section className="card mb-4 py-3" aria-label="Today's compliance">

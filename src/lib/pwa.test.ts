@@ -120,6 +120,13 @@ describe('service worker', () => {
     expect(sw).toContain('asset-manifest.json');
     expect(sw).toContain('Object.values(manifest)');
   });
+
+  it('skips legacy .woff and heavy chart chunks during eager install precache and prunes stale assets', () => {
+    expect(sw).toContain('shouldEagerlyPrecache');
+    expect(sw).toContain(".woff");
+    expect(sw).toContain("/recharts-");
+    expect(sw).toContain('pruneStaleAssets');
+  });
 });
 
 describe('update safety and install portability', () => {

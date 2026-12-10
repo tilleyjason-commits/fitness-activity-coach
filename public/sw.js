@@ -12,7 +12,7 @@
  *   everything else straight to the network (Supabase, auth, functions)
  */
 
-const CACHE_VERSION = 'v1';
+const CACHE_VERSION = 'v2';
 const CACHE_NAME = `fac-${CACHE_VERSION}`;
 
 /** Scope-relative shell entries, resolved against the registration scope. */
@@ -34,7 +34,35 @@ async function fetchIntoCache(cache, url) {
   }
 }
 
-/** Cache the shell and every same-scope bundle emitted by Vite. */
+/**
+ * Heavy chart-only chunks and legacy .woff files are not eagerly precached on
+ * first install; they still populate the cache on first use via cacheFirst.
+ */
+function shouldEagerlyPrecache(url) {
+  const path = url.pathname;
+  if (path.endsWith('.woff')) return false;
+  if (path.includes('/recharts-')) return false;
+  return true;
+}
+
+/** Collect every asset URL referenced by asset-manifest.json. */
+async function manifestAssetUrls(scopeUrl, manifestResponse) {
+  const urls = [];
+  if (!manifestResponse) return urls;
+  try {
+    const manifest = await manifestResponse.clone().json();
+    for (const entry of Object.values(manifest)) {
+      for (const path of [entry.file, ...(entry.css ?? []), ...(entry.assets ?? [])]) {
+        if (path) urls.push(new URL(path, scopeUrl));
+      }
+    }
+  } catch {
+    // The HTML-discovered entry assets still provide a usable online shell.
+  }
+  return urls;
+}
+
+/** Cache the shell and core same-scope bundles emitted by Vite. */
 async function precacheShell() {
   const cache = await caches.open(CACHE_NAME);
   const scopeUrl = new URL(self.registration.scope);
@@ -57,20 +85,32 @@ async function precacheShell() {
   const manifestUrl = new URL('./asset-manifest.json', scopeUrl).href;
   const manifestResponse =
     responses[shellUrls.indexOf(manifestUrl)] ?? (await cache.match(manifestUrl));
-  if (manifestResponse) {
-    try {
-      const manifest = await manifestResponse.clone().json();
-      for (const entry of Object.values(manifest)) {
-        for (const path of [entry.file, ...(entry.css ?? []), ...(entry.assets ?? [])]) {
-          if (path) assetUrls.push(new URL(path, scopeUrl));
-        }
-      }
-    } catch {
-      // The HTML-discovered entry assets still provide a usable online shell.
-    }
-  }
+  assetUrls.push(...(await manifestAssetUrls(scopeUrl, manifestResponse)));
 
-  await Promise.all([...new Set(assetUrls.map((url) => url.href))].map((url) => fetchIntoCache(cache, url)));
+  const unique = [...new Set(assetUrls.filter(shouldEagerlyPrecache).map((url) => url.href))];
+  await Promise.all(unique.map((url) => fetchIntoCache(cache, url)));
+}
+
+/** Remove hashed /assets/* entries no longer referenced by the active manifest. */
+async function pruneStaleAssets() {
+  const cache = await caches.open(CACHE_NAME);
+  const scopeUrl = new URL(self.registration.scope);
+  const manifestUrl = new URL('./asset-manifest.json', scopeUrl).href;
+  const manifestResponse = await cache.match(manifestUrl);
+  if (!manifestResponse) return;
+  const currentUrls = new Set(
+    (await manifestAssetUrls(scopeUrl, manifestResponse)).map((url) => url.href),
+  );
+  if (currentUrls.size === 0) return;
+  const cachedRequests = await cache.keys();
+  await Promise.all(
+    cachedRequests
+      .filter((req) => {
+        const url = new URL(req.url);
+        return url.pathname.includes('/assets/') && !currentUrls.has(url.href);
+      })
+      .map((req) => cache.delete(req)),
+  );
 }
 
 self.addEventListener('install', (event) => {
@@ -95,6 +135,7 @@ self.addEventListener('activate', (event) => {
             .map((key) => caches.delete(key)),
         ),
       )
+      .then(() => pruneStaleAssets().catch(() => undefined))
       .then(() => self.clients.claim()),
   );
 });
