@@ -14,6 +14,7 @@
  */
 
 import type { WorkoutState } from './types';
+import { withWriteLock } from './offline-write-lock';
 
 const QUEUE_KEY_PREFIX = 'fac-workout-offline-queue-v1';
 const LEGACY_QUEUE_KEY = 'fac-workout-offline-queue-v1';
@@ -166,12 +167,98 @@ function recordFailure(userId: string, id: string, lastError: string): void {
   );
 }
 
+function dateLockKey(userId: string, date: string): string {
+  return `workout:${userId}:${date}`;
+}
+
+function sameSnapshot(a: WorkoutState, b: WorkoutState): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function queuedForDate(userId: string, date: string): QueuedWorkoutSave | undefined {
+  return readQueue(userId).find((item) => item.userId === userId && item.snapshot.date === date);
+}
+
+function errorText(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
+const MAX_SAME_DAY_DRAIN = 32;
+
+async function flushDateWhileLocked(
+  userId: string,
+  date: string,
+  save: (snapshot: WorkoutState) => Promise<void>,
+): Promise<{ flushed: number; error: string | null }> {
+  let flushed = 0;
+  for (let attempt = 0; attempt < MAX_SAME_DAY_DRAIN; attempt += 1) {
+    const current = queuedForDate(userId, date);
+    if (!current) return { flushed, error: null };
+    const sentId = current.id;
+    const sent = current.snapshot;
+    try {
+      await save(sent);
+    } catch (error) {
+      const message = errorText(error, 'Offline sync failed');
+      const after = readQueue(userId).find((item) => item.id === sentId);
+      if (after && sameSnapshot(after.snapshot, sent)) recordFailure(userId, sentId, message);
+      return { flushed, error: message };
+    }
+    const after = readQueue(userId).find((item) => item.id === sentId);
+    if (after && sameSnapshot(after.snapshot, sent)) {
+      removeById(userId, sentId);
+      return { flushed: flushed + 1, error: null };
+    }
+    flushed += 1;
+  }
+  return { flushed, error: null };
+}
+
 /**
- * Attempt every pending save for this user with the provided saver.
- * Successful items are removed; failures stay queued with incremented attempt
- * counts. Any item whose userId doesn't match the caller (should be
- * unreachable given per-user storage, but checked defensively) is quarantined
- * instead of replayed.
+ * Run `task` only when no save for this user and date is in flight in this
+ * browser context. Finish uses this so a stale flush cannot land after the
+ * workout is completed. Other tabs and devices are not covered.
+ */
+export function runExclusiveWorkoutDate<T>(
+  userId: string,
+  date: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  return withWriteLock(dateLockKey(userId, date), task);
+}
+
+/**
+ * Write a snapshot after any in-flight save for this date, without queueing a
+ * failure. Explicit start uses this so a stale flush cannot land afterwards,
+ * while a failed start still surfaces instead of being replayed later.
+ */
+export async function saveWorkoutAheadOfQueue(
+  userId: string,
+  snapshot: WorkoutState,
+  save: (snapshot: WorkoutState) => Promise<void>,
+): Promise<void> {
+  await withWriteLock(dateLockKey(userId, snapshot.date), async () => {
+    const before = queuedForDate(userId, snapshot.date);
+    await save(snapshot);
+    const after = queuedForDate(userId, snapshot.date);
+    if (
+      !after ||
+      (before != null && after.id === before.id && sameSnapshot(after.snapshot, before.snapshot))
+    ) {
+      dequeueWorkoutSave(userId, snapshot.date);
+    }
+    await flushDateWhileLocked(userId, snapshot.date, save);
+  });
+}
+
+/**
+ * Attempt every pending save for this user with the provided saver. The saver
+ * must bind the initiating account; this queue does not attach a session
+ * token. A save that refuses the current session leaves that snapshot pending.
+ * A successful attempt removes only the snapshot it sent. A newer snapshot
+ * queued during the save stays and is written before this flush returns,
+ * unless the save fails. Failures stay queued. Mismatched userIds are
+ * quarantined instead of replayed.
  */
 export async function flushWorkoutSaveQueue(
   userId: string,
@@ -186,21 +273,19 @@ export async function flushWorkoutSaveQueue(
   }
 
   const owned = queue.filter((item) => item.userId === userId);
+  const seenDates = new Set<string>();
   let flushed = 0;
   let lastError: string | null = null;
 
   for (const item of owned) {
-    // A live save or finish may have dequeued or replaced this item while an
-    // earlier item was in flight. Replaying it now would overwrite newer data.
-    if (!readQueue(userId).some((current) => current.id === item.id)) continue;
-    try {
-      await save(item.snapshot);
-      flushed += 1;
-      removeById(userId, item.id);
-    } catch (error) {
-      lastError = error instanceof Error ? error.message : 'Offline sync failed';
-      recordFailure(userId, item.id, lastError);
-    }
+    const date = item.snapshot.date;
+    if (seenDates.has(date)) continue;
+    seenDates.add(date);
+    const result = await withWriteLock(dateLockKey(userId, date), () =>
+      flushDateWhileLocked(userId, date, save),
+    );
+    flushed += result.flushed;
+    if (result.error) lastError = result.error;
   }
 
   return { flushed, remaining: readQueue(userId).length, lastError };
@@ -208,25 +293,41 @@ export async function flushWorkoutSaveQueue(
 
 /**
  * Try a live save first; on failure, queue for later replay and rethrow so the
- * autosave controller can surface the error + retry affordance.
+ * autosave controller can surface the error + retry affordance. A snapshot
+ * queued while this save is in flight is not deleted by the success ack and
+ * is written before the date lock is released.
  */
 export async function saveWorkoutWithOfflineQueue(
   userId: string,
   snapshot: WorkoutState,
   save: (snapshot: WorkoutState) => Promise<void>,
 ): Promise<void> {
-  try {
-    await save(snapshot);
-    // The server now has this date's newest state; any queued snapshot for the
-    // same date is stale and must never be replayed over it.
-    dequeueWorkoutSave(userId, snapshot.date);
-    // Opportunistically drain older queued days after a successful online save.
-    if (hasPendingWorkoutSaves(userId)) {
-      void flushWorkoutSaveQueue(userId, save);
+  await withWriteLock(dateLockKey(userId, snapshot.date), async () => {
+    const before = queuedForDate(userId, snapshot.date);
+    try {
+      await save(snapshot);
+      const after = queuedForDate(userId, snapshot.date);
+      if (
+        after &&
+        after.id === before?.id &&
+        before &&
+        sameSnapshot(after.snapshot, before.snapshot)
+      ) {
+        dequeueWorkoutSave(userId, snapshot.date);
+      }
+      await flushDateWhileLocked(userId, snapshot.date, save);
+    } catch (error) {
+      const after = queuedForDate(userId, snapshot.date);
+      const replacedDuringFlight =
+        after != null &&
+        (after.id !== before?.id || !before || !sameSnapshot(after.snapshot, before.snapshot));
+      if (!replacedDuringFlight) {
+        enqueueWorkoutSave(userId, snapshot, errorText(error, 'Workout save failed'));
+      }
+      throw error;
     }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Workout save failed';
-    enqueueWorkoutSave(userId, snapshot, message);
-    throw error;
+  });
+  if (hasPendingWorkoutSaves(userId)) {
+    void flushWorkoutSaveQueue(userId, save);
   }
 }

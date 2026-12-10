@@ -11,11 +11,32 @@ import type { DailyRoutine, WorkoutState } from '~/lib/types';
 
 const rpcMock = vi.fn();
 const fromMock = vi.fn();
+const getSessionMock = vi.fn();
+const setHeaderMock = vi.fn();
+
+function rpcResult(result: { data: unknown; error: { message: string } | null }) {
+  const builder = {
+    setHeader(...args: unknown[]) {
+      setHeaderMock(...args);
+      return builder;
+    },
+    then(
+      onFulfilled?: (value: typeof result) => unknown,
+      onRejected?: (reason: unknown) => unknown,
+    ) {
+      return Promise.resolve(result).then(onFulfilled, onRejected);
+    },
+  };
+  return builder;
+}
 
 vi.mock('~/lib/supabase', () => ({
   supabase: {
     rpc: (...args: unknown[]) => rpcMock(...args),
     from: (...args: unknown[]) => fromMock(...args),
+    auth: {
+      getSession: () => getSessionMock(),
+    },
   },
   isSupabaseConfigured: true,
 }));
@@ -66,12 +87,16 @@ const ROUTINE: DailyRoutine = {
 describe('saveWorkoutState via save_workout RPC', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    rpcMock.mockResolvedValue({ data: 'workout-uuid', error: null });
+    getSessionMock.mockResolvedValue({
+      data: { session: { user: { id: 'owner-a' }, access_token: 'synthetic-access-token' } },
+      error: null,
+    });
+    rpcMock.mockImplementation(() => rpcResult({ data: 'workout-uuid', error: null }));
   });
 
   it('maps the workout state onto the RPC payload without any client-supplied user id', async () => {
     const { saveWorkoutState } = await import('~/lib/workout-repo');
-    await saveWorkoutState(WORKOUT);
+    await saveWorkoutState('owner-a', WORKOUT);
 
     expect(rpcMock).toHaveBeenCalledTimes(1);
     const [fn, payload] = rpcMock.mock.calls[0] as [string, Record<string, unknown>];
@@ -105,18 +130,21 @@ describe('saveWorkoutState via save_workout RPC', () => {
 
     // Ownership comes from auth.uid() on the server, never the client.
     expect(JSON.stringify(payload)).not.toMatch(/user_?id/i);
+    expect(setHeaderMock).toHaveBeenCalledWith('Authorization', 'Bearer synthetic-access-token');
     // No destructive client-side fallback.
     expect(fromMock).not.toHaveBeenCalled();
   });
 
   it('throws a visible error and performs no table writes when the RPC fails', async () => {
     const { saveWorkoutState } = await import('~/lib/workout-repo');
-    rpcMock.mockResolvedValue({
-      data: null,
-      error: { message: 'function save_workout() does not exist' },
-    });
+    rpcMock.mockImplementation(() =>
+      rpcResult({
+        data: null,
+        error: { message: 'function save_workout() does not exist' },
+      }),
+    );
 
-    await expect(saveWorkoutState(WORKOUT)).rejects.toThrow(/save_workout/);
+    await expect(saveWorkoutState('owner-a', WORKOUT)).rejects.toThrow(/save_workout/);
     expect(fromMock).not.toHaveBeenCalled();
   });
 });

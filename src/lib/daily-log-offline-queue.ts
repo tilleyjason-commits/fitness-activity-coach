@@ -12,6 +12,7 @@
  */
 
 import type { DailyLog } from './types';
+import { withWriteLock } from './offline-write-lock';
 
 const QUEUE_KEY_PREFIX = 'fac-daily-log-offline-queue-v1';
 const QUARANTINE_KEY = 'fac-daily-log-offline-queue-quarantine-v1';
@@ -62,6 +63,53 @@ function writeQueue(userId: string, items: QueuedDailyLogSave[]): void {
   writeRaw(queueKeyFor(userId), items);
 }
 
+/**
+ * In-memory per-field revisions for this realm. A field queued while a save
+ * of that field is in flight gets a newer revision and must not be acked by
+ * the older attempt. Not persisted: a reload has no in-flight save left.
+ */
+const fieldRevisions = new Map<string, Map<string, number>>();
+
+function revisionKey(userId: string, date: string): string {
+  return `${userId}\0${date}`;
+}
+
+function dateLockKey(userId: string, date: string): string {
+  return `daily-log:${userId}:${date}`;
+}
+
+function fieldRevision(userId: string, date: string, field: string): number {
+  return fieldRevisions.get(revisionKey(userId, date))?.get(field) ?? 0;
+}
+
+function bumpFieldRevisions(userId: string, date: string, fields: string[]): void {
+  if (fields.length === 0) return;
+  const key = revisionKey(userId, date);
+  let revisions = fieldRevisions.get(key);
+  if (!revisions) {
+    revisions = new Map();
+    fieldRevisions.set(key, revisions);
+  }
+  let max = 0;
+  for (const value of revisions.values()) max = Math.max(max, value);
+  const next = max + 1;
+  for (const field of fields) revisions.set(field, next);
+}
+
+function captureFieldRevisions(
+  userId: string,
+  date: string,
+  fields: string[],
+): Record<string, number> {
+  const captured: Record<string, number> = {};
+  for (const field of fields) captured[field] = fieldRevision(userId, date, field);
+  return captured;
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
 export function getPendingDailyLogSaves(userId: string): QueuedDailyLogSave[] {
   return readQueue(userId);
 }
@@ -77,6 +125,7 @@ export function enqueueDailyLogSave(
   patch: Partial<DailyLog>,
   errorMessage?: string,
 ): void {
+  bumpFieldRevisions(userId, date, Object.keys(patch));
   const queue = readQueue(userId);
   const idx = queue.findIndex((item) => item.date === date);
   if (idx === -1) {
@@ -140,13 +189,6 @@ export function supersedeDailyLogSave(
   if (changed) writeQueue(userId, next);
 }
 
-function removeById(userId: string, id: string): void {
-  writeQueue(
-    userId,
-    readQueue(userId).filter((item) => item.id !== id),
-  );
-}
-
 function recordFailure(userId: string, id: string, lastError: string): void {
   writeQueue(
     userId,
@@ -157,9 +199,99 @@ function recordFailure(userId: string, id: string, lastError: string): void {
 }
 
 /**
- * Attempt every pending save for this user. Successful items are removed;
- * failures stay queued with incremented attempt counts. Items whose stored
- * userId doesn't match the caller are quarantined instead of replayed.
+ * Drop queued fields whose revision is still the one this attempt sent.
+ * A field merged in during the save has a newer revision and stays queued.
+ * Untouched fields stay queued. This is field-wise supersession, not a
+ * whole-item ack.
+ */
+function acknowledgeSentFields(
+  userId: string,
+  date: string,
+  sentPatch: Partial<DailyLog>,
+  sentRevisions: Record<string, number>,
+): void {
+  const queue = readQueue(userId);
+  let changed = false;
+  const next: QueuedDailyLogSave[] = [];
+  for (const item of queue) {
+    if (item.date !== date) {
+      next.push(item);
+      continue;
+    }
+    const kept = Object.fromEntries(
+      Object.entries(item.patch).filter(([key]) => {
+        if (!Object.prototype.hasOwnProperty.call(sentPatch, key)) return true;
+        return fieldRevision(userId, date, key) !== sentRevisions[key];
+      }),
+    ) as Partial<DailyLog>;
+    if (Object.keys(kept).length !== Object.keys(item.patch).length) changed = true;
+    if (Object.keys(kept).length > 0) next.push({ ...item, patch: kept });
+  }
+  if (changed) writeQueue(userId, next);
+}
+
+/**
+ * Queue only the failed attempt's fields that nobody edited while it was in
+ * flight. A newer value, or a newer successful save that already cleared the
+ * field, must not be replaced by this stale failure.
+ */
+function enqueueFailedAttempt(
+  userId: string,
+  date: string,
+  patch: Partial<DailyLog>,
+  sentRevisions: Record<string, number>,
+  message: string,
+): void {
+  const safe: Partial<DailyLog> = {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (fieldRevision(userId, date, key) === (sentRevisions[key] ?? 0)) {
+      Object.assign(safe, { [key]: value });
+    }
+  }
+  if (Object.keys(safe).length === 0) return;
+  enqueueDailyLogSave(userId, date, safe, message);
+}
+
+const MAX_SAME_DAY_DRAIN = 32;
+
+async function flushDateWhileLocked(
+  userId: string,
+  date: string,
+  save: (date: string, patch: Partial<DailyLog>) => Promise<DailyLog>,
+): Promise<{ wrote: string[]; error: string | null; lastSaved: DailyLog | null }> {
+  const wrote: string[] = [];
+  let lastSaved: DailyLog | null = null;
+  for (let attempt = 0; attempt < MAX_SAME_DAY_DRAIN; attempt += 1) {
+    const current = readQueue(userId).find((item) => item.date === date && item.userId === userId);
+    if (!current || Object.keys(current.patch).length === 0) return { wrote, error: null, lastSaved };
+    const sentPatch = { ...current.patch };
+    const sentRevisions = captureFieldRevisions(userId, date, Object.keys(sentPatch));
+    try {
+      lastSaved = await save(date, sentPatch);
+    } catch (error) {
+      const message = errorMessage(error, 'Offline sync failed');
+      const unchanged = Object.keys(sentPatch).every(
+        (key) => fieldRevision(userId, date, key) === sentRevisions[key],
+      );
+      if (unchanged) recordFailure(userId, current.id, message);
+      return { wrote, error: message, lastSaved };
+    }
+    acknowledgeSentFields(userId, date, sentPatch, sentRevisions);
+    wrote.push(date);
+  }
+  return { wrote, error: null, lastSaved };
+}
+
+/**
+ * Attempt every pending save for this user. A successful attempt removes only
+ * the fields it sent, and only if those fields were not edited again while
+ * the save was in flight. Newer fields stay queued and are written before
+ * this flush returns, unless the save fails. Failures stay queued.
+ * Items whose stored userId doesn't match the caller are quarantined
+ * instead of replayed.
+ *
+ * Writes for one user and date are serialized in this browser context.
+ * Another tab or device is not covered.
  */
 export async function flushDailyLogSaveQueue(
   userId: string,
@@ -172,21 +304,18 @@ export async function flushDailyLogSaveQueue(
   if (mismatched.length > 0) quarantine(mismatched);
 
   const owned = queue.filter((item) => item.userId === userId);
+  const seenDates = new Set<string>();
   const flushedDates: string[] = [];
   let lastError: string | null = null;
 
   for (const item of owned) {
-    // Re-read: a live save may have superseded some or all of this patch.
-    const current = readQueue(userId).find((q) => q.id === item.id);
-    if (!current) continue;
-    try {
-      await save(current.date, current.patch);
-      flushedDates.push(current.date);
-      removeById(userId, current.id);
-    } catch (error) {
-      lastError = error instanceof Error ? error.message : 'Offline sync failed';
-      recordFailure(userId, current.id, lastError);
-    }
+    if (seenDates.has(item.date)) continue;
+    seenDates.add(item.date);
+    const result = await withWriteLock(dateLockKey(userId, item.date), () =>
+      flushDateWhileLocked(userId, item.date, save),
+    );
+    flushedDates.push(...result.wrote);
+    if (result.error) lastError = result.error;
   }
 
   return {
@@ -200,6 +329,8 @@ export async function flushDailyLogSaveQueue(
 /**
  * Try a live save first; on failure, queue for later replay and rethrow so
  * the caller can surface the error (matches saveWorkoutWithOfflineQueue).
+ * A field edited while this save is in flight is not superseded and is
+ * written before the date lock is released.
  */
 export async function saveDailyLogWithOfflineQueue(
   userId: string,
@@ -207,16 +338,26 @@ export async function saveDailyLogWithOfflineQueue(
   patch: Partial<DailyLog>,
   save: (date: string, patch: Partial<DailyLog>) => Promise<DailyLog>,
 ): Promise<DailyLog> {
-  try {
-    const result = await save(date, patch);
-    supersedeDailyLogSave(userId, date, patch);
-    if (hasPendingDailyLogSaves(userId)) {
-      void flushDailyLogSaveQueue(userId, save);
+  const result = await withWriteLock(dateLockKey(userId, date), async () => {
+    const sentRevisions = captureFieldRevisions(userId, date, Object.keys(patch));
+    try {
+      const saved = await save(date, patch);
+      acknowledgeSentFields(userId, date, patch, sentRevisions);
+      const drained = await flushDateWhileLocked(userId, date, save);
+      return drained.lastSaved ?? saved;
+    } catch (error) {
+      enqueueFailedAttempt(
+        userId,
+        date,
+        patch,
+        sentRevisions,
+        errorMessage(error, 'Daily log save failed'),
+      );
+      throw error;
     }
-    return result;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Daily log save failed';
-    enqueueDailyLogSave(userId, date, patch, message);
-    throw error;
+  });
+  if (hasPendingDailyLogSaves(userId)) {
+    void flushDailyLogSaveQueue(userId, save);
   }
+  return result;
 }

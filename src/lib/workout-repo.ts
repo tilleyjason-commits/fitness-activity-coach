@@ -115,50 +115,79 @@ export async function getWorkoutHistory(userId: string): Promise<WorkoutHistoryE
 
 /**
  * Persist the full active-workout state through the transactional save_workout
- * RPC (migration 011): one atomic replace, ownership derived from auth.uid()
- * on the server, idempotent on retry. There is deliberately NO client-side
- * delete-then-insert fallback — if the RPC is unavailable the save fails
- * visibly and can be retried.
+ * RPC. Migration 024 is the effective writer and still derives ownership from
+ * auth.uid() on the bearer token — this client does not send a user id.
+ *
+ * `expectedOwnerId` is the account that initiated the snapshot. The current
+ * Supabase session is read for this request only. A missing or different
+ * session fails closed before any RPC. The captured access token is pinned on
+ * this RPC builder with setHeader so a later shared-client session cannot
+ * replace it. There is deliberately NO client-side delete-then-insert fallback.
  */
-export async function saveWorkoutState(workout: WorkoutState): Promise<void> {
-  const { error } = await supabase.rpc('save_workout', {
-    p_workout_date: workout.date,
-    p_exercises: workout.exercises.map((we) => {
-      const row: Record<string, unknown> = {
-        exercise_id: we.exercise.id,
-        exercise_name: we.exercise.name,
-        muscle_group: we.exercise.muscleGroup,
-        target_sets: we.targetSets,
-        target_reps: we.targetReps,
-        target_weight: we.targetWeight,
-        sets: we.sets.map((set, setIdx) => {
-          const setRow: Record<string, unknown> = {
-            set_number: setIdx + 1,
-            reps: set.reps,
-            weight: set.weight,
-            rir: set.rir,
-            completed: set.completed,
-          };
-          if (set.setType) setRow.set_type = set.setType;
-          if (set.durationSeconds != null) setRow.duration_seconds = set.durationSeconds;
-          return setRow;
-        }),
-      };
-      if (we.logType) row.log_type = we.logType;
-      if (we.notes) row.notes = we.notes;
-      if (we.restSeconds != null) row.rest_seconds = we.restSeconds;
-      if (we.supersetGroup != null) row.superset_group = we.supersetGroup;
-      return row;
-    }),
-    p_cardio: workout.cardioExercises.map((ce) => ({
-      equipment_id: ce.equipment.id,
-      equipment_name: ce.equipment.name,
-      equipment_category: ce.equipment.category,
-      duration_minutes: ce.durationMinutes,
-      distance_miles: ce.distanceMiles,
-    })),
-  });
+export async function saveWorkoutState(expectedOwnerId: string, workout: WorkoutState): Promise<void> {
+  if (!expectedOwnerId) {
+    throw new Error('Workout save refused: expected owner is required');
+  }
+  const accessToken = await accessTokenForOwner(expectedOwnerId);
+  const { error } = await supabase
+    .rpc('save_workout', {
+      p_workout_date: workout.date,
+      p_exercises: workout.exercises.map((we) => {
+        const row: Record<string, unknown> = {
+          exercise_id: we.exercise.id,
+          exercise_name: we.exercise.name,
+          muscle_group: we.exercise.muscleGroup,
+          target_sets: we.targetSets,
+          target_reps: we.targetReps,
+          target_weight: we.targetWeight,
+          sets: we.sets.map((set, setIdx) => {
+            const setRow: Record<string, unknown> = {
+              set_number: setIdx + 1,
+              reps: set.reps,
+              weight: set.weight,
+              rir: set.rir,
+              completed: set.completed,
+            };
+            if (set.setType) setRow.set_type = set.setType;
+            if (set.durationSeconds != null) setRow.duration_seconds = set.durationSeconds;
+            return setRow;
+          }),
+        };
+        if (we.logType) row.log_type = we.logType;
+        if (we.notes) row.notes = we.notes;
+        if (we.restSeconds != null) row.rest_seconds = we.restSeconds;
+        if (we.supersetGroup != null) row.superset_group = we.supersetGroup;
+        return row;
+      }),
+      p_cardio: workout.cardioExercises.map((ce) => ({
+        equipment_id: ce.equipment.id,
+        equipment_name: ce.equipment.name,
+        equipment_category: ce.equipment.category,
+        duration_minutes: ce.durationMinutes,
+        distance_miles: ce.distanceMiles,
+      })),
+    })
+    .setHeader('Authorization', `Bearer ${accessToken}`);
   if (error) throw new Error(`Workout save failed (save_workout): ${error.message}`);
+}
+
+async function accessTokenForOwner(expectedOwnerId: string): Promise<string> {
+  let result: Awaited<ReturnType<typeof supabase.auth.getSession>> | undefined;
+  try {
+    result = await supabase.auth.getSession();
+  } catch {
+    throw new Error('Workout save refused: no active session');
+  }
+  const session = result.data.session;
+  const ownerId = session?.user?.id;
+  const accessToken = session?.access_token;
+  if (result.error || !ownerId || !accessToken) {
+    throw new Error('Workout save refused: no active session');
+  }
+  if (ownerId !== expectedOwnerId) {
+    throw new Error('Workout save refused: active session does not match the expected owner');
+  }
+  return accessToken;
 }
 
 /** True when the date already has a completed workout (used to avoid silently

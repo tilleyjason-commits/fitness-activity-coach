@@ -29,10 +29,13 @@ import {
 } from '~/lib/workout-repo';
 import {
   flushWorkoutSaveQueue,
+  getPendingWorkoutSaves,
   hasPendingWorkoutSaves,
   dequeueWorkoutSave,
+  runExclusiveWorkoutDate,
   saveWorkoutWithOfflineQueue,
 } from '~/lib/workout-offline-queue';
+import { statusAfterOfflineFlush } from '~/lib/offline-flush-status';
 import {
   chooseWorkoutToRestore,
   clearWorkoutDraft,
@@ -147,6 +150,8 @@ export default function TrainingPage() {
     searchParams.get('tab') === 'history' ? 'history' : 'workout',
   );
   const [workout, setWorkout] = useState<WorkoutState | null>(null);
+  const displayedWorkoutDateRef = useRef(today);
+  displayedWorkoutDateRef.current = workout?.date ?? today;
   const [completedToday, setCompletedToday] = useState(false);
   const [todayRoutine, setTodayRoutine] = useState<DailyRoutine | null>(null);
   const [weeklyRoutines, setWeeklyRoutines] = useState<WeeklyRoutines | null>(null);
@@ -218,26 +223,61 @@ export default function TrainingPage() {
   // wins, stale completions ignored (see src/lib/autosave.ts).
   const autosaveRef = useRef<AutosaveController<WorkoutStateType> | null>(null);
   const routineAutosaveRef = useRef<AutosaveController<DailyRoutine> | null>(null);
+  const flushEpochRef = useRef(0);
   const [autosaveState, setAutosaveState] = useState<AutosaveState>({
     status: 'idle',
     error: null,
   });
 
+  function publishQueuedFlush(userId: string, queuedDates: ReadonlySet<string>) {
+    const date = displayedWorkoutDateRef.current;
+    const pendingToday = getPendingWorkoutSaves(userId).filter((item) => item.snapshot.date === date);
+    const queuedError = pendingToday.find((item) => item.lastError)?.lastError ?? null;
+    const live = autosaveRef.current?.getState().status ?? null;
+    if (pendingToday.length > 0 && !queuedError) {
+      if (live !== 'pending' && live !== 'saving' && live !== 'error') {
+        setAutosaveState({ status: 'pending', error: null });
+      }
+      return;
+    }
+    const wroteThisDate = queuedDates.has(date) && pendingToday.length === 0 && !queuedError;
+    const next = statusAfterOfflineFlush(live, {
+      flushed: wroteThisDate ? 1 : 0,
+      lastError: queuedError,
+    });
+    if (next) setAutosaveState(next);
+  }
+
+  function retrySave() {
+    const controller = autosaveRef.current;
+    controller?.retry();
+    if (!user || !controller) return;
+    const userId = user.id;
+    const epoch = flushEpochRef.current;
+    const date = displayedWorkoutDateRef.current;
+    if (!getPendingWorkoutSaves(userId).some((item) => item.snapshot.date === date)) return;
+    void flushWorkoutSaveQueue(userId, (snapshot) => saveWorkoutState(userId, snapshot)).then(() => {
+      if (epoch !== flushEpochRef.current || autosaveRef.current !== controller) return;
+      publishQueuedFlush(userId, new Set([date]));
+    });
+  }
+
   useEffect(() => {
     if (!user) return;
     const userId = user.id;
+    const epoch = ++flushEpochRef.current;
     const controller = createAutosaveController<WorkoutStateType>(
-      (snapshot) => saveWorkoutWithOfflineQueue(userId, snapshot, saveWorkoutState),
+      (snapshot) => saveWorkoutWithOfflineQueue(userId, snapshot, (next) => saveWorkoutState(userId, next)),
       { debounceMs: 1200 },
     );
     // Drain any offline-queued saves from earlier sessions for this user only.
     if (hasPendingWorkoutSaves(userId)) {
-      void flushWorkoutSaveQueue(userId, saveWorkoutState).then((result) => {
-        if (result.flushed > 0) {
-          setAutosaveState({ status: 'saved', error: null });
-        } else if (result.lastError) {
-          setAutosaveState({ status: 'error', error: result.lastError });
-        }
+      const queuedDates = new Set(
+        getPendingWorkoutSaves(userId).map((item) => item.snapshot.date),
+      );
+      void flushWorkoutSaveQueue(userId, (snapshot) => saveWorkoutState(userId, snapshot)).then(() => {
+        if (epoch !== flushEpochRef.current || autosaveRef.current !== controller) return;
+        publishQueuedFlush(userId, queuedDates);
       });
     }
     autosaveRef.current = controller;
@@ -256,6 +296,7 @@ export default function TrainingPage() {
     );
     routineAutosaveRef.current = routineController;
     return () => {
+      flushEpochRef.current += 1;
       unsubscribe();
       controller.dispose();
       autosaveRef.current = null;
@@ -627,12 +668,17 @@ export default function TrainingPage() {
       // failure so we can never mark an unsaved workout as completed.
       dirtyRef.current = false;
       autosaveRef.current?.schedule(workout);
-      await (autosaveRef.current?.flush() ?? saveWorkoutState(workout));
+      await (autosaveRef.current?.flush() ?? saveWorkoutWithOfflineQueue(user.id, workout, (snapshot) => saveWorkoutState(user.id, snapshot)));
       await routineAutosaveRef.current?.flush();
-      await completeWorkout(user.id, today, {
-        startedAt: startedAtRef.current,
-        restSeconds: restSecondsRef.current,
-        exertion,
+      await runExclusiveWorkoutDate(user.id, today, async () => {
+        await completeWorkout(user.id, today, {
+          startedAt: startedAtRef.current,
+          restSeconds: restSecondsRef.current,
+          exertion,
+        });
+        // The workout is final. Dequeue only after in-flight saves for this
+        // date have settled, so a stale flush cannot recreate an active row.
+        dequeueWorkoutSave(user.id, today);
       });
       // overload_decisions is unique per (user, exercise, date): when both
       // copies of a duplicated exercise were accepted, keep the first copy's
@@ -659,9 +705,6 @@ export default function TrainingPage() {
           });
         }),
       ).catch(() => undefined);
-      // The workout is final: drop any queued snapshot so a later flush cannot
-      // replay stale state and recreate an active workout for this date.
-      dequeueWorkoutSave(user.id, today);
       clearWorkoutDraft(user.id);
       clearPrefilledExercises(user.id, today);
       clearPersistedTimer();
@@ -840,7 +883,7 @@ export default function TrainingPage() {
                 </div>
               </div>
             )}
-            <SaveStatus state={autosaveState} onRetry={() => autosaveRef.current?.retry()} />
+            <SaveStatus state={autosaveState} onRetry={retrySave} />
             <div className="flex items-center justify-between gap-2">
               <div className="inline-flex gap-1 rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-700/60 dark:bg-slate-800" role="group" aria-label="Workout view">
                 <button

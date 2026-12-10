@@ -20,6 +20,7 @@ import {
   dequeueMealSave,
   flushMealSaveQueue,
   hasPendingMealSaves,
+  runExclusiveMealSlot,
   saveMealWithOfflineQueue,
 } from '~/lib/meal-offline-queue';
 import { MEAL_SLOTS, getMealSlotTimes, resolveMealTiming, resolveTargets } from '~/lib/constants';
@@ -192,10 +193,16 @@ export default function MacroTrackerPage() {
 
   async function handleClear(slot: MealSlot): Promise<void> {
     if (!log) return;
-    await deleteMeal(log.id, slot);
-    // A queued offline save for this slot would otherwise be replayed later
-    // and bring the cleared meal back.
-    if (user) dequeueMealSave(user.id, date, slot);
+    if (user) {
+      await runExclusiveMealSlot(user.id, date, slot, async () => {
+        // Wait out any in-flight save, then delete, then dequeue. Dequeueing
+        // first would drop an unsynced edit if the delete failed.
+        await deleteMeal(log.id, slot);
+        dequeueMealSave(user.id, date, slot);
+      });
+    } else {
+      await deleteMeal(log.id, slot);
+    }
     await Promise.all([loadMeals(log.id), reload()]);
   }
 

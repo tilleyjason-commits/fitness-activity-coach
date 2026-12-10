@@ -31,6 +31,7 @@ import {
 } from '~/lib/training-surface';
 import { WEEKDAYS, createWorkoutExercise, getTodayWeekday } from '~/lib/workout-mappers';
 import { saveWorkoutState, getWorkoutHistory } from '~/lib/workout-repo';
+import { saveWorkoutAheadOfQueue } from '~/lib/workout-offline-queue';
 
 const FOCI: PlanFocus[] = ['bulking', 'maintaining', 'cutting', 'sport'];
 const LEVELS: PlanLevel[] = ['beginner', 'intermediate', 'advanced'];
@@ -177,7 +178,7 @@ export default function PlansPage() {
   async function handleStart() {
     if (!user || !day || day.restDay) return;
     const today = format(new Date(), 'yyyy-MM-dd');
-    await saveWorkoutState({
+    await saveWorkoutAheadOfQueue(user.id, {
       date: today,
       cardioExercises: [],
       exercises: day.exercises.map((exercise) => {
@@ -201,7 +202,7 @@ export default function PlansPage() {
         }));
         return created;
       }),
-    });
+    }, (snapshot) => saveWorkoutState(user.id, snapshot));
     navigate('/training');
   }
 
