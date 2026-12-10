@@ -10,6 +10,7 @@
  */
 
 import type { MealSlot } from './types';
+import { withWriteLock } from './offline-write-lock';
 
 const QUEUE_KEY_PREFIX = 'fac-meal-offline-queue-v1';
 const QUARANTINE_KEY = 'fac-meal-offline-queue-quarantine-v1';
@@ -143,11 +144,88 @@ function recordFailure(userId: string, id: string, lastError: string): void {
   );
 }
 
+function slotLockKey(userId: string, date: string, slot: MealSlot): string {
+  return `meal:${userId}:${date}:${slot}`;
+}
+
+function sameInput(a: QueuedMealInput, b: QueuedMealInput): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function queuedForSlot(userId: string, date: string, slot: MealSlot): QueuedMealSave | undefined {
+  return readQueue(userId).find(
+    (item) => item.userId === userId && item.date === date && item.slot === slot,
+  );
+}
+
+function errorText(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
+const MAX_SAME_SLOT_DRAIN = 32;
+
+async function flushSlotWhileLocked(
+  userId: string,
+  date: string,
+  slot: MealSlot,
+  ensureDailyLogId: (date: string) => Promise<string>,
+  save: (dailyLogId: string, slot: MealSlot, input: QueuedMealInput) => Promise<void>,
+): Promise<{ flushed: number; error: string | null }> {
+  let flushed = 0;
+  for (let attempt = 0; attempt < MAX_SAME_SLOT_DRAIN; attempt += 1) {
+    const current = queuedForSlot(userId, date, slot);
+    if (!current) return { flushed, error: null };
+    let dailyLogId: string;
+    try {
+      dailyLogId = await ensureDailyLogId(current.date);
+    } catch (error) {
+      const message = errorText(error, 'Offline sync failed');
+      const after = readQueue(userId).find((item) => item.id === current.id);
+      if (after && sameInput(after.input, current.input)) recordFailure(userId, current.id, message);
+      return { flushed, error: message };
+    }
+    const latest = queuedForSlot(userId, date, slot);
+    if (!latest) return { flushed, error: null };
+    const sentId = latest.id;
+    const sent = latest.input;
+    try {
+      await save(dailyLogId, latest.slot, sent);
+    } catch (error) {
+      const message = errorText(error, 'Offline sync failed');
+      const after = readQueue(userId).find((item) => item.id === sentId);
+      if (after && sameInput(after.input, sent)) recordFailure(userId, sentId, message);
+      return { flushed, error: message };
+    }
+    const after = readQueue(userId).find((item) => item.id === sentId);
+    if (after && sameInput(after.input, sent)) {
+      removeById(userId, sentId);
+      return { flushed: flushed + 1, error: null };
+    }
+    flushed += 1;
+  }
+  return { flushed, error: null };
+}
+
+/**
+ * Run `task` only when no save for this slot is in flight in this browser
+ * context. Meal clear uses this so a stale save cannot land after the delete.
+ * Other tabs and devices are not covered.
+ */
+export function runExclusiveMealSlot<T>(
+  userId: string,
+  date: string,
+  slot: MealSlot,
+  task: () => Promise<T>,
+): Promise<T> {
+  return withWriteLock(slotLockKey(userId, date, slot), task);
+}
+
 /**
  * Attempt every pending save. `ensureDailyLogId` resolves (creating if
- * necessary) the daily_logs row id for a queued item's date — the queue may
- * outlive the page/date the user was on when it went offline. Items whose
- * stored userId doesn't match the caller are quarantined instead of replayed.
+ * necessary) the daily_logs row id for a queued item's date. A successful
+ * attempt removes only the input it sent. A newer input queued during the
+ * save stays and is written before this flush returns, unless the save fails.
+ * Items whose stored userId doesn't match the caller are quarantined.
  */
 export async function flushMealSaveQueue(
   userId: string,
@@ -161,23 +239,19 @@ export async function flushMealSaveQueue(
   if (mismatched.length > 0) quarantine(mismatched);
 
   const owned = queue.filter((item) => item.userId === userId);
+  const seen = new Set<string>();
   let flushed = 0;
   let lastError: string | null = null;
 
   for (const item of owned) {
-    // Skip anything a live save or a meal clear dequeued while we were busy.
-    if (!readQueue(userId).some((current) => current.id === item.id)) continue;
-    try {
-      const dailyLogId = await ensureDailyLogId(item.date);
-      // Re-check after the await: the user may have cleared the slot meanwhile.
-      if (!readQueue(userId).some((current) => current.id === item.id)) continue;
-      await save(dailyLogId, item.slot, item.input);
-      flushed += 1;
-      removeById(userId, item.id);
-    } catch (error) {
-      lastError = error instanceof Error ? error.message : 'Offline sync failed';
-      recordFailure(userId, item.id, lastError);
-    }
+    const key = `${item.date}:${item.slot}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const result = await withWriteLock(slotLockKey(userId, item.date, item.slot), () =>
+      flushSlotWhileLocked(userId, item.date, item.slot, ensureDailyLogId, save),
+    );
+    flushed += result.flushed;
+    if (result.error) lastError = result.error;
   }
 
   return { flushed, remaining: readQueue(userId).length, lastError };
@@ -186,6 +260,8 @@ export async function flushMealSaveQueue(
 /**
  * Try a live save first; on failure, queue for later replay and rethrow so
  * the caller can surface the error (matches saveWorkoutWithOfflineQueue).
+ * An input queued while this save is in flight is not deleted by the success
+ * ack and is written before the slot lock is released.
  */
 export async function saveMealWithOfflineQueue(
   userId: string,
@@ -195,16 +271,34 @@ export async function saveMealWithOfflineQueue(
   ensureDailyLogId: (date: string) => Promise<string>,
   save: (dailyLogId: string, slot: MealSlot, input: QueuedMealInput) => Promise<void>,
 ): Promise<void> {
-  try {
-    const dailyLogId = await ensureDailyLogId(date);
-    await save(dailyLogId, slot, input);
-    dequeueMealSave(userId, date, slot);
-    if (hasPendingMealSaves(userId)) {
-      void flushMealSaveQueue(userId, ensureDailyLogId, save);
+  await withWriteLock(slotLockKey(userId, date, slot), async () => {
+    const before = queuedForSlot(userId, date, slot);
+    try {
+      const dailyLogId = await ensureDailyLogId(date);
+      const mid = queuedForSlot(userId, date, slot);
+      if (before && !mid) return;
+      if (mid && (mid.id !== before?.id || !sameInput(mid.input, before?.input ?? mid.input))) {
+        await flushSlotWhileLocked(userId, date, slot, ensureDailyLogId, save);
+        return;
+      }
+      await save(dailyLogId, slot, input);
+      const after = queuedForSlot(userId, date, slot);
+      if (after && before && after.id === before.id && sameInput(after.input, before.input)) {
+        dequeueMealSave(userId, date, slot);
+      }
+      await flushSlotWhileLocked(userId, date, slot, ensureDailyLogId, save);
+    } catch (error) {
+      const after = queuedForSlot(userId, date, slot);
+      const replacedDuringFlight =
+        after != null &&
+        (after.id !== before?.id || !before || !sameInput(after.input, before.input));
+      if (!replacedDuringFlight) {
+        enqueueMealSave(userId, date, slot, input, errorText(error, 'Meal save failed'));
+      }
+      throw error;
     }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Meal save failed';
-    enqueueMealSave(userId, date, slot, input, message);
-    throw error;
+  });
+  if (hasPendingMealSaves(userId)) {
+    void flushMealSaveQueue(userId, ensureDailyLogId, save);
   }
 }

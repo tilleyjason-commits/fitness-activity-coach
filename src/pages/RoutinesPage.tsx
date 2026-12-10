@@ -7,6 +7,7 @@ import { PageHeader } from '~/components/PageHeader';
 import { TrainingTabs } from '~/components/TrainingTabs';
 import { ExerciseSelector } from '~/components/ExerciseSelector';
 import { getWeeklyRoutines, saveRoutine, saveWorkoutState } from '~/lib/workout-repo';
+import { saveWorkoutAheadOfQueue } from '~/lib/workout-offline-queue';
 import {
   TRAINING_DAYS,
   getTodayWeekday,
@@ -121,7 +122,11 @@ export default function RoutinesPage() {
     setSaveError(null);
     try {
       const today = format(new Date(), 'yyyy-MM-dd');
-      await saveWorkoutState(replaceWorkoutWithRoutine(editorRoutine(), today));
+      await saveWorkoutAheadOfQueue(
+        user.id,
+        replaceWorkoutWithRoutine(editorRoutine(), today),
+        (snapshot) => saveWorkoutState(user.id, snapshot),
+      );
       navigate('/training');
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : 'Failed to start workout');
