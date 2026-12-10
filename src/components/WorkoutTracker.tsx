@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Check, ChevronDown, Dumbbell, History, Minus, Plus, TrendingUp, Trash2, X } from 'lucide-react';
+import { useFocusTrap } from '~/hooks/useFocusTrap';
 import type { CardioWorkoutExercise, WorkoutExercise } from '~/lib/types';
 import { exerciseSlotKeys, pastSetForSlot, suggestNextSet, type PastSet } from '~/lib/workout-mappers';
 
@@ -57,6 +58,9 @@ export function WorkoutTracker({
   const [weight, setWeight] = useState(50);
   const [rir, setRir] = useState(2);
   const [expandedDone, setExpandedDone] = useState<Set<string>>(new Set());
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const closeSheet = useCallback(() => setActiveSet(null), []);
+  useFocusTrap(sheetRef, activeSet !== null, closeSheet);
 
   function toggleExpanded(key: string) {
     setExpandedDone((prev) => {
@@ -172,7 +176,7 @@ export function WorkoutTracker({
                     type="button"
                     onClick={() => toggleExpanded(key)}
                     aria-label={`Collapse ${we.exercise.name}`}
-                    className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-500 transition dark:text-slate-400-colors hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-700/60 dark:hover:text-slate-200"
+                    className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-500 transition-colors dark:text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-700/60 dark:hover:text-slate-200"
                   >
                     <ChevronDown className="h-4 w-4 rotate-180" aria-hidden />
                   </button>
@@ -181,7 +185,7 @@ export function WorkoutTracker({
                   type="button"
                   onClick={() => onRemoveExercise(exIdx)}
                   aria-label={`Remove ${we.exercise.name}`}
-                  className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-500 transition dark:text-slate-400-colors hover:bg-red-500/10 hover:text-red-500"
+                  className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-500 transition-colors dark:text-slate-400 hover:bg-red-500/10 hover:text-red-500"
                 >
                   <Trash2 className="h-4 w-4" aria-hidden />
                 </button>
@@ -288,7 +292,7 @@ export function WorkoutTracker({
                 type="button"
                 onClick={() => onRemoveCardioExercise(cardioIdx)}
                 aria-label={`Remove ${cardioExercise.equipment.name}`}
-                className="rounded-lg p-1.5 text-slate-500 transition dark:text-slate-400-colors hover:bg-red-500/10 hover:text-red-500"
+                className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-red-500/10 hover:text-red-500 dark:text-slate-400"
               >
                 <Trash2 className="h-4 w-4" aria-hidden />
               </button>
@@ -298,12 +302,15 @@ export function WorkoutTracker({
       ))}
 
       {activeSet && activeExercise && (
-        <div
-          className="fixed inset-0 z-40 flex items-end justify-center bg-black/50 px-4 pb-24"
-          role="dialog"
-          aria-label="Log set"
-        >
-          <div className="card w-full max-w-md shadow-xl">
+        <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/50 px-4 pb-24">
+          <div
+            ref={sheetRef}
+            role="dialog"
+            aria-modal="true"
+            tabIndex={-1}
+            aria-label="Log set"
+            className="card w-full max-w-md shadow-xl"
+          >
             <div className="mb-4 flex items-start justify-between">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">

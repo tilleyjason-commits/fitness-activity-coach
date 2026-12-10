@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { addDays, format, parseISO, subDays } from 'date-fns';
-import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useAuth } from '~/context/AuthContext';
+import { useProfile } from '~/context/ProfileContext';
 import { useDailyLog } from '~/hooks/useDailyLog';
 import {
   calculateMacros,
@@ -10,7 +11,6 @@ import {
   getDailyLog,
   getMealFoods,
   getMealLogs,
-  getProfile,
   getRecentMeals,
   saveMeal,
   upsertDailyLog,
@@ -29,10 +29,11 @@ import {
   removeFavorite,
   type MealFavorite,
 } from '~/lib/meal-favorites';
-import type { MealFood, MealLog, MealSlot, Profile } from '~/lib/types';
+import type { MealFood, MealLog, MealSlot } from '~/lib/types';
 import { PageHeader } from '~/components/PageHeader';
 import { MealCard, type MealSaveInput, type QuickAddOption } from '~/components/MealCard';
 import { DayMacroSummary } from '~/components/DayMacroSummary';
+import { SkeletonCard } from '~/components/Skeleton';
 
 const MAX_RECENTS_PER_SLOT = 3;
 
@@ -76,7 +77,7 @@ export default function MacroTrackerPage() {
   const userId = user?.id;
   const [date, setDate] = useState(format(new Date(), 'yyyy-MM-dd'));
   const { log, loading, reload } = useDailyLog(date);
-  const [profile, setProfile] = useState<Profile | null>(null);
+  const { profile } = useProfile();
 
   const [mealLogs, setMealLogs] = useState<MealLog[]>([]);
   const [mealFoods, setMealFoods] = useState<MealFood[]>([]);
@@ -88,13 +89,6 @@ export default function MacroTrackerPage() {
   const [favoritesBySlot, setFavoritesBySlot] = useState<Record<MealSlot, MealFavorite[]>>(
     () => ({}) as Record<MealSlot, MealFavorite[]>,
   );
-
-  useEffect(() => {
-    if (!userId) return;
-    getProfile(userId)
-      .then(setProfile)
-      .catch(() => setProfile(null));
-  }, [userId]);
 
   // Recents span every logged day (not just the selected one), so they only
   // need to load once per visit — a slot-scoped "quick add" list, not a
@@ -313,11 +307,14 @@ export default function MacroTrackerPage() {
       {pageError && <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{pageError}</p>}
 
       {loading || mealsLoading ? (
-        <div className="flex justify-center py-10">
-          <Loader2 className="h-6 w-6 animate-spin text-emerald-500" aria-label="Loading meals" />
+        <div className="grid gap-3 lg:grid-cols-2" role="status" aria-live="polite" aria-label="Loading meals">
+          {[0, 1, 2, 3].map((i) => (
+            <SkeletonCard key={i} label="Loading meal slot" lines={['w-1/3', 'w-2/3']} />
+          ))}
         </div>
       ) : (
         <>
+          <div className="lg:grid lg:grid-cols-2 lg:items-start lg:gap-4">
           {MEAL_SLOTS.map((slot) => {
             const mealLog = mealBySlot.get(slot) ?? null;
             const slotFoods = mealLog ? (foodsByMealId.get(mealLog.id) ?? []) : [];
@@ -345,6 +342,8 @@ export default function MacroTrackerPage() {
               />
             );
           })}
+
+          </div>
 
           <DayMacroSummary
             calories={dayTotals.calories}

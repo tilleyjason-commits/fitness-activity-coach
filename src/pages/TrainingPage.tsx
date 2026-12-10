@@ -689,6 +689,29 @@ export default function TrainingPage() {
   }
 
   const totals = workout ? getWorkoutTotals(workout) : null;
+  const finishScorecard = useMemo(() => {
+    if (!confirmFinish || !workout) return null;
+    const priorBest = Object.fromEntries(
+      Object.entries(pastByExerciseId).map(([id, sets]) => [
+        id,
+        Math.max(...sets.map((set) => set.weight * (1 + set.reps / 30))),
+      ]),
+    );
+    return buildScorecard(
+      workout.exercises.map((exercise) => ({
+        id: exercise.exercise.id,
+        name: exercise.exercise.name,
+        muscleGroup: exercise.exercise.muscleGroup,
+        sets: exercise.sets,
+      })),
+      {
+        startedAt: startedAtRef.current,
+        finishedAt: new Date().toISOString(),
+        restSeconds: restSecondsRef.current,
+        priorBest,
+      },
+    );
+  }, [confirmFinish, workout, pastByExerciseId]);
   const hasItems =
     workout !== null && (workout.exercises.length > 0 || workout.cardioExercises.length > 0);
 
@@ -818,14 +841,30 @@ export default function TrainingPage() {
               </div>
             )}
             <SaveStatus state={autosaveState} onRetry={() => autosaveRef.current?.retry()} />
-            <div className="flex gap-2">
-              <button type="button" className="min-h-11 rounded-xl px-3 text-sm font-semibold" aria-pressed={layout === 'list'} onClick={() => setLayout('list')}>List</button>
-              <button type="button" className="min-h-11 rounded-xl px-3 text-sm font-semibold" aria-pressed={layout === 'focus'} onClick={() => setLayout('focus')}>Focus</button>
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex gap-1 rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-700/60 dark:bg-slate-800" role="group" aria-label="Workout view">
+                <button
+                  type="button"
+                  className={`min-h-11 rounded-lg px-3 text-sm font-semibold transition-colors ${layout === 'list' ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-900' : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'}`}
+                  aria-pressed={layout === 'list'}
+                  onClick={() => setLayout('list')}
+                >
+                  List
+                </button>
+                <button
+                  type="button"
+                  className={`min-h-11 rounded-lg px-3 text-sm font-semibold transition-colors ${layout === 'focus' ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-900' : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'}`}
+                  aria-pressed={layout === 'focus'}
+                  onClick={() => setLayout('focus')}
+                >
+                  Focus
+                </button>
+              </div>
               {routinesWithExercises(weeklyRoutines, sourceDay ?? undefined).length > 0 && (
                 <button
                   type="button"
                   onClick={() => setDayPickerOpen(true)}
-                  className="min-h-11 rounded-xl px-3 text-sm font-semibold text-slate-600 dark:text-slate-300"
+                  className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                 >
                   Switch day
                 </button>
@@ -975,7 +1014,7 @@ export default function TrainingPage() {
             aria-modal="true"
             aria-labelledby="finish-workout-title"
             tabIndex={-1}
-            className="card w-full max-w-sm text-center shadow-xl"
+            className="card max-h-[85vh] w-full max-w-sm overflow-y-auto text-center shadow-xl"
           >
             <h3 id="finish-workout-title" className="mb-1 text-base font-bold">
               Finish workout?
@@ -985,12 +1024,12 @@ export default function TrainingPage() {
               to your history and summarized into today's log.
             </p>
             <div className="mb-4 grid grid-cols-2 gap-2 text-left text-sm">
-              <p>Volume {buildScorecard(workout.exercises.map((exercise) => ({ id: exercise.exercise.id, name: exercise.exercise.name, muscleGroup: exercise.exercise.muscleGroup, sets: exercise.sets })), { startedAt: startedAtRef.current, finishedAt: new Date().toISOString(), restSeconds: restSecondsRef.current, priorBest: Object.fromEntries(Object.entries(pastByExerciseId).map(([id, sets]) => [id, Math.max(...sets.map((set) => set.weight * (1 + set.reps / 30)))])) }).volumeLb} lb</p>
-              <p>Time {formatClock(startedAtRef.current ? Math.round((Date.now() - new Date(startedAtRef.current).getTime()) / 1000) : null)}</p>
+              <p className="tabular-nums">Volume {finishScorecard?.volumeLb ?? 0} lb</p>
+              <p className="tabular-nums">Time {formatClock(startedAtRef.current ? Math.round((Date.now() - new Date(startedAtRef.current).getTime()) / 1000) : null)}</p>
             </div>
-            <label className="mb-3 block text-sm font-semibold">
-              Exertion {exertion}
-              <input className="field" type="range" min={1} max={10} value={exertion} onChange={(e) => setExertion(Number(e.target.value))} />
+            <label className="mb-3 block text-left text-sm font-semibold">
+              <span>Exertion {exertion} / 10</span>
+              <input className="mt-2 block w-full accent-emerald-600" type="range" min={1} max={10} value={exertion} onChange={(e) => setExertion(Number(e.target.value))} />
             </label>
             <div className="mb-4 space-y-2 text-left">
               {workout.exercises.map((exercise, index) => {
@@ -1014,7 +1053,7 @@ export default function TrainingPage() {
                       <button
                         type="button"
                         aria-pressed={decisions[slot] === 'accept'}
-                        className={`min-h-11 rounded-lg px-2 font-semibold ${decisions[slot] === 'accept' ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-900' : ''}`}
+                        className={`min-h-11 rounded-lg px-3 text-xs font-semibold transition-colors ${decisions[slot] === 'accept' ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-900' : 'border border-slate-300 text-slate-600 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700'}`}
                         onClick={() => setDecisions((current) => ({ ...current, [slot]: 'accept' }))}
                       >
                         Accept
@@ -1022,7 +1061,7 @@ export default function TrainingPage() {
                       <button
                         type="button"
                         aria-pressed={decisions[slot] === 'skip'}
-                        className={`min-h-11 rounded-lg px-2 font-semibold ${decisions[slot] === 'skip' ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-900' : ''}`}
+                        className={`min-h-11 rounded-lg px-3 text-xs font-semibold transition-colors ${decisions[slot] === 'skip' ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-900' : 'border border-slate-300 text-slate-600 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700'}`}
                         onClick={() => setDecisions((current) => ({ ...current, [slot]: 'skip' }))}
                       >
                         Skip

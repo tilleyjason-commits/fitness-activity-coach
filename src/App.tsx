@@ -1,6 +1,8 @@
 import { HashRouter, Navigate, Outlet, Route, Routes, useNavigate } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { useAuth } from '~/context/AuthContext';
+import { ProfileProvider } from '~/context/ProfileContext';
+import type { Profile } from '~/lib/types';
 import { NavBar } from '~/components/NavBar';
 import { ReminderScheduler } from '~/components/ReminderScheduler';
 import { getProfile } from '~/lib/db';
@@ -68,6 +70,7 @@ function AuthGuard() {
   const [profileState, setProfileState] = useState<{
     userId: string;
     outcome: ProfileGateOutcome;
+    profile: Profile | null;
   } | null>(null);
   const [attempt, setAttempt] = useState(0);
 
@@ -83,6 +86,7 @@ function AuthGuard() {
         setProfileState({
           userId: user.id,
           outcome: resolveProfileGate(user.id, { ok: true, profile: p }),
+          profile: p,
         });
       })
       .catch(() => {
@@ -92,6 +96,7 @@ function AuthGuard() {
           setProfileState({
             userId: user.id,
             outcome: resolveProfileGate(user.id, { ok: false }),
+            profile: null,
           });
         }
       });
@@ -121,13 +126,15 @@ function AuthGuard() {
   // Phone: single column with the tab bar fixed to the bottom. Desktop (md+):
   // the same column, centred beside a sticky nav rail.
   return (
-    <div className="mx-auto flex min-h-screen w-full max-w-6xl">
-      <ReminderScheduler />
-      <NavBar />
-      <main className="mx-auto w-full max-w-md px-4 pb-28 pt-6 md:max-w-2xl md:pb-10 md:pt-8 lg:max-w-3xl">
-        <Outlet />
-      </main>
-    </div>
+    <ProfileProvider userId={user.id} initialProfile={profileState.profile}>
+      <div className="mx-auto flex min-h-screen w-full max-w-6xl">
+        <ReminderScheduler />
+        <NavBar />
+        <main className="mx-auto w-full max-w-md px-4 pb-28 pt-6 md:max-w-2xl md:pb-10 md:pt-8 lg:max-w-3xl">
+          <Outlet />
+        </main>
+      </div>
+    </ProfileProvider>
   );
 }
 

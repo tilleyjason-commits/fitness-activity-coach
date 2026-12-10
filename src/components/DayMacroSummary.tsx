@@ -10,8 +10,9 @@ interface DayMacroSummaryProps {
 }
 
 /**
- * Daily totals bar for the macro tracker. Color-coded against the calorie
- * range: green in range, amber under (day in progress), red over.
+ * Compact sticky daily totals bar for the macro tracker. Keeps all four macro
+ * figures and both calorie/protein progress bars visible without crowding out
+ * the meal cards on a 390px phone.
  */
 export function DayMacroSummary({
   calories,
@@ -39,52 +40,59 @@ export function DayMacroSummary({
   ];
 
   return (
-    <section className="card sticky bottom-24 z-10 shadow-lg md:bottom-4" aria-label="Daily total">
-      <h2 className="section-title mb-3">Daily total</h2>
-      <div className="mb-3 grid grid-cols-4 gap-2 text-center">
+    <section
+      className="card sticky bottom-20 z-10 mt-4 px-3 py-2.5 shadow-lg md:bottom-4 md:p-4"
+      aria-label="Daily total"
+    >
+      <h2 className="sr-only">Daily total</h2>
+      <div className="mb-2 grid grid-cols-4 gap-1.5 text-center md:mb-3 md:gap-2">
         {cells.map(({ label, value, target }) => (
           <div key={label}>
-            <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>
-            <p className="text-base font-bold tabular-nums">{value}</p>
-            <p className="text-xs text-slate-500 dark:text-slate-400">/ {target}</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 md:text-xs">{label}</p>
+            <p className="text-sm font-bold tabular-nums md:text-base">{value}</p>
+            <p className="hidden text-xs text-slate-500 dark:text-slate-400 md:block">/ {target}</p>
           </div>
         ))}
       </div>
-      {/* Protein is the coaching priority — it gets its own bar, not just a cell. */}
-      <div className="mb-2">
-        <div className="mb-1 flex items-baseline justify-between">
-          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Protein</span>
-          <span className="text-xs font-semibold tabular-nums">
-            {Math.round(protein)}g / {targets.proteinG}g
-          </span>
-        </div>
-        <div
-          className="h-2 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700"
-          role="progressbar"
-          aria-valuenow={proteinPct}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-label="Protein vs target"
-        >
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <div className="mb-1 flex items-baseline justify-between text-[11px] md:text-xs">
+            <span className="font-medium text-slate-500 dark:text-slate-400">Protein</span>
+            <span className="font-semibold tabular-nums">
+              {Math.round(protein)}/{targets.proteinG}g
+            </span>
+          </div>
           <div
-            className={`h-full transition-all ${proteinPct >= 100 ? 'bg-emerald-500' : 'bg-sky-500'}`}
-            style={{ width: `${proteinPct}%` }}
-          />
+            className="h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700 md:h-2"
+            role="progressbar"
+            aria-valuenow={proteinPct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Protein vs target"
+          >
+            <div
+              className={`h-full transition-all ${proteinPct >= 100 ? 'bg-emerald-500' : 'bg-sky-500'}`}
+              style={{ width: `${proteinPct}%` }}
+            />
+          </div>
+        </div>
+        <div>
+          <div className="mb-1 flex items-baseline justify-between text-[11px] md:text-xs">
+            <span className={`font-medium ${status.text}`}>{status.label}</span>
+            <span className="font-semibold tabular-nums">{pct}%</span>
+          </div>
+          <div
+            className="h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700 md:h-2"
+            role="progressbar"
+            aria-valuenow={pct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Calories vs target"
+          >
+            <div className={`h-full ${status.bar} transition-all`} style={{ width: `${pct}%` }} />
+          </div>
         </div>
       </div>
-      <div
-        className="h-2 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700"
-        role="progressbar"
-        aria-valuenow={pct}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-label="Calories vs target"
-      >
-        <div className={`h-full ${status.bar} transition-all`} style={{ width: `${pct}%` }} />
-      </div>
-      <p className={`mt-1.5 text-right text-xs font-medium ${status.text}`}>
-        {pct}% of target — {status.label}
-      </p>
     </section>
   );
 }
