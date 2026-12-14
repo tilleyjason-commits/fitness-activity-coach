@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronDown, ChevronUp, Loader2, RefreshCw } from 'lucide-react';
+import { ChevronDown, ChevronUp, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import type { WorkoutHistoryEntry } from '~/lib/types';
 
 interface WorkoutHistoryProps {
@@ -9,9 +9,11 @@ interface WorkoutHistoryProps {
   onRetry: () => void;
   /** Cap the list (e.g. for the dashboard preview); omit to show everything. */
   limit?: number;
+  /** Optional handler to reload a prior workout as today's active workout. */
+  onReload?: (entry: WorkoutHistoryEntry) => void;
 }
 
-function formatDate(date: string) {
+export function formatHistoryDate(date: string) {
   return new Date(`${date}T00:00:00`).toLocaleDateString(undefined, {
     weekday: 'short',
     month: 'short',
@@ -21,7 +23,7 @@ function formatDate(date: string) {
 }
 
 /** Past completed workouts, newest first; tap an entry to expand its exercises. */
-export function WorkoutHistory({ history, loading, error, onRetry, limit }: WorkoutHistoryProps) {
+export function WorkoutHistory({ history, loading, error, onRetry, limit, onReload }: WorkoutHistoryProps) {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
 
   function toggleExpanded(id: string) {
@@ -84,7 +86,7 @@ export function WorkoutHistory({ history, loading, error, onRetry, limit }: Work
               className="flex w-full items-center justify-between gap-2 text-left"
             >
               <div>
-                <h3 className="text-sm font-semibold">{formatDate(entry.date)}</h3>
+                <h3 className="text-sm font-semibold">{formatHistoryDate(entry.date)}</h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {entry.completedSets}/{entry.totalSets} sets completed
                   {entry.totalCardioMinutes > 0 && ` · ${entry.totalCardioMinutes} min cardio`}
@@ -100,7 +102,8 @@ export function WorkoutHistory({ history, loading, error, onRetry, limit }: Work
             </button>
 
             {expanded && (
-              <ul className="mt-3 space-y-2 border-t border-slate-200 pt-3 dark:border-slate-700/60">
+              <div className="mt-3 border-t border-slate-200 pt-3 dark:border-slate-700/60">
+              <ul className="space-y-2">
                 {entry.exercises.map((workoutExercise, wi) => (
                   <li
                     key={`${entry.id}-${workoutExercise.exercise.id}-${wi}`}
@@ -131,6 +134,18 @@ export function WorkoutHistory({ history, loading, error, onRetry, limit }: Work
                   </li>
                 ))}
               </ul>
+              {onReload && (
+                <button
+                  type="button"
+                  onClick={() => onReload(entry)}
+                  aria-label={`Reload workout from ${formatHistoryDate(entry.date)}`}
+                  className="mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-800"
+                >
+                  <RotateCcw className="h-4 w-4" aria-hidden />
+                  Reload workout
+                </button>
+              )}
+              </div>
             )}
           </article>
         );

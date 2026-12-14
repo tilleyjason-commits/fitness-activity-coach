@@ -12,7 +12,7 @@ import { TrainingTabs } from '~/components/TrainingTabs';
 import { ExerciseSelector } from '~/components/ExerciseSelector';
 import { FocusWorkout } from '~/components/FocusWorkout';
 import { WorkoutTracker } from '~/components/WorkoutTracker';
-import { WorkoutHistory } from '~/components/WorkoutHistory';
+import { formatHistoryDate, WorkoutHistory } from '~/components/WorkoutHistory';
 import { RestTimer } from '~/components/RestTimer';
 import { clearPersistedTimer, hasRunningPersistedTimer } from '~/lib/rest-timer';
 import { Skeleton } from '~/components/Skeleton';
@@ -39,7 +39,9 @@ import { statusAfterOfflineFlush } from '~/lib/offline-flush-status';
 import {
   chooseWorkoutToRestore,
   clearWorkoutDraft,
+  isWorkoutFromHistory,
   persistWorkoutDraft,
+  persistWorkoutHistorySource,
   persistWorkoutSourceDay,
   readWorkoutDraft,
   readWorkoutSourceDay,
@@ -49,6 +51,7 @@ import {
   applyCompletedSetToRoutine,
   createCardioWorkoutExercise,
   createWorkoutExercise,
+  createWorkoutFromHistoryEntry,
   applyPreviousSessionToWorkout,
   prefillExerciseFromPrevious,
   findLastPerformance,
@@ -86,6 +89,10 @@ import type {
 } from '~/lib/types';
 
 type TrainingMode = 'workout' | 'history';
+
+type PendingReplace =
+  | { kind: 'routine'; routine: DailyRoutine }
+  | { kind: 'history'; entry: WorkoutHistoryEntry };
 
 function routinesWithExercises(weekly: WeeklyRoutines | null, excludeDay?: string): DailyRoutine[] {
   if (!weekly) return [];
@@ -157,9 +164,10 @@ export default function TrainingPage() {
   const [weeklyRoutines, setWeeklyRoutines] = useState<WeeklyRoutines | null>(null);
   const [sourceDay, setSourceDay] = useState<Weekday | null>(null);
   const [dayPickerOpen, setDayPickerOpen] = useState(false);
-  const [pendingReplace, setPendingReplace] = useState<DailyRoutine | null>(null);
+  const [pendingReplace, setPendingReplace] = useState<PendingReplace | null>(null);
   const todayRoutineRef = useRef<DailyRoutine | null>(null);
   const sourceRoutineRef = useRef<DailyRoutine | null>(null);
+  const suppressRoutineLearningRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -339,6 +347,7 @@ export default function TrainingPage() {
         // Auto-populate the workout from today's routine preset — but never
         // after a completed workout: repeating a day is an explicit action.
         const seeded = replaceWorkoutWithRoutine(routinePreset, today);
+        suppressRoutineLearningRef.current = false;
         setSourceDay(routinePreset.day);
         sourceRoutineRef.current = routinePreset;
         persistWorkoutSourceDay(user.id, today, routinePreset.day);
@@ -365,12 +374,26 @@ export default function TrainingPage() {
         }
         setWorkout(restored);
         if (restored) {
-          const storedSource = readWorkoutSourceDay(user.id, today);
-          const storedRoutine = storedSource ? routines[storedSource] : null;
-          if (storedRoutine && routineHasItems(storedRoutine)) {
-            setSourceDay(storedRoutine.day);
-            sourceRoutineRef.current = storedRoutine;
+          const fromHistory = isWorkoutFromHistory(user.id, today);
+          suppressRoutineLearningRef.current = fromHistory;
+          if (fromHistory) {
+            setSourceDay(null);
+            sourceRoutineRef.current = null;
+          } else {
+            const storedSource = readWorkoutSourceDay(user.id, today);
+            const storedRoutine = storedSource ? routines[storedSource] : null;
+            if (storedRoutine && routineHasItems(storedRoutine)) {
+              setSourceDay(storedRoutine.day);
+              sourceRoutineRef.current = storedRoutine;
+            } else {
+              setSourceDay(null);
+              sourceRoutineRef.current = null;
+            }
           }
+        } else {
+          suppressRoutineLearningRef.current = false;
+          setSourceDay(null);
+          sourceRoutineRef.current = null;
         }
         if (draft && restored === draft) {
           // Local edits beat a stale cloud snapshot; schedule a catch-up save.
@@ -457,11 +480,13 @@ export default function TrainingPage() {
     prefilledExerciseIdsRef.current.clear();
     setDecisions({});
     if (user) clearPrefilledExercises(user.id, today);
+    suppressRoutineLearningRef.current = false;
     setSourceDay(routine?.day ?? null);
     sourceRoutineRef.current = routine ?? null;
     if (user) persistWorkoutSourceDay(user.id, today, routine?.day ?? null);
     setDayPickerOpen(false);
     setPendingReplace(null);
+    setFocusIndex(0);
     const next = routine
       ? replaceWorkoutWithRoutine(routine, today)
       : { exercises: [], cardioExercises: [], date: today };
@@ -475,10 +500,48 @@ export default function TrainingPage() {
   function chooseOtherDay(routine: DailyRoutine) {
     if (workout && getWorkoutTotals(workout).completedSets > 0) {
       setDayPickerOpen(false);
-      setPendingReplace(routine);
+      setPendingReplace({ kind: 'routine', routine });
       return;
     }
     startWorkout(routine);
+  }
+
+  function reloadFromHistory(entry: WorkoutHistoryEntry) {
+    loadWorkoutRequestRef.current += 1;
+    setLoading(false);
+    setLoadError(null);
+    setSaveError(null);
+    setShowSelector(false);
+    setDayPickerOpen(false);
+    setPendingReplace(null);
+    setFocusIndex(0);
+    setDecisions({});
+    setSourceDay(null);
+    sourceRoutineRef.current = null;
+    suppressRoutineLearningRef.current = true;
+    const next = createWorkoutFromHistoryEntry(entry, today);
+    // Suppress newer-session auto-prefill for all reloaded slots so delayed
+    // history or a remount never overwrites the chosen historical session.
+    prefilledExerciseIdsRef.current.clear();
+    pendingPrefillRef.current = new Map();
+    if (user) {
+      clearPrefilledExercises(user.id, today);
+      persistWorkoutHistorySource(user.id, today);
+    }
+    markPrefilled(today, exerciseSlotKeys(next.exercises));
+    dirtyRef.current = true;
+    if (user) persistWorkoutDraft(user.id, next, pendingPrefillRef.current);
+    setWorkout(next);
+    setMode('workout');
+  }
+
+  function requestReloadFromHistory(entry: WorkoutHistoryEntry) {
+    if (workout && getWorkoutTotals(workout).completedSets > 0) {
+      setDayPickerOpen(false);
+      setPendingReplace({ kind: 'history', entry });
+      return;
+    }
+    reloadFromHistory(entry);
   }
 
   const addExercise = useCallback(
@@ -521,7 +584,7 @@ export default function TrainingPage() {
     (exIdx: number, setIdx: number, reps: number, weight: number, rir: number | null) => {
       mutateWorkout((current) => updateSetRecord(current, exIdx, setIdx, { reps, weight, rir }));
       const exerciseId = workout?.exercises[exIdx]?.exercise.id;
-      const currentRoutine = sourceRoutineRef.current ?? todayRoutineRef.current;
+      const currentRoutine = suppressRoutineLearningRef.current ? null : (sourceRoutineRef.current ?? todayRoutineRef.current);
       if (exerciseId && currentRoutine) {
         const nextRoutine = applyCompletedSetToRoutine(
           currentRoutine,
@@ -708,6 +771,9 @@ export default function TrainingPage() {
       clearWorkoutDraft(user.id);
       clearPrefilledExercises(user.id, today);
       clearPersistedTimer();
+      suppressRoutineLearningRef.current = false;
+      setSourceDay(null);
+      sourceRoutineRef.current = null;
       setWorkout(null);
       setDecisions({});
       setCompletedToday(true);
@@ -769,6 +835,7 @@ export default function TrainingPage() {
           loading={historyLoading}
           error={historyError}
           onRetry={loadHistory}
+          onReload={requestReloadFromHistory}
         />
       ) : loading ? (
         <LoadingSkeleton />
@@ -850,6 +917,7 @@ export default function TrainingPage() {
                 error={historyError}
                 onRetry={loadHistory}
                 limit={3}
+                onReload={requestReloadFromHistory}
               />
             </section>
           )}
@@ -1027,7 +1095,9 @@ export default function TrainingPage() {
               Replace this workout?
             </h3>
             <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
-              Logged sets will be discarded. {pendingReplace.day}&apos;s routine will start as today&apos;s workout.
+              {pendingReplace.kind === 'routine'
+                ? `Logged sets will be discarded. ${pendingReplace.routine.day}'s routine will start as today's workout.`
+                : `Logged sets will be discarded. Your workout from ${formatHistoryDate(pendingReplace.entry.date)} will load as today's workout.`}
             </p>
             <div className="flex gap-2">
               <button
@@ -1039,7 +1109,10 @@ export default function TrainingPage() {
               </button>
               <button
                 type="button"
-                onClick={() => startWorkout(pendingReplace)}
+                onClick={() => {
+                  if (pendingReplace.kind === 'routine') startWorkout(pendingReplace.routine);
+                  else reloadFromHistory(pendingReplace.entry);
+                }}
                 className="min-h-11 flex-1 rounded-xl bg-emerald-700 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800"
               >
                 Replace

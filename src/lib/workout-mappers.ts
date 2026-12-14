@@ -61,6 +61,47 @@ export function createCardioWorkoutExercise(
   return { equipment, durationMinutes, distanceMiles };
 }
 
+/**
+ * Clone a completed historical workout onto a new active date so the user can
+ * repeat that exact session. Every set starts uncompleted, and all nested
+ * objects/arrays are copied so active edits never mutate history.
+ */
+export function createWorkoutFromHistoryEntry(
+  entry: WorkoutHistoryEntry,
+  date: string,
+): WorkoutState {
+  return {
+    date,
+    exercises: entry.exercises.map((workoutExercise) => ({
+      exercise: { ...workoutExercise.exercise },
+      targetSets: workoutExercise.targetSets,
+      targetReps: workoutExercise.targetReps,
+      targetWeight: workoutExercise.targetWeight,
+      ...(workoutExercise.logType !== undefined ? { logType: workoutExercise.logType } : {}),
+      ...(workoutExercise.notes !== undefined ? { notes: workoutExercise.notes } : {}),
+      ...(workoutExercise.restSeconds !== undefined
+        ? { restSeconds: workoutExercise.restSeconds }
+        : {}),
+      ...(workoutExercise.supersetGroup !== undefined
+        ? { supersetGroup: workoutExercise.supersetGroup }
+        : {}),
+      sets: workoutExercise.sets.map((set) => ({
+        reps: set.reps,
+        weight: set.weight,
+        rir: set.rir,
+        completed: false,
+        ...(set.setType !== undefined ? { setType: set.setType } : {}),
+        ...(set.durationSeconds !== undefined ? { durationSeconds: set.durationSeconds } : {}),
+      })),
+    })),
+    cardioExercises: entry.cardioExercises.map((cardioExercise) => ({
+      equipment: { ...cardioExercise.equipment },
+      durationMinutes: cardioExercise.durationMinutes,
+      distanceMiles: cardioExercise.distanceMiles,
+    })),
+  };
+}
+
 export function updateSetRecord(
   workout: WorkoutState,
   exerciseIndex: number,
