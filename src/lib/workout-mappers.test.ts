@@ -7,6 +7,7 @@ import {
   pastSetForIndex,
   prefillExerciseFromPrevious,
   createWorkoutExercise,
+  createWorkoutFromHistoryEntry,
   exerciseSlotRebaseAfterRemoval,
   mapRoutineItems,
   mapRoutineRowsToWeeklyRoutines,
@@ -527,5 +528,136 @@ describe('exerciseSlotRebaseAfterRemoval', () => {
       moves: [],
     });
     expect(exerciseSlotRebaseAfterRemoval([], 0)).toBeNull();
+  });
+});
+
+
+describe('createWorkoutFromHistoryEntry', () => {
+  function richHistoryEntry(): WorkoutHistoryEntry {
+    return {
+      id: 'hist-1',
+      date: '2026-10-20',
+      loggedAt: '2026-10-20T18:00:00.000Z',
+      totalSets: 5,
+      completedSets: 4,
+      totalCardioMinutes: 20,
+      totalCardioMiles: 2.5,
+      exercises: [
+        {
+          exercise: { id: 'bench-press', name: 'Bench Press', muscleGroup: 'Chest', equipment: 'Barbell' },
+          targetSets: 3,
+          targetReps: 8,
+          targetWeight: 185,
+          logType: 'weight_reps',
+          notes: 'Paused reps on working sets',
+          restSeconds: 120,
+          supersetGroup: 1,
+          sets: [
+            { reps: 10, weight: 95, rir: null, completed: true, setType: 'warmup' },
+            { reps: 8, weight: 185, rir: 2, completed: true, setType: 'working' },
+            { reps: 7, weight: 185, rir: 1, completed: false, setType: 'working' },
+          ],
+        },
+        {
+          exercise: { id: 'bench-press', name: 'Bench Press', muscleGroup: 'Chest', equipment: 'Barbell' },
+          targetSets: 1,
+          targetReps: 12,
+          targetWeight: 135,
+          notes: 'Back-off set',
+          restSeconds: null,
+          supersetGroup: null,
+          sets: [
+            { reps: 12, weight: 135, rir: 3, completed: true },
+          ],
+        },
+        {
+          exercise: { id: 'plank', name: 'Plank', muscleGroup: 'Core', equipment: 'Bodyweight' },
+          targetSets: 1,
+          targetReps: 1,
+          targetWeight: 0,
+          logType: 'duration',
+          sets: [
+            { reps: 1, weight: 0, rir: null, completed: true, durationSeconds: 60 },
+          ],
+        },
+      ],
+      cardioExercises: [
+        {
+          equipment: { id: 'treadmill', name: 'Treadmill', category: 'Running', description: 'Incline walk' },
+          durationMinutes: 20,
+          distanceMiles: 2.5,
+        },
+      ],
+    };
+  }
+
+  it('clones exercises, sets, metadata, duplicate occurrences, and cardio onto the new date with completed: false', () => {
+    const entry = richHistoryEntry();
+    const cloned = createWorkoutFromHistoryEntry(entry, '2026-11-05');
+
+    expect(cloned.date).toBe('2026-11-05');
+    expect(cloned.exercises).toHaveLength(3);
+    expect(cloned.exercises.map((e) => e.exercise.id)).toEqual(['bench-press', 'bench-press', 'plank']);
+
+    expect(cloned.exercises[0]).toEqual({
+      exercise: { id: 'bench-press', name: 'Bench Press', muscleGroup: 'Chest', equipment: 'Barbell' },
+      targetSets: 3,
+      targetReps: 8,
+      targetWeight: 185,
+      logType: 'weight_reps',
+      notes: 'Paused reps on working sets',
+      restSeconds: 120,
+      supersetGroup: 1,
+      sets: [
+        { reps: 10, weight: 95, rir: null, completed: false, setType: 'warmup' },
+        { reps: 8, weight: 185, rir: 2, completed: false, setType: 'working' },
+        { reps: 7, weight: 185, rir: 1, completed: false, setType: 'working' },
+      ],
+    });
+
+    expect(cloned.exercises[1]).toEqual({
+      exercise: { id: 'bench-press', name: 'Bench Press', muscleGroup: 'Chest', equipment: 'Barbell' },
+      targetSets: 1,
+      targetReps: 12,
+      targetWeight: 135,
+      notes: 'Back-off set',
+      restSeconds: null,
+      supersetGroup: null,
+      sets: [{ reps: 12, weight: 135, rir: 3, completed: false }],
+    });
+
+    expect(cloned.exercises[2]).toEqual({
+      exercise: { id: 'plank', name: 'Plank', muscleGroup: 'Core', equipment: 'Bodyweight' },
+      targetSets: 1,
+      targetReps: 1,
+      targetWeight: 0,
+      logType: 'duration',
+      sets: [{ reps: 1, weight: 0, rir: null, completed: false, durationSeconds: 60 }],
+    });
+
+    expect(cloned.cardioExercises).toEqual([
+      {
+        equipment: { id: 'treadmill', name: 'Treadmill', category: 'Running', description: 'Incline walk' },
+        durationMinutes: 20,
+        distanceMiles: 2.5,
+      },
+    ]);
+  });
+
+  it('deep-clones nested arrays and objects so mutating the reloaded workout never mutates history', () => {
+    const entry = richHistoryEntry();
+    const snapshot = JSON.stringify(entry);
+    const cloned = createWorkoutFromHistoryEntry(entry, '2026-11-05');
+
+    cloned.exercises[0].exercise.name = 'Changed';
+    cloned.exercises[0].sets[1].weight = 999;
+    cloned.exercises[0].sets[1].completed = true;
+    cloned.exercises[0].sets.push({ reps: 1, weight: 1, rir: 0, completed: true });
+    cloned.exercises.pop();
+    cloned.cardioExercises[0].equipment.name = 'Bike';
+    cloned.cardioExercises[0].durationMinutes = 99;
+    cloned.cardioExercises.pop();
+
+    expect(JSON.stringify(entry)).toBe(snapshot);
   });
 });

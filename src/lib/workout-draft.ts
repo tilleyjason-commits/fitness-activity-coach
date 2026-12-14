@@ -10,6 +10,7 @@ import { exerciseSlotKeys, TRAINING_DAYS } from './workout-mappers';
 
 const DRAFT_PREFIX = 'fac-workout-draft-v1:';
 const SOURCE_DAY_PREFIX = 'fac-workout-source-day-v1:';
+const HISTORY_RELOAD_SOURCE = 'history';
 
 export function workoutDraftKey(userId: string): string {
   return `${DRAFT_PREFIX}${userId}`;
@@ -35,6 +36,22 @@ export function readWorkoutSourceDay(userId: string, date: string): Weekday | nu
     return TRAINING_DAYS.includes(value as Weekday) ? (value as Weekday) : null;
   } catch {
     return null;
+  }
+}
+
+export function persistWorkoutHistorySource(userId: string, date: string): void {
+  try {
+    localStorage.setItem(sourceDayKey(userId, date), HISTORY_RELOAD_SOURCE);
+  } catch {
+    // Storage failures must never block starting a workout.
+  }
+}
+
+export function isWorkoutFromHistory(userId: string, date: string): boolean {
+  try {
+    return localStorage.getItem(sourceDayKey(userId, date)) === HISTORY_RELOAD_SOURCE;
+  } catch {
+    return false;
   }
 }
 

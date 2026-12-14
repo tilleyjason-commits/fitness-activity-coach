@@ -7,7 +7,7 @@ import { MemoryRouter } from 'react-router-dom';
 import TrainingPage from '~/pages/TrainingPage';
 import RoutinesPage from '~/pages/RoutinesPage';
 import { createEmptyWeeklyRoutines, getTodayWeekday, TRAINING_DAYS } from '~/lib/workout-mappers';
-import type { WeeklyRoutines, Weekday } from '~/lib/types';
+import type { WeeklyRoutines, Weekday, WorkoutHistoryEntry } from '~/lib/types';
 
 // Stable identity: TrainingPage keys effects on `user`, so the mock must not
 // return a fresh object per render (that would loop the load effect forever).
@@ -991,5 +991,214 @@ describe('select another day routine', () => {
 
     await waitFor(() => expect(repo.saveRoutine).toHaveBeenCalled());
     expect((repo.saveRoutine.mock.calls.at(-1)?.[0] as { day: Weekday }).day).toBe(other);
+  });
+});
+
+
+describe('reload prior workout from history', () => {
+  function formatDisplayDate(date: string): string {
+    return new Date(`${date}T00:00:00`).toLocaleDateString(undefined, {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  }
+
+  function historicalEntry(
+    id: string,
+    date: string,
+    weight: number,
+    reps: number,
+    exerciseName = 'Bench Press',
+    exerciseId = 'bench-press',
+  ): WorkoutHistoryEntry {
+    return {
+      id,
+      date,
+      loggedAt: `${date}T18:00:00.000Z`,
+      totalSets: 2,
+      completedSets: 2,
+      totalCardioMinutes: 0,
+      totalCardioMiles: 0,
+      exercises: [
+        {
+          exercise: { id: exerciseId, name: exerciseName, muscleGroup: 'Chest' },
+          targetSets: 2,
+          targetReps: reps,
+          targetWeight: weight,
+          sets: [
+            { reps, weight, rir: 2, completed: true },
+            { reps, weight, rir: 1, completed: true },
+          ],
+        },
+      ],
+      cardioExercises: [],
+    };
+  }
+
+  it('reloads a workout from the History tab and switches to the Workout tab', async () => {
+    const user = userEvent.setup();
+    const older = historicalEntry('h-old', '2026-10-10', 175, 8, 'Incline Press', 'incline-press');
+    repo.getWorkoutHistory.mockResolvedValue([older]);
+    renderTraining('/training?tab=history');
+
+    const dateLabel = formatDisplayDate(older.date);
+    await user.click(await screen.findByRole('button', { name: new RegExp(dateLabel) }));
+    await user.click(screen.getByRole('button', { name: new RegExp(`Reload workout from ${dateLabel}`) }));
+
+    expect(screen.getByRole('button', { name: 'Workout' })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByText('Incline Press')).toBeInTheDocument();
+    expect(screen.getByText('0/2 sets')).toBeInTheDocument();
+  });
+
+  it('reloads a workout from Recent workouts when no active workout exists', async () => {
+    const user = userEvent.setup();
+    const older = historicalEntry('h-old', '2026-10-10', 175, 8, 'Incline Press', 'incline-press');
+    repo.hasCompletedWorkout.mockResolvedValue(true);
+    repo.getWorkoutHistory.mockResolvedValue([older]);
+    renderTraining();
+
+    const dateLabel = formatDisplayDate(older.date);
+    await user.click(await screen.findByRole('button', { name: new RegExp(dateLabel) }));
+    await user.click(screen.getByRole('button', { name: new RegExp(`Reload workout from ${dateLabel}`) }));
+
+    expect(screen.getByRole('button', { name: 'Workout' })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByText('Incline Press')).toBeInTheDocument();
+    expect(screen.getByText('0/2 sets')).toBeInTheDocument();
+  });
+
+  it('preserves the chosen older session numbers against newer history, including across remount', async () => {
+    const user = userEvent.setup();
+    const newer = historicalEntry('h-new', '2026-10-20', 225, 5);
+    const older = historicalEntry('h-old', '2026-10-10', 165, 10);
+    repo.getWorkoutHistory.mockResolvedValue([newer, older]);
+    const first = renderTraining('/training?tab=history');
+
+    const olderLabel = formatDisplayDate(older.date);
+    await user.click(await screen.findByRole('button', { name: new RegExp(olderLabel) }));
+    await user.click(screen.getByRole('button', { name: new RegExp(`Reload workout from ${olderLabel}`) }));
+
+    expect(await screen.findByText('Bench Press')).toBeInTheDocument();
+    expect(screen.getAllByText('10 × 165 lb')).toHaveLength(2);
+    expect(screen.queryByText('5 × 225 lb')).not.toBeInTheDocument();
+
+    // Remount and ensure newer history still does not overwrite the reloaded session.
+    first.unmount();
+    renderTraining();
+    expect(await screen.findByText('Bench Press')).toBeInTheDocument();
+    expect(screen.getAllByText('10 × 165 lb')).toHaveLength(2);
+    expect(screen.queryByText('5 × 225 lb')).not.toBeInTheDocument();
+  });
+
+  it('replaces an open workout with 0 completed sets immediately without prompting', async () => {
+    const user = userEvent.setup();
+    const older = historicalEntry('h-old', '2026-10-10', 155, 12, 'Cable Fly', 'cable-fly');
+    repo.getWeeklyRoutines.mockResolvedValue(routinesWithTodayPreset());
+    repo.getWorkoutHistory.mockResolvedValue([older]);
+    renderTraining();
+
+    expect(await screen.findByText('Bench Press')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'History' }));
+
+    const olderLabel = formatDisplayDate(older.date);
+    await user.click(await screen.findByRole('button', { name: new RegExp(olderLabel) }));
+    await user.click(screen.getByRole('button', { name: new RegExp(`Reload workout from ${olderLabel}`) }));
+
+    expect(screen.queryByRole('dialog', { name: /replace this workout/i })).not.toBeInTheDocument();
+    expect(await screen.findByText('Cable Fly')).toBeInTheDocument();
+    expect(screen.queryByText('Bench Press')).not.toBeInTheDocument();
+  });
+
+  it('prompts before replacing an open workout with logged sets and respects Cancel/Replace', async () => {
+    const user = userEvent.setup();
+    const older = historicalEntry('h-old', '2026-10-10', 155, 12, 'Cable Fly', 'cable-fly');
+    repo.getWeeklyRoutines.mockResolvedValue(routinesWithTodayPreset());
+    repo.getWorkoutHistory.mockResolvedValue([older]);
+    renderTraining();
+
+    expect(await screen.findByText('Bench Press')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /complete set 1/i }));
+    await user.click(screen.getByRole('button', { name: 'History' }));
+
+    const olderLabel = formatDisplayDate(older.date);
+    await user.click(await screen.findByRole('button', { name: new RegExp(olderLabel) }));
+    await user.click(screen.getByRole('button', { name: new RegExp(`Reload workout from ${olderLabel}`) }));
+
+    const dialog = screen.getByRole('dialog', { name: /replace this workout/i });
+    expect(dialog).toBeInTheDocument();
+    expect(dialog).toHaveTextContent(olderLabel);
+
+    await user.click(screen.getByRole('button', { name: 'Keep this workout' }));
+    expect(screen.queryByRole('dialog', { name: /replace this workout/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Workout' }));
+    expect(screen.getByText('Bench Press')).toBeInTheDocument();
+    expect(screen.queryByText('Cable Fly')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'History' }));
+    await user.click(await screen.findByRole('button', { name: new RegExp(olderLabel) }));
+    await user.click(screen.getByRole('button', { name: new RegExp(`Reload workout from ${olderLabel}`) }));
+    await user.click(screen.getByRole('button', { name: 'Replace' }));
+
+    expect(await screen.findByText('Cable Fly')).toBeInTheDocument();
+    expect(screen.queryByText('Bench Press')).not.toBeInTheDocument();
+  });
+
+  it("does not mutate or save today's weekly routine when logging a set after reload, even after remount", async () => {
+    const user = userEvent.setup();
+    const older = historicalEntry('h-old', '2026-10-10', 165, 10, 'Bench Press', 'bench-press');
+    repo.getWeeklyRoutines.mockResolvedValue(routinesWithTodayPreset());
+    repo.getWorkoutHistory.mockResolvedValue([older]);
+    const first = renderTraining('/training?tab=history');
+
+    const olderLabel = formatDisplayDate(older.date);
+    await user.click(await screen.findByRole('button', { name: new RegExp(olderLabel) }));
+    await user.click(screen.getByRole('button', { name: new RegExp(`Reload workout from ${olderLabel}`) }));
+
+    expect(await screen.findByText('Bench Press')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /complete set 1/i }));
+
+    // Flush any pending routine autosave timers via pagehide and verify saveRoutine was never called.
+    window.dispatchEvent(new Event('pagehide'));
+    await waitFor(() => expect(repo.saveWorkoutState).toHaveBeenCalled());
+    expect(repo.saveRoutine).not.toHaveBeenCalled();
+
+    // Remount and log the second set: still must not learn onto today's routine.
+    first.unmount();
+    repo.saveWorkoutState.mockClear();
+    renderTraining();
+    expect(await screen.findByText('Bench Press')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /complete set 2/i }));
+    window.dispatchEvent(new Event('pagehide'));
+    await waitFor(() => expect(repo.saveWorkoutState).toHaveBeenCalled());
+    expect(repo.saveRoutine).not.toHaveBeenCalled();
+  });
+
+  it('clears prior overload decisions when reloading a workout from history', async () => {
+    const user = userEvent.setup();
+    const older = historicalEntry('h-old', '2026-10-10', 165, 10, 'Bench Press', 'bench-press');
+    repo.getWeeklyRoutines.mockResolvedValue(routinesWithTodayPreset());
+    repo.getWorkoutHistory.mockResolvedValue([older]);
+    renderTraining();
+
+    expect(await screen.findByText('Bench Press')).toBeInTheDocument();
+    // Open finish dialog and record an Accept decision, then cancel out.
+    await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+    await user.click(screen.getByRole('button', { name: 'Accept' }));
+    await user.click(screen.getByRole('button', { name: 'Keep going' }));
+
+    // Reload from history — decisions must be cleared.
+    await user.click(screen.getByRole('button', { name: 'History' }));
+    const olderLabel = formatDisplayDate(older.date);
+    await user.click(await screen.findByRole('button', { name: new RegExp(olderLabel) }));
+    await user.click(screen.getByRole('button', { name: new RegExp(`Reload workout from ${olderLabel}`) }));
+
+    expect(await screen.findByText('Bench Press')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+    expect(screen.getByRole('button', { name: 'Accept' })).toHaveAttribute('aria-pressed', 'false');
+    await user.click(screen.getByRole('button', { name: 'Finish' }));
+
+    await waitFor(() => expect(repo.completeWorkout).toHaveBeenCalled());
+    expect(overloadMock.recordOverloadDecision).not.toHaveBeenCalled();
   });
 });

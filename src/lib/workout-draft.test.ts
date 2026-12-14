@@ -2,8 +2,12 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   chooseWorkoutToRestore,
   clearWorkoutDraft,
+  isWorkoutFromHistory,
   persistWorkoutDraft,
+  persistWorkoutHistorySource,
+  persistWorkoutSourceDay,
   readWorkoutDraft,
+  readWorkoutSourceDay,
   readPendingWorkoutPrefill,
 } from '~/lib/workout-draft';
 import type { WorkoutState } from '~/lib/types';
@@ -147,6 +151,27 @@ describe('workout draft persistence', () => {
     persistWorkoutDraft('user-abc', workout());
     clearWorkoutDraft('user-abc');
     expect(readWorkoutDraft('user-abc', today)).toBeNull();
+  });
+
+  it('persists and clears history-reloaded source metadata without leaking into WorkoutState', () => {
+    persistWorkoutHistorySource('user-abc', today);
+    expect(isWorkoutFromHistory('user-abc', today)).toBe(true);
+    expect(readWorkoutSourceDay('user-abc', today)).toBeNull();
+    expect(isWorkoutFromHistory('user-other', today)).toBe(false);
+
+    persistWorkoutDraft('user-abc', workout());
+    const restored = readWorkoutDraft('user-abc', today);
+    expect(restored).toEqual(workout());
+
+    // Switching to a weekday routine clears the history-reload flag.
+    persistWorkoutSourceDay('user-abc', today, 'Monday');
+    expect(isWorkoutFromHistory('user-abc', today)).toBe(false);
+    expect(readWorkoutSourceDay('user-abc', today)).toBe('Monday');
+
+    // Clearing the draft removes the history-reload flag as well.
+    persistWorkoutHistorySource('user-abc', today);
+    clearWorkoutDraft('user-abc');
+    expect(isWorkoutFromHistory('user-abc', today)).toBe(false);
   });
 });
 
