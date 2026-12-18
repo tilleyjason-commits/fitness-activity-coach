@@ -9,7 +9,7 @@ import { useFocusTrap } from '~/hooks/useFocusTrap';
 import { useAuth } from '~/context/AuthContext';
 import { PageHeader } from '~/components/PageHeader';
 import { TrainingTabs } from '~/components/TrainingTabs';
-import { ExerciseSelector } from '~/components/ExerciseSelector';
+import { ExerciseSelector, type ExerciseInitialTargets } from '~/components/ExerciseSelector';
 import { FocusWorkout } from '~/components/FocusWorkout';
 import { WorkoutTracker } from '~/components/WorkoutTracker';
 import { formatHistoryDate, WorkoutHistory } from '~/components/WorkoutHistory';
@@ -53,7 +53,6 @@ import {
   createWorkoutExercise,
   createWorkoutFromHistoryEntry,
   applyPreviousSessionToWorkout,
-  prefillExerciseFromPrevious,
   findLastPerformance,
   exerciseOccurrenceAt,
   exerciseSlotKey,
@@ -544,27 +543,45 @@ export default function TrainingPage() {
     reloadFromHistory(entry);
   }
 
-  const addExercise = useCallback(
-    (exercise: Exercise, sets: number, reps: number, weight: number) => {
-      // History loaded: apply last session's values now and record it. Not
-      // loaded yet: leave the copy unmarked so the effect below fills it in.
-      // Duplicates resolve by occurrence, not by exercise id.
-      const historyReady = !historyLoading && !historyError;
-      const created = createWorkoutExercise(exercise, sets, reps, weight);
+  const getInitialExerciseTargets = useCallback(
+    (exercise: Exercise): ExerciseInitialTargets | null => {
+      if (historyLoading || historyError) return null;
       const occurrence = workout
-        ? workout.exercises.filter((we) => we.exercise.id === exercise.id).length : 0;
+        ? workout.exercises.filter((we) => we.exercise.id === exercise.id).length
+        : 0;
+      const past = findLastPerformance(history, exercise.id, workout?.date ?? today, occurrence);
+      if (!past || past.length === 0) return null;
+      const first = past[0];
+      return {
+        sets: Math.min(20, Math.max(1, past.length)),
+        reps: Math.min(100, Math.max(1, first.reps)),
+        weight: Math.min(999, Math.max(0, first.weight)),
+        rir: first.rir === null ? null : Math.min(10, Math.max(0, first.rir)),
+        fromHistory: true,
+      };
+    },
+    [history, historyLoading, historyError, today, workout],
+  );
+
+  const addExercise = useCallback(
+    (exercise: Exercise, sets: number, reps: number, weight: number, rir: number | null = null) => {
+      // The user just confirmed targets in the Configure screen (pre-filled
+      // from last session when history was available). Treat them as
+      // authoritative so neither immediate nor delayed history overwrites them.
+      const created = createWorkoutExercise(exercise, sets, reps, weight, undefined, rir);
+      const slotDate = workout?.date ?? today;
+      const occurrence = workout
+        ? workout.exercises.filter((we) => we.exercise.id === exercise.id).length
+        : 0;
       const slot = exerciseSlotKey(exercise.id, occurrence);
-      if (historyReady) markPrefilled(today, [slot]);
-      else pendingPrefillRef.current.set(slot, JSON.stringify(created));
+      markPrefilled(slotDate, [slot]);
       mutateWorkout((current) => ({
         ...current,
-        exercises: [
-          ...current.exercises,
-          historyReady ? prefillExerciseFromPrevious(created, history, current.date, occurrence) : created,
-        ],
+        exercises: [...current.exercises, created],
       }));
+      setShowSelector(true);
     },
-    [mutateWorkout, markPrefilled, today, history, historyLoading, historyError, workout],
+    [mutateWorkout, markPrefilled, today, workout],
   );
 
   const addCardio = useCallback(
@@ -576,6 +593,7 @@ export default function TrainingPage() {
           createCardioWorkoutExercise(equipment, durationMinutes, distanceMiles),
         ],
       }));
+      setShowSelector(true);
     },
     [mutateWorkout],
   );
@@ -1027,6 +1045,8 @@ export default function TrainingPage() {
               onAdd={addExercise}
               onAddCardio={addCardio}
               scrollableList={false}
+              showRir
+              getInitialTargets={getInitialExerciseTargets}
               addedIds={[
                 ...workout.exercises.map((we) => we.exercise.id),
                 ...workout.cardioExercises.map((ce) => ce.equipment.id),

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { StrictMode } from 'react';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { format } from 'date-fns';
 import { MemoryRouter } from 'react-router-dom';
@@ -1200,5 +1200,137 @@ describe('reload prior workout from history', () => {
 
     await waitFor(() => expect(repo.completeWorkout).toHaveBeenCalled());
     expect(overloadMock.recordOverloadDecision).not.toHaveBeenCalled();
+  });
+});
+
+describe('exercise selector configure screen on training', () => {
+  it('saves configured sets, reps, weight, and RIR and keeps the exercise list open', async () => {
+    const user = userEvent.setup();
+    renderTraining();
+
+    await user.click(await screen.findByRole('button', { name: 'Start Blank Workout' }));
+    await user.type(screen.getByLabelText('Search exercises'), 'barbell back squat');
+    await user.click(screen.getByRole('button', { name: /Barbell Back Squat/i }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Barbell Back Squat' });
+    await user.click(within(dialog).getByRole('button', { name: 'Increase sets' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Decrease reps' }));
+    const weightInput = within(dialog).getByLabelText('Weight (lb)');
+    await user.clear(weightInput);
+    await user.type(weightInput, '205');
+    await user.click(within(dialog).getByRole('button', { name: 'Decrease RIR' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Add to Workout' }));
+
+    expect(screen.queryByRole('dialog', { name: 'Barbell Back Squat' })).not.toBeInTheDocument();
+    // Exercise list stays open after adding so another exercise can be picked right away.
+    expect(screen.getByRole('region', { name: 'Add Exercise' })).toBeVisible();
+    expect(screen.getByText('0/4 sets')).toBeInTheDocument();
+    expect(screen.getAllByText('9 × 205 lb')).toHaveLength(4);
+    expect(screen.getAllByText('RIR 1')).toHaveLength(4);
+  });
+
+  it('pre-fills from last session in the configure dialog and keeps user edits instead of overwriting them', async () => {
+    const user = userEvent.setup();
+    repo.getWorkoutHistory.mockResolvedValue([
+      {
+        id: 'h-prev',
+        date: '2026-10-10',
+        loggedAt: '2026-10-10T18:00:00.000Z',
+        totalSets: 2,
+        completedSets: 2,
+        totalCardioMinutes: 0,
+        totalCardioMiles: 0,
+        exercises: [
+          {
+            exercise: { id: 'barbell-back-squat', name: 'Barbell Back Squat', muscleGroup: 'Legs' },
+            targetSets: 2,
+            targetReps: 8,
+            targetWeight: 185,
+            sets: [
+              { reps: 8, weight: 185, rir: 3, completed: true },
+              { reps: 8, weight: 185, rir: 2, completed: true },
+            ],
+          },
+        ],
+        cardioExercises: [],
+      },
+    ]);
+    renderTraining();
+
+    await user.click(await screen.findByRole('button', { name: 'Start Blank Workout' }));
+    await user.type(screen.getByLabelText('Search exercises'), 'barbell back squat');
+    await user.click(screen.getByRole('button', { name: /Barbell Back Squat/i }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Barbell Back Squat' });
+    expect(within(dialog).getByText(/Pre-filled from your last session/i)).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Weight (lb)')).toHaveValue(185);
+
+    const weightInput = within(dialog).getByLabelText('Weight (lb)');
+    await user.clear(weightInput);
+    await user.type(weightInput, '195');
+    await user.click(within(dialog).getByRole('button', { name: 'Decrease RIR' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Add to Workout' }));
+
+    // Confirmed values stay intact instead of being overwritten by last session (185 / RIR 3).
+    expect(screen.getAllByText('8 × 195 lb')).toHaveLength(2);
+    expect(screen.getAllByText('RIR 2')).toHaveLength(2);
+  });
+
+  it('keeps user-configured targets even when delayed history arrives after adding', async () => {
+    const user = userEvent.setup();
+    let resolveHistory!: (entries: WorkoutHistoryEntry[]) => void;
+    repo.getWorkoutHistory.mockReturnValue(
+      new Promise<WorkoutHistoryEntry[]>((resolve) => {
+        resolveHistory = resolve;
+      }),
+    );
+    renderTraining();
+
+    await user.click(await screen.findByRole('button', { name: 'Start Blank Workout' }));
+    await user.type(screen.getByLabelText('Search exercises'), 'barbell back squat');
+    await user.click(screen.getByRole('button', { name: /Barbell Back Squat/i }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Barbell Back Squat' });
+    const weightInput = within(dialog).getByLabelText('Weight (lb)');
+    await user.clear(weightInput);
+    await user.type(weightInput, '215');
+    await user.click(within(dialog).getByRole('button', { name: 'Increase RIR' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Add to Workout' }));
+
+    expect(screen.getAllByText('10 × 215 lb')).toHaveLength(3);
+    expect(screen.getAllByText('RIR 3')).toHaveLength(3);
+
+    // Delayed history resolves with older 175 lb / RIR 1 sets — must NOT overwrite user's choice.
+    resolveHistory([
+      {
+        id: 'h-late',
+        date: '2026-10-10',
+        loggedAt: '2026-10-10T18:00:00.000Z',
+        totalSets: 3,
+        completedSets: 3,
+        totalCardioMinutes: 0,
+        totalCardioMiles: 0,
+        exercises: [
+          {
+            exercise: { id: 'barbell-back-squat', name: 'Barbell Back Squat', muscleGroup: 'Legs' },
+            targetSets: 3,
+            targetReps: 8,
+            targetWeight: 175,
+            sets: [
+              { reps: 8, weight: 175, rir: 1, completed: true },
+              { reps: 8, weight: 175, rir: 1, completed: true },
+              { reps: 8, weight: 175, rir: 1, completed: true },
+            ],
+          },
+        ],
+        cardioExercises: [],
+      },
+    ]);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Last time: 8 × 175 lb · RIR 1/i)).toBeInTheDocument();
+    });
+    expect(screen.getAllByText('10 × 215 lb')).toHaveLength(3);
+    expect(screen.getAllByText('RIR 3')).toHaveLength(3);
   });
 });

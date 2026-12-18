@@ -38,6 +38,7 @@ export function createWorkoutExercise(
   reps: number,
   weight: number,
   setTargets?: RoutineSetTarget[],
+  targetRir: number | null = null,
 ): WorkoutExercise {
   return {
     exercise,
@@ -47,7 +48,7 @@ export function createWorkoutExercise(
     sets: Array.from({ length: sets }, (_, index) => ({
       reps: setTargets?.[index]?.reps ?? reps,
       weight: setTargets?.[index]?.weight ?? weight,
-      rir: null,
+      rir: targetRir,
       completed: false,
     })),
   };
