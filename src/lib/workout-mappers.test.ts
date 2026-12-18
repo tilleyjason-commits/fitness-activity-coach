@@ -152,8 +152,17 @@ describe('createWorkoutExercise setTargets', () => {
       { reps: 10, weight: 195 },
       { reps: 6, weight: 205 },
     ]);
-    expect(exercise.sets[0]).toMatchObject({ reps: 10, weight: 195, completed: false });
-    expect(exercise.sets[1]).toMatchObject({ reps: 6, weight: 205, completed: false });
+    expect(exercise.sets[0]).toMatchObject({ reps: 10, weight: 195, rir: null, completed: false });
+    expect(exercise.sets[1]).toMatchObject({ reps: 6, weight: 205, rir: null, completed: false });
+  });
+
+  it('applies uniform targetRir to every initialized set when provided', () => {
+    const exercise = createWorkoutExercise(BENCH, 3, 8, 185, undefined, 2);
+    expect(exercise.sets).toEqual([
+      { reps: 8, weight: 185, rir: 2, completed: false },
+      { reps: 8, weight: 185, rir: 2, completed: false },
+      { reps: 8, weight: 185, rir: 2, completed: false },
+    ]);
   });
 });
 

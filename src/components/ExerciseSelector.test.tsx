@@ -1,12 +1,17 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { ExerciseSelector } from '~/components/ExerciseSelector';
+import { ExerciseSelector, type ExerciseInitialTargets } from '~/components/ExerciseSelector';
+import type { Exercise } from '~/lib/types';
 
-function renderSelector() {
+function renderSelector(props: {
+  showRir?: boolean;
+  addedIds?: string[];
+  getInitialTargets?: (exercise: Exercise) => ExerciseInitialTargets | null;
+} = {}) {
   const onAdd = vi.fn();
   const onAddCardio = vi.fn();
-  render(<ExerciseSelector onAdd={onAdd} onAddCardio={onAddCardio} />);
+  render(<ExerciseSelector onAdd={onAdd} onAddCardio={onAddCardio} {...props} />);
   return { onAdd, onAddCardio };
 }
 
@@ -70,5 +75,135 @@ describe('ExerciseSelector commercial-gym catalog', () => {
       50,
     );
     expect(onAddCardio).not.toHaveBeenCalled();
+  });
+});
+
+describe('ExerciseSelector full-screen configure step', () => {
+  it('opens a full-screen modal dialog on tap and preserves list filters on Back', async () => {
+    const user = userEvent.setup();
+    renderSelector({ showRir: true });
+
+    await user.type(screen.getByLabelText('Search exercises'), 'bench press');
+    await user.selectOptions(screen.getByLabelText('Equipment'), 'Dumbbell');
+    await user.click(screen.getByRole('button', { name: /^Dumbbell Bench Press Dumbbell · Chest$/i }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Dumbbell Bench Press' });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+
+    // Inline form cue & substitutes expands inside the same dialog (no stacked second dialog).
+    await user.click(within(dialog).getByRole('button', { name: /Form cue & substitutes/i }));
+    expect(within(dialog).getByText(/If this station is taken/i)).toBeInTheDocument();
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+
+    await user.click(within(dialog).getByRole('button', { name: /Back to exercises/i }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Search exercises')).toHaveValue('bench press');
+    expect(screen.getByLabelText('Equipment')).toHaveValue('Dumbbell');
+  });
+
+  it('configures uniform sets, reps, weight, and RIR when showRir is enabled and hides RIR otherwise', async () => {
+    const user = userEvent.setup();
+    const { onAdd } = renderSelector({ showRir: true });
+
+    await user.type(screen.getByLabelText('Search exercises'), 'barbell back squat');
+    await user.click(screen.getByRole('button', { name: /Barbell Back Squat/i }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Barbell Back Squat' });
+    await user.click(within(dialog).getByRole('button', { name: 'Increase sets' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Decrease reps' }));
+    const weightInput = within(dialog).getByLabelText('Weight (lb)');
+    await user.clear(weightInput);
+    await user.type(weightInput, '185');
+    await user.click(within(dialog).getByRole('button', { name: 'Decrease RIR' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Add to Workout' }));
+
+    expect(onAdd).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'barbell-back-squat' }),
+      4,
+      9,
+      185,
+      1,
+    );
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('allows clearing RIR to null and stepping back from unset to 2', async () => {
+    const user = userEvent.setup();
+    const { onAdd } = renderSelector({ showRir: true });
+
+    await user.type(screen.getByLabelText('Search exercises'), 'barbell back squat');
+    await user.click(screen.getByRole('button', { name: /Barbell Back Squat/i }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Barbell Back Squat' });
+    await user.click(within(dialog).getByRole('button', { name: 'Clear RIR' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Add to Workout' }));
+
+    expect(onAdd).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'barbell-back-squat' }),
+      3,
+      10,
+      50,
+      null,
+    );
+
+    // Reopen, clear, then tap + to confirm unset steps to 2.
+    await user.click(screen.getByRole('button', { name: /Barbell Back Squat/i }));
+    const reopened = screen.getByRole('dialog', { name: 'Barbell Back Squat' });
+    await user.click(within(reopened).getByRole('button', { name: 'Clear RIR' }));
+    await user.click(within(reopened).getByRole('button', { name: 'Increase RIR' }));
+    await user.click(within(reopened).getByRole('button', { name: 'Add to Workout' }));
+
+    expect(onAdd).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'barbell-back-squat' }),
+      3,
+      10,
+      50,
+      2,
+    );
+  });
+
+  it('pre-populates from getInitialTargets and submits overridden values', async () => {
+    const user = userEvent.setup();
+    const { onAdd } = renderSelector({
+      showRir: true,
+      getInitialTargets: () => ({ sets: 4, reps: 8, weight: 165, rir: 1, fromHistory: true }),
+    });
+
+    await user.type(screen.getByLabelText('Search exercises'), 'barbell back squat');
+    await user.click(screen.getByRole('button', { name: /Barbell Back Squat/i }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Barbell Back Squat' });
+    expect(within(dialog).getByText(/Pre-filled from your last session/i)).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Weight (lb)')).toHaveValue(165);
+
+    await user.click(within(dialog).getByRole('button', { name: 'Increase RIR' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Add to Workout' }));
+
+    expect(onAdd).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'barbell-back-squat' }),
+      4,
+      8,
+      165,
+      2,
+    );
+  });
+
+  it('opens the configure dialog for cardio equipment and submits duration and miles', async () => {
+    const user = userEvent.setup();
+    const { onAddCardio } = renderSelector({ showRir: true });
+
+    await user.click(screen.getByRole('tab', { name: 'Cardio' }));
+    await user.click(screen.getByRole('button', { name: /^Treadmill$/i }));
+
+    const dialog = screen.getByRole('dialog', { name: /^Treadmill$/i });
+    await user.click(within(dialog).getByRole('button', { name: 'Increase duration' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Increase miles' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Add to Workout' }));
+
+    expect(onAddCardio).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Treadmill' }),
+      35,
+      0.25,
+    );
   });
 });
