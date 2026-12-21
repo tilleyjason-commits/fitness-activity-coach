@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { addDays, format, startOfWeek, subDays } from 'date-fns';
-import { CheckCircle2, ChevronLeft, ChevronRight, Target } from 'lucide-react';
+import { CheckCircle2, ChevronLeft, ChevronRight, RefreshCw, Target } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -50,6 +50,9 @@ import { SkeletonCard } from '~/components/Skeleton';
 import { useIsDark } from '~/hooks/useIsDark';
 
 const WEAKEST_BAR_COLOR = '#f59e0b'; // amber-500 — flags the weakest domain
+
+/** How long Week detail waits on the first trend-range query after the week loads. */
+const RANGE_WAIT_CAP_MS = 2500;
 
 function average(values: number[], decimals = 0): number | null {
   if (values.length === 0) return null;
@@ -111,6 +114,7 @@ export default function WeeklySummary() {
   const [loading, setLoading] = useState(true);
   const [hasLoadedWeek, setHasLoadedWeek] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [weekReloadKey, setWeekReloadKey] = useState(0);
   const [weekLogs, setWeekLogs] = useState<DailyLog[]>([]);
   const [areas, setAreas] = useState<AreaScore[]>([]);
   const [weekly, setWeekly] = useState<WeeklyDerived | null>(null);
@@ -119,6 +123,7 @@ export default function WeeklySummary() {
   // Trend zone: its own multi-week range, independent of the week pager below.
   const [rangeWeeks, setRangeWeeks] = useState<RangeWeeks>(4);
   const [rangeLoaded, setRangeLoaded] = useState(false);
+  const [rangeWaitExpired, setRangeWaitExpired] = useState(false);
   const [rangeLogs, setRangeLogs] = useState<DailyLog[]>([]);
   const [buckets, setBuckets] = useState<WeekBucket[]>([]);
   const { profile } = useProfile();
@@ -190,7 +195,13 @@ export default function WeeklySummary() {
           }).catch(console.error);
         }
       } catch (e) {
-        if (active) setError(e instanceof Error ? e.message : 'Failed to load weekly summary');
+        if (!active) return;
+        // Drop the previous week's rows so they never show under this week.
+        setWeekLogs([]);
+        setAreas([]);
+        setWeekly(null);
+        setRecs([]);
+        setError(e instanceof Error ? e.message : 'Failed to load weekly summary');
       } finally {
         if (active) {
           setLoading(false);
@@ -205,7 +216,15 @@ export default function WeeklySummary() {
     };
     // weekStart pins the whole date window; the Date objects derive from it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, weekStart]);
+  }, [user, weekStart, weekReloadKey]);
+
+  // Cap how long the first week paint waits on the trend-range query, which
+  // has no timeout of its own.
+  useEffect(() => {
+    if (!hasLoadedWeek || rangeLoaded) return;
+    const timer = setTimeout(() => setRangeWaitExpired(true), RANGE_WAIT_CAP_MS);
+    return () => clearTimeout(timer);
+  }, [hasLoadedWeek, rangeLoaded]);
 
   // Trend range loads independently so changing it never refetches the week
   // detail below (and vice versa).
@@ -585,9 +604,8 @@ export default function WeeklySummary() {
     </div>
   );
 
-  const initialLoading = !hasLoadedWeek || !rangeLoaded;
-
-  if (!initialLoading && lens !== 'week') {
+  // Calendar, Body and Insights load their own data; only the week lens waits.
+  if (lens !== 'week') {
     return (
       <div>
         <PageHeader title="Progress" />
@@ -599,10 +617,14 @@ export default function WeeklySummary() {
     );
   }
 
-  // Wait for both the first week query and the first trend-range query before
-  // mounting Week detail below the trend zone — otherwise late-arriving trend
-  // charts insert ~500px above Compliance and cause a large layout shift.
-  if (initialLoading) {
+  // Wait for the first week query and (up to RANGE_WAIT_CAP_MS) the first
+  // trend-range query before mounting Week detail below the trend zone —
+  // otherwise late-arriving trend charts insert ~500px above Compliance and
+  // cause a large layout shift. Past the cap, a reserved-height placeholder
+  // holds the trend zone's space so a slow range query cannot block the page.
+  const weekLensLoading = !hasLoadedWeek || (!rangeLoaded && !rangeWaitExpired);
+
+  if (weekLensLoading) {
     return (
       <div>
         <PageHeader title="Progress" />
@@ -622,12 +644,26 @@ export default function WeeklySummary() {
     );
   }
 
+  const trendSlot = rangeLoaded ? (
+    trendZone
+  ) : (
+    <>
+      {rangePicker}
+      {/* Sized like Consistency plus one row of trend charts. */}
+      <SkeletonCard
+        label="Loading trends"
+        lines={['w-1/3', 'w-full', 'w-2/3', 'w-full', 'w-1/2']}
+        className="mb-4 min-h-[360px]"
+      />
+    </>
+  );
+
   if (loading) {
     return (
       <div>
         <PageHeader title="Progress" />
         {lensBar}
-        {trendZone}
+        {trendSlot}
         <h2 className="section-title">Week detail</h2>
         {weekPager}
         <div className="min-h-[280px]">
@@ -640,16 +676,41 @@ export default function WeeklySummary() {
     );
   }
 
+  if (error) {
+    // A failed week load shows the error with Retry — never the empty state
+    // or "no recommendations", which would claim nothing was logged.
+    return (
+      <div>
+        <PageHeader title="Progress" />
+        {lensBar}
+        {trendSlot}
+        <h2 className="section-title">Week detail</h2>
+        {weekPager}
+        <div className="card mb-4">
+          <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">
+            {error}
+          </p>
+          <button
+            type="button"
+            onClick={() => setWeekReloadKey((key) => key + 1)}
+            className="btn-primary"
+          >
+            <RefreshCw className="h-4 w-4" aria-hidden />
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div>
       <PageHeader title="Progress" />
       {lensBar}
-      {trendZone}
+      {trendSlot}
 
       <h2 className="section-title">Week detail</h2>
       {weekPager}
-
-      {error && <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
 
       {weekLogs.length === 0 ? (
         <div className="card mb-4 text-sm text-slate-600 dark:text-slate-300">
