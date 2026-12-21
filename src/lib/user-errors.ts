@@ -116,6 +116,12 @@ export function rejectReasonFor(error: unknown): RejectReason {
 
 export const REJECTED_CHANGE_MESSAGE = 'The server didn’t accept this change. Try again or discard it.';
 
+/**
+ * For a queued change the server refused where the screen has no Retry or
+ * Discard for it (the daily-log queue). No promise that it will sync.
+ */
+export const REJECTED_SAVE_MESSAGE = 'The server didn’t accept this change.';
+
 export function looksTechnicalError(error: unknown): boolean {
   const raw = extractRawMessage(error);
   if (!raw) return true;
