@@ -11,6 +11,7 @@ type Row = Record<string, unknown>;
 const POSTGREST_MAX_ROWS = 1000;
 const tables: Record<string, Row[]> = {};
 const rangeCalls: Array<{ table: string; from: number; to: number }> = [];
+const inCalls: Array<{ table: string; column: string; values: unknown[] }> = [];
 
 function tableBuilder(table: string) {
   const filters: Array<(row: Row) => boolean> = [];
@@ -26,6 +27,7 @@ function tableBuilder(table: string) {
     return b;
   };
   b.in = (column: string, values: unknown[]) => {
+    inCalls.push({ table, column, values: [...values] });
     filters.push((row) => values.includes(row[column]));
     return b;
   };
@@ -373,6 +375,7 @@ function sectionRows(csv: string, name: string): string[] {
 beforeEach(() => {
   vi.clearAllMocks();
   rangeCalls.length = 0;
+  inCalls.length = 0;
   capturedBlob = null;
   capturedFilename = '';
   revokeMock = vi.fn();
@@ -556,6 +559,55 @@ describe('export pagination past the 1000-row PostgREST cap (blocker: silent tru
       'progress_photos',
     ]) {
       expect(paged, table).toContain(table);
+    }
+  });
+
+  it('splits more than 100 parent ids into chunked .in() filters and still exports every child row', async () => {
+    const W = 250;
+    const day = (i: number) => new Date(Date.UTC(2021, 0, 1) + i * 86_400_000).toISOString().slice(0, 10);
+    tables.workouts = Array.from({ length: W }, (_, i) => ({
+      ...tables.workouts[0],
+      id: `w-${i}`,
+      workout_date: day(i),
+    }));
+    tables.workout_exercises = Array.from({ length: W }, (_, i) => ({
+      ...tables.workout_exercises[0],
+      id: `we-${i}`,
+      workout_id: `w-${i}`,
+      exercise_name: `Lift ${i}`,
+    }));
+    tables.workout_sets = Array.from({ length: W }, (_, i) => ({
+      ...tables.workout_sets[0],
+      id: `ws-${i}`,
+      workout_exercise_id: `we-${i}`,
+    }));
+    tables.workout_cardio = Array.from({ length: W }, (_, i) => ({
+      ...tables.workout_cardio[0],
+      id: `wc-${i}`,
+      workout_id: `w-${i}`,
+    }));
+
+    const csv = await exportCsv();
+
+    expect(sectionRows(csv, 'workouts')).toHaveLength(W);
+    expect(sectionRows(csv, 'workout_cardio')).toHaveLength(W);
+    expect(csv).toContain(`Lift ${W - 1}`);
+    expect(csv).toContain('Lift 0');
+
+    for (const [table, column, parentIds] of [
+      ['workout_exercises', 'workout_id', tables.workouts.map((w) => w.id)],
+      ['workout_cardio', 'workout_id', tables.workouts.map((w) => w.id)],
+      ['workout_sets', 'workout_exercise_id', tables.workout_exercises.map((e) => e.id)],
+    ] as const) {
+      const calls = inCalls.filter((c) => c.table === table);
+      expect(calls.length, table).toBe(3);
+      for (const call of calls) {
+        expect(call.column, table).toBe(column);
+        expect(call.values.length, table).toBeLessThanOrEqual(100);
+      }
+      const sent = calls.flatMap((c) => c.values);
+      expect(new Set(sent).size, table).toBe(sent.length);
+      expect([...sent].sort(), table).toEqual([...parentIds].sort());
     }
   });
 });

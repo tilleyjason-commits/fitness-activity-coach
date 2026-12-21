@@ -312,6 +312,46 @@ describe('supplement queue failure classification (server rejections)', () => {
     discardQueuedSupplementToggle(USER_A, rejected!.id);
     expect(getPendingSupplementToggles(USER_A).map((item) => item.supplementId)).toEqual(['supp-2']);
   });
+
+  it('a temporary server failure during a flush stays pending and the next automatic flush retries it', async () => {
+    enqueueSupplementToggle(USER_A, DATE, 'supp-1', true, 'TypeError: Failed to fetch');
+    const timeout = Object.assign(
+      new Error('Supplement save failed (set_supplement_taken): canceling statement due to statement timeout'),
+      { status: 500, code: '57014' },
+    );
+    const save = vi.fn().mockRejectedValueOnce(timeout).mockResolvedValue(undefined);
+
+    await flushSupplementToggleQueue(USER_A, save);
+    const [item] = getPendingSupplementToggles(USER_A);
+    expect(item.status).toBe('pending');
+    expect(item.rejectReason).toBeUndefined();
+
+    const next = await flushSupplementToggleQueue(USER_A, save);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(next.remaining).toBe(0);
+  });
+
+  it('flushes a persisted toggle from an older build that has no status field', async () => {
+    localStorage.setItem(
+      `fac-supplement-offline-queue-v1:${USER_A}`,
+      JSON.stringify([
+        {
+          id: 'legacy-1',
+          userId: USER_A,
+          date: DATE,
+          supplementId: 'supp-1',
+          taken: true,
+          enqueuedAt: '2026-11-01T00:00:00Z',
+          lastError: 'TypeError: Failed to fetch',
+          attempts: 1,
+        },
+      ]),
+    );
+    const save = vi.fn().mockResolvedValue(undefined);
+    const result = await flushSupplementToggleQueue(USER_A, save);
+    expect(save).toHaveBeenCalledWith('supp-1', DATE, true);
+    expect(result.remaining).toBe(0);
+  });
 });
 
 describe('setSupplementTaken owner credential binding for offline replay', () => {

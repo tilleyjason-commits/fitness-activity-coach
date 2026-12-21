@@ -13,6 +13,7 @@
 
 import type { DailyLog } from './types';
 import { withWriteLock } from './offline-write-lock';
+import { classifySaveError, type SaveFailureKind } from './user-errors';
 
 const QUEUE_KEY_PREFIX = 'fac-daily-log-offline-queue-v1';
 const QUARANTINE_KEY = 'fac-daily-log-offline-queue-quarantine-v1';
@@ -25,6 +26,12 @@ export interface QueuedDailyLogSave {
   enqueuedAt: string;
   lastError?: string;
   attempts: number;
+  /**
+   * How the last attempt failed. Only drives the notice copy: this queue
+   * still replays every item automatically, rejected or not. Missing on items
+   * written by older builds and on items queued without an attempt.
+   */
+  lastFailureKind?: SaveFailureKind;
 }
 
 function queueKeyFor(userId: string): string {
@@ -124,6 +131,7 @@ export function enqueueDailyLogSave(
   date: string,
   patch: Partial<DailyLog>,
   errorMessage?: string,
+  failureKind?: SaveFailureKind,
 ): void {
   bumpFieldRevisions(userId, date, Object.keys(patch));
   const queue = readQueue(userId);
@@ -137,13 +145,17 @@ export function enqueueDailyLogSave(
       enqueuedAt: new Date().toISOString(),
       lastError: errorMessage,
       attempts: 0,
+      ...(failureKind ? { lastFailureKind: failureKind } : {}),
     });
   } else {
-    queue[idx] = {
+    const merged: QueuedDailyLogSave = {
       ...queue[idx],
       patch: { ...queue[idx].patch, ...patch },
       lastError: errorMessage,
     };
+    if (failureKind) merged.lastFailureKind = failureKind;
+    else delete merged.lastFailureKind;
+    queue[idx] = merged;
   }
   writeQueue(userId, queue);
 }
@@ -189,11 +201,18 @@ export function supersedeDailyLogSave(
   if (changed) writeQueue(userId, next);
 }
 
-function recordFailure(userId: string, id: string, lastError: string): void {
+function recordFailure(
+  userId: string,
+  id: string,
+  lastError: string,
+  failureKind: SaveFailureKind,
+): void {
   writeQueue(
     userId,
     readQueue(userId).map((item) =>
-      item.id === id ? { ...item, attempts: item.attempts + 1, lastError } : item,
+      item.id === id
+        ? { ...item, attempts: item.attempts + 1, lastError, lastFailureKind: failureKind }
+        : item,
     ),
   );
 }
@@ -241,6 +260,7 @@ function enqueueFailedAttempt(
   patch: Partial<DailyLog>,
   sentRevisions: Record<string, number>,
   message: string,
+  failureKind: SaveFailureKind,
 ): void {
   const safe: Partial<DailyLog> = {};
   for (const [key, value] of Object.entries(patch)) {
@@ -249,7 +269,7 @@ function enqueueFailedAttempt(
     }
   }
   if (Object.keys(safe).length === 0) return;
-  enqueueDailyLogSave(userId, date, safe, message);
+  enqueueDailyLogSave(userId, date, safe, message, failureKind);
 }
 
 const MAX_SAME_DAY_DRAIN = 32;
@@ -273,7 +293,7 @@ async function flushDateWhileLocked(
       const unchanged = Object.keys(sentPatch).every(
         (key) => fieldRevision(userId, date, key) === sentRevisions[key],
       );
-      if (unchanged) recordFailure(userId, current.id, message);
+      if (unchanged) recordFailure(userId, current.id, message, classifySaveError(error));
       return { wrote, error: message, lastSaved };
     }
     acknowledgeSentFields(userId, date, sentPatch, sentRevisions);
@@ -352,6 +372,7 @@ export async function saveDailyLogWithOfflineQueue(
         patch,
         sentRevisions,
         errorMessage(error, 'Daily log save failed'),
+        classifySaveError(error),
       );
       throw error;
     }

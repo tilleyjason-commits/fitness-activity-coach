@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { addDays, format, startOfWeek, subDays } from 'date-fns';
@@ -370,6 +370,87 @@ describe('dismissing on Progress persists across reloads (blocker: dismiss does 
     renderProgress();
     await screen.findByRole('region', { name: /this week's recommendations/i });
     expect(screen.queryByText(/Protein at 62g/i)).not.toBeInTheDocument();
+  });
+
+  describe('the same rule failing on several days of a week', () => {
+    const prevWeekStart = subDays(currentWeekStart, 7);
+    const prevStart = format(prevWeekStart, 'yyyy-MM-dd');
+    const dayA = format(addDays(prevWeekStart, 2), 'yyyy-MM-dd');
+    const dayB = format(addDays(prevWeekStart, 3), 'yyyy-MM-dd');
+    const dayC = format(addDays(prevWeekStart, 4), 'yyyy-MM-dd');
+    const lowProtein = { daily_protein_g: 62, daily_calories: 600 };
+
+    function weekLogs(dates: string[]) {
+      db.getLogsBetween.mockImplementation(async (_uid: string, start: string) =>
+        start === prevStart ? dates.map((d) => makeLog(d, lowProtein)) : [],
+      );
+    }
+
+    async function openPreviousWeekSettled(user: ReturnType<typeof userEvent.setup>) {
+      await user.click(await screen.findByRole('button', { name: /previous week/i }));
+      await screen.findByRole('region', { name: /this week's recommendations/i });
+      await waitFor(() => expect(screen.queryByLabelText(/evaluating this week/i)).not.toBeInTheDocument());
+    }
+
+    it('stays hidden after dismiss + reload when an earlier day failed the same rule', async () => {
+      weekLogs([dayA, dayB]);
+      const rows = fakeRecommendationsTable([]);
+      const user = userEvent.setup();
+      const first = renderProgress();
+      await user.click(await screen.findByRole('button', { name: /previous week/i }));
+      await screen.findByText(/Protein at 62g/i);
+      await dismissAll(user);
+      await waitFor(() => expect(screen.queryByText(/Protein at 62g/i)).not.toBeInTheDocument());
+      await waitFor(() => expect(rows.some((r) => r.rule_id === 'protein_daily_target' && r.dismissed)).toBe(true));
+
+      first.unmount();
+      renderProgress();
+      await openPreviousWeekSettled(user);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(screen.queryByText(/Protein at 62g/i)).not.toBeInTheDocument();
+    });
+
+    it('a failure on a later day than the dismissed one still shows', async () => {
+      weekLogs([dayA, dayB]);
+      fakeRecommendationsTable([]);
+      const user = userEvent.setup();
+      const first = renderProgress();
+      await user.click(await screen.findByRole('button', { name: /previous week/i }));
+      await screen.findByText(/Protein at 62g/i);
+      await dismissAll(user);
+      await waitFor(() => expect(screen.queryByText(/Protein at 62g/i)).not.toBeInTheDocument());
+      await waitFor(() => expect(db.dismissLiveRecommendation).toHaveBeenCalled());
+
+      first.unmount();
+      weekLogs([dayA, dayB, dayC]);
+      renderProgress();
+      await openPreviousWeekSettled(user);
+      expect(await screen.findByText(/Protein at 62g/i)).toBeInTheDocument();
+    });
+  });
+
+  it('a dismissal that fails to save brings the card back with a plain error', async () => {
+    db.getLogsBetween.mockImplementation(async (_uid: string, start: string) =>
+      start === format(currentWeekStart, 'yyyy-MM-dd')
+        ? [makeLog(todayIso, { daily_protein_g: 62, daily_calories: 600 })]
+        : [],
+    );
+    fakeRecommendationsTable([]);
+    db.dismissLiveRecommendation.mockRejectedValue(new Error('new row violates row-level security policy'));
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const user = userEvent.setup();
+    renderProgress();
+    await screen.findByText(/Protein at 62g/i);
+    const card = screen.getByText(/Protein at 62g/i).closest('.card') ?? document.body;
+    const dismiss = within(card as HTMLElement).getByRole('button', { name: /dismiss recommendation/i });
+    await user.click(dismiss);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/could not dismiss/i);
+    expect(alert).not.toHaveTextContent(/row-level security/i);
+    expect(await screen.findByText(/Protein at 62g/i)).toBeInTheDocument();
+    expect(consoleError).toHaveBeenCalled();
+    consoleError.mockRestore();
   });
 });
 

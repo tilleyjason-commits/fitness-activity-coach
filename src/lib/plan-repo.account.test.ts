@@ -173,10 +173,21 @@ describe('deleteOwnAccount when the RPC response is lost', () => {
     });
     getUserMock.mockResolvedValueOnce({
       data: { user: null },
-      error: { name: 'AuthApiError', status: 404, message: 'Not found' },
+      error: { name: 'AuthApiError', status: 403, code: 'user_not_found', message: 'User not found' },
     });
 
     await expect(deleteOwnAccount('uid-1')).resolves.toBeUndefined();
+  });
+
+  it.each([401, 403, 404])('does not read a bare %i (no auth code) as a deleted account', async (status) => {
+    rpcMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    getUserMock.mockResolvedValueOnce({
+      data: { user: null },
+      error: { name: 'AuthApiError', status, message: 'Invalid API key' },
+    });
+
+    await expect(deleteOwnAccount('uid-1')).rejects.toThrow(/could not delete your account/i);
+    expect(localStorage.getItem(MARKER)).not.toBeNull();
   });
 
   it('is a real failure with plain copy when getUser shows the user still exists', async () => {

@@ -976,7 +976,8 @@ export function weeklyPriorityMessage(
  * Re-evaluate a week's daily logs against current profile/targets and reconcile
  * with stored recommendations (preserving manual dismissals and stored row ids).
  * Stale stored recommendations whose underlying daily log changed or now passes
- * are replaced with the fresh evaluation or omitted.
+ * are replaced with the fresh evaluation or omitted. `storedRecs` must be the
+ * same week's rows: a manual dismissal hides its rule up to its own date.
  */
 export function reconcileWeekRecommendations(
   weekLogs: DailyLog[],
@@ -991,8 +992,20 @@ export function reconcileWeekRecommendations(
   const today = options.today ?? localToday();
   const activeSlugs = options.activeSupplementSlugs ?? null;
   const storedByKey = new Map<string, Recommendation>();
+  // Progress shows one card per rule (its latest failing day), and Dismiss
+  // stores a row for that day only. A manual dismissal therefore covers the
+  // rule on that day and every earlier day of the week; a later failure still
+  // shows. Auto-resolved rows (passed=true) suppress nothing.
+  const dismissedThrough = new Map<string, string>();
   for (const rec of storedRecs) {
-    storedByKey.set(`${rec.log_date}:${rec.rule_id}`, rec);
+    const key = `${rec.log_date}:${rec.rule_id}`;
+    // Several rows can exist for one day and rule: a manual dismissal wins.
+    const prior = storedByKey.get(key);
+    if (!prior || !(!prior.passed && prior.dismissed)) storedByKey.set(key, rec);
+    if (!rec.passed && rec.dismissed) {
+      const through = dismissedThrough.get(rec.rule_id);
+      if (!through || rec.log_date > through) dismissedThrough.set(rec.rule_id, rec.log_date);
+    }
   }
 
   const byRule = new Map<string, Recommendation>();
@@ -1001,6 +1014,8 @@ export function reconcileWeekRecommendations(
     for (const result of results) {
       if (result.status !== 'fail') continue;
       if (activeSlugs && !isSupplementRuleApplicable(result.rule.id, activeSlugs)) continue;
+      const through = dismissedThrough.get(result.rule.id);
+      if (through && log.log_date <= through) continue;
       const stored = storedByKey.get(`${log.log_date}:${result.rule.id}`);
       if (stored && !stored.passed && stored.dismissed) continue;
       const candidate: Recommendation = stored

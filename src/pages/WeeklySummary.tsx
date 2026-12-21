@@ -111,6 +111,7 @@ export default function WeeklySummary() {
   const [prevExercises, setPrevExercises] = useState<ExerciseLog[]>([]);
   const [storedRecs, setStoredRecs] = useState<Recommendation[]>([]);
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [dismissError, setDismissError] = useState<string | null>(null);
   // The week the state above was loaded for. Paging changes weekStart in the
   // same commit that still holds the previous week's data, and a failed load
   // never refreshes it, so every write must check this matches weekStart.
@@ -144,6 +145,7 @@ export default function WeeklySummary() {
     async function load(userId: string) {
       setLoading(true);
       setError(null);
+      setDismissError(null);
       setLoadedWeekStart(null);
       try {
         const prevStart = format(subDays(weekStartDate, 7), 'yyyy-MM-dd');
@@ -361,6 +363,7 @@ export default function WeeklySummary() {
   const onTrack = weekly?.weakest_area === 'on_track';
 
   async function handleDismiss(rec: Recommendation) {
+    setDismissError(null);
     setDismissedIds((current) => {
       const next = new Set(current);
       next.add(rec.id);
@@ -382,6 +385,13 @@ export default function WeeklySummary() {
       }
     } catch (e) {
       console.error(e);
+      // Not stored, so it would come back on reload: show it again now.
+      setDismissedIds((current) => {
+        const next = new Set(current);
+        next.delete(rec.id);
+        return next;
+      });
+      setDismissError('Could not dismiss that recommendation. Check your connection and try again.');
     }
   }
 
@@ -897,6 +907,11 @@ export default function WeeklySummary() {
       {!error && (
       <section className="mb-4" aria-label="This week's recommendations">
         <h2 className="section-title">Recommendations</h2>
+        {dismissError && (
+          <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">
+            {dismissError}
+          </p>
+        )}
         {!recsReady ? (
           <SkeletonCard label="Evaluating this week's recommendations" lines={['w-2/3', 'w-full']} />
         ) : recs.length === 0 ? (

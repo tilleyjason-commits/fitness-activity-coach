@@ -264,6 +264,29 @@ describe('LogSupplements server rejections (not connectivity problems)', () => {
     await waitFor(() => expect(queued()).toHaveLength(0));
   });
 
+  it.each([
+    ['400 not owned', 400, 'P0001', 'Supplement save failed (set_supplement_taken): supplement not owned by caller'],
+    ['409 conflict', 409, '23505', 'Supplement save failed (set_supplement_taken): duplicate key value violates unique constraint'],
+  ])('a %s answer (with its HTTP status) stays rejected and is not retried on focus', async (_label, status, code, message) => {
+    db.setSupplementTaken.mockRejectedValue(Object.assign(new Error(message), { status, code }));
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole('switch', { name: /Fish Oil/ }));
+    await waitFor(() => expect(queued()).toHaveLength(1));
+    expect(queued()[0].status).toBe('rejected');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/server didn.t accept this change/i);
+
+    const calls = db.setSupplementTaken.mock.calls.length;
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(db.setSupplementTaken.mock.calls.length).toBe(calls);
+    expect(queued()).toHaveLength(1);
+  });
+
   it('Discard removes the rejected toggle and reloads it from the server', async () => {
     const user = userEvent.setup();
     const fishOil = await toggleFishOilRejected(user);
@@ -278,5 +301,45 @@ describe('LogSupplements server rejections (not connectivity problems)', () => {
       expect(screen.getByRole('switch', { name: /Fish Oil/ })).toHaveAttribute('aria-checked', 'false'),
     );
     expect(screen.queryByText(/server didn.t accept/i)).toBeNull();
+  });
+});
+
+describe('LogSupplements temporary server failures (not rejections)', () => {
+  const QUEUE_KEY = `fac-supplement-offline-queue-v1:${USER}`;
+
+  function queued() {
+    const raw = localStorage.getItem(QUEUE_KEY);
+    return raw ? (JSON.parse(raw) as { supplementId: string; status?: string }[]) : [];
+  }
+
+  it.each([
+    ['503 HTML gateway page', 503, 'Supplement save failed (set_supplement_taken): <html><body>503 Service Temporarily Unavailable</body></html>'],
+    ['429 rate limit', 429, 'Supplement save failed (set_supplement_taken): API rate limit exceeded'],
+    ['empty 502', 502, 'Supplement save failed (set_supplement_taken): '],
+  ])('%s stays pending with will-sync copy and is retried on focus', async (_label, status, message) => {
+    db.setSupplementTaken.mockRejectedValue(Object.assign(new Error(message), { status }));
+    const user = userEvent.setup();
+    renderPage();
+    const fishOil = await screen.findByRole('switch', { name: /Fish Oil/ });
+    await user.click(fishOil);
+    await waitFor(() => expect(queued()).toHaveLength(1));
+
+    expect(queued()[0].status).not.toBe('rejected');
+    expect(fishOil).toHaveAttribute('aria-checked', 'true');
+    const notice = await screen.findByText(/saved on this device/i);
+    expect(notice).toHaveTextContent(/will sync automatically/i);
+    expect(screen.queryByText(/didn.t accept/i)).toBeNull();
+    expect(screen.queryByText(/html|set_supplement_taken/i)).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Discard$/ })).toBeNull();
+
+    const calls = db.setSupplementTaken.mock.calls.length;
+    db.setSupplementTaken.mockResolvedValue(undefined);
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+
+    await waitFor(() => expect(db.setSupplementTaken.mock.calls.length).toBe(calls + 1));
+    expect(db.setSupplementTaken).toHaveBeenLastCalledWith('supp-2', TODAY, true, USER);
+    await waitFor(() => expect(queued()).toHaveLength(0));
   });
 });

@@ -16,10 +16,11 @@ import {
   getRuleById,
   isCaffeineBeforeCutoff,
   referencedFields,
+  reconcileWeekRecommendations,
   runExpression,
   type Rule,
 } from './evaluate';
-import type { DailyLog, Profile } from './types';
+import type { DailyLog, Profile, Recommendation } from './types';
 
 // These regression tests cover the rule engine's public pure behavior. They do
 // not execute untrusted rule text; rules are bundled application assets.
@@ -468,5 +469,68 @@ describe('skip reasons: only genuine non-applicability may dismiss', () => {
     expect(sunday?.skipReason).toBe('trigger');
     expect(sunday && isInapplicableSkip(sunday)).toBe(false);
     expect(isWeeklyDependentRule(getRuleById('protein_daily_target')!)).toBe(false);
+  });
+});
+
+describe('reconcileWeekRecommendations: a dismissal covers the rule up to its day', () => {
+  const TODAY = '2026-08-10';
+  const lowProtein = { daily_protein_g: 62, daily_calories: 600 };
+  const dayA = minimalLog({ id: 'dl-a', log_date: '2026-08-04', day_of_week: 'Tuesday', ...lowProtein });
+  const dayB = minimalLog({ id: 'dl-b', log_date: '2026-08-05', day_of_week: 'Wednesday', ...lowProtein });
+  const dayC = minimalLog({ id: 'dl-c', log_date: '2026-08-06', day_of_week: 'Thursday', ...lowProtein });
+
+  function stored(logDate: string, passed: boolean, dismissed: boolean, id = `rec-${logDate}`): Recommendation {
+    return {
+      id,
+      user_id: 'u1',
+      log_date: logDate,
+      rule_id: 'protein_daily_target',
+      message: 'old',
+      severity: 'high',
+      passed,
+      dismissed,
+      created_at: `${logDate}T12:00:00Z`,
+    } as Recommendation;
+  }
+
+  function proteinCards(logs: DailyLog[], recs: Recommendation[]) {
+    return reconcileWeekRecommendations(logs, recs, EMPTY_WEEKLY, null, { today: TODAY }).filter(
+      (r) => r.rule_id === 'protein_daily_target',
+    );
+  }
+
+  it('control: the rule fails on both days and shows one card from the latest day', () => {
+    const cards = proteinCards([dayA, dayB], []);
+    expect(cards).toHaveLength(1);
+    expect(cards[0].log_date).toBe(dayB.log_date);
+  });
+
+  it('a manual dismissal on the latest failing day also hides the earlier failing day', () => {
+    expect(proteinCards([dayA, dayB], [stored(dayB.log_date, false, true)])).toEqual([]);
+  });
+
+  it('a failure on a day after the dismissed one still shows', () => {
+    const cards = proteinCards([dayA, dayB, dayC], [stored(dayB.log_date, false, true)]);
+    expect(cards).toHaveLength(1);
+    expect(cards[0].log_date).toBe(dayC.log_date);
+  });
+
+  it('an auto-resolved row (passed and dismissed) suppresses nothing', () => {
+    const latest = proteinCards([dayA, dayB], [stored(dayB.log_date, true, true)]);
+    expect(latest).toHaveLength(1);
+    expect(latest[0].log_date).toBe(dayB.log_date);
+    const earlier = proteinCards([dayA], [stored(dayB.log_date, true, true)]);
+    expect(earlier).toHaveLength(1);
+    expect(earlier[0].log_date).toBe(dayA.log_date);
+  });
+
+  it.each([
+    ['dismissed row first', true],
+    ['dismissed row last', false],
+  ])('several stored rows for one day and rule: the manual dismissal wins (%s)', (_label, dismissedFirst) => {
+    const manual = stored(dayB.log_date, false, true, 'rec-dismissed');
+    const active = stored(dayB.log_date, false, false, 'rec-active');
+    const recs = dismissedFirst ? [manual, active] : [active, manual];
+    expect(proteinCards([dayB], recs)).toEqual([]);
   });
 });

@@ -32,6 +32,24 @@ import type {
  */
 
 /**
+ * The Error a failed PostgREST/RPC request throws. It keeps the HTTP status
+ * (postgrest-js returns it on the response next to `error`) and the
+ * PostgREST/Postgres code, so callers can tell a temporary server failure
+ * (503, 429, statement timeout) from a refusal. Status 0 (no HTTP answer)
+ * and empty codes are left off.
+ */
+function requestError(
+  message: string,
+  error: { code?: unknown },
+  status: unknown,
+): Error & { status?: number; code?: string } {
+  const thrown: Error & { status?: number; code?: string } = new Error(message);
+  if (typeof status === 'number' && status > 0) thrown.status = status;
+  if (typeof error.code === 'string' && error.code !== '') thrown.code = error.code;
+  return thrown;
+}
+
+/**
  * Pin the owner's captured access token on this request builder, the way
  * workout-repo does, so a later session change on the shared client can't
  * replace it. A builder that can't take the header fails closed instead of
@@ -85,13 +103,13 @@ export async function upsertProfile(profile: Profile): Promise<Profile> {
 }
 
 export async function getDailyLog(userId: string, logDate: string): Promise<DailyLog | null> {
-  const { data, error } = await supabase
+  const { data, error, status } = await supabase
     .from('daily_logs')
     .select('*')
     .eq('user_id', userId)
     .eq('log_date', logDate)
     .maybeSingle();
-  if (error) throw new Error(error.message);
+  if (error) throw requestError(error.message, error, status);
   return (data as DailyLog | null) ?? null;
 }
 
@@ -108,10 +126,10 @@ export async function upsertDailyLog(
     .upsert(log, { onConflict: 'user_id,log_date' })
     .select()
     .single();
-  const { data, error } = accessToken
+  const { data, error, status } = accessToken
     ? await pinOwnerToken(builder, accessToken, 'Daily log save')
     : await builder;
-  if (error) throw new Error(error.message);
+  if (error) throw requestError(error.message, error, status);
   return data as DailyLog;
 }
 
@@ -286,11 +304,22 @@ async function runSyncRecommendations(
   results: RuleResult[],
 ): Promise<Recommendation[]> {
   const existing = await getRecommendations(userId, logDate);
-  const byRuleId = new Map(existing.map((rec) => [rec.rule_id, rec]));
+  // Several rows can exist for one rule and date (no unique constraint). A
+  // manual dismissal (passed=false, dismissed=true) decides for the rule;
+  // otherwise the last row read does, as before.
+  const rowsByRuleId = new Map<string, Recommendation[]>();
+  for (const rec of existing) {
+    rowsByRuleId.set(rec.rule_id, [...(rowsByRuleId.get(rec.rule_id) ?? []), rec]);
+  }
+  const byRuleId = new Map<string, Recommendation>();
+  for (const [ruleId, rows] of rowsByRuleId) {
+    byRuleId.set(ruleId, rows.find(isManualDismissal) ?? rows[rows.length - 1]);
+  }
 
   const inserts: RecommendationInsert[] = [];
   for (const result of results) {
     const current = byRuleId.get(result.rule.id);
+    const ruleRows = rowsByRuleId.get(result.rule.id) ?? [];
     if (result.status === 'fail') {
       if (!current) {
         inserts.push({
@@ -315,28 +344,29 @@ async function runSyncRecommendations(
           .eq('id', current.id);
         if (error) throw new Error(error.message);
       }
-    } else if (result.status === 'pass' && current && !current.passed) {
-      const { error } = await supabase
-        .from('recommendations')
-        .update({ passed: true, dismissed: true, message: result.message })
-        .eq('id', current.id);
-      if (error) throw new Error(error.message);
-    } else if (
-      result.status === 'skipped' &&
-      current &&
-      !current.passed &&
-      !current.dismissed &&
-      isInapplicableSkip(result)
-    ) {
+    } else if (result.status === 'pass') {
+      // Resolve every unresolved row of the rule, duplicates included.
+      for (const row of ruleRows) {
+        if (row.passed) continue;
+        const { error } = await supabase
+          .from('recommendations')
+          .update({ passed: true, dismissed: true, message: result.message })
+          .eq('id', row.id);
+        if (error) throw new Error(error.message);
+      }
+    } else if (result.status === 'skipped' && isInapplicableSkip(result)) {
       // Stale active failure whose rule genuinely no longer applies (a log
       // input the user cleared, or the coaching flag turned off): auto-dismiss
       // as passed so it stops showing, preserving manual dismissals. Never for
       // missing weekly context, a trigger, or an evaluation error.
-      const { error } = await supabase
-        .from('recommendations')
-        .update({ passed: true, dismissed: true })
-        .eq('id', current.id);
-      if (error) throw new Error(error.message);
+      for (const row of ruleRows) {
+        if (row.passed || row.dismissed) continue;
+        const { error } = await supabase
+          .from('recommendations')
+          .update({ passed: true, dismissed: true })
+          .eq('id', row.id);
+        if (error) throw new Error(error.message);
+      }
     }
   }
 
@@ -346,7 +376,13 @@ async function runSyncRecommendations(
   }
 
   const refreshed = await getRecommendations(userId, logDate);
-  return refreshed.filter((rec) => !rec.passed && !rec.dismissed);
+  // A rule the user dismissed stays hidden even if a duplicate row is active.
+  const dismissedRules = new Set(refreshed.filter(isManualDismissal).map((rec) => rec.rule_id));
+  return refreshed.filter((rec) => !rec.passed && !rec.dismissed && !dismissedRules.has(rec.rule_id));
+}
+
+function isManualDismissal(rec: Recommendation): boolean {
+  return !rec.passed && rec.dismissed;
 }
 
 /**
@@ -455,19 +491,19 @@ export async function saveMeal(
     p_raw_input: input.rawInput || null,
     p_foods: input.foods,
   });
-  const { error } = accessToken
+  const { error, status } = accessToken
     ? await pinOwnerToken(builder, accessToken, 'Meal save')
     : await builder;
-  if (error) throw new Error(`Meal save failed (save_meal): ${error.message}`);
+  if (error) throw requestError(`Meal save failed (save_meal): ${error.message}`, error, status);
 }
 
 /** Delete one meal slot and resync daily totals atomically (delete_meal RPC). */
 export async function deleteMeal(dailyLogId: string, mealSlot: MealSlot): Promise<void> {
-  const { error } = await supabase.rpc('delete_meal', {
+  const { error, status } = await supabase.rpc('delete_meal', {
     p_daily_log_id: dailyLogId,
     p_meal_slot: mealSlot,
   });
-  if (error) throw new Error(`Meal delete failed (delete_meal): ${error.message}`);
+  if (error) throw requestError(`Meal delete failed (delete_meal): ${error.message}`, error, status);
 }
 
 /** Ask the calculate-macros Edge Function (OpenRouter first, NVIDIA fallback). */
@@ -602,10 +638,16 @@ export async function setSupplementTaken(
     p_log_date: logDate,
     p_taken: taken,
   });
-  const { error } = accessToken
+  const { error, status } = accessToken
     ? await pinOwnerToken(builder, accessToken, 'Supplement save')
     : await builder;
-  if (error) throw new Error(`Supplement save failed (set_supplement_taken): ${error.message}`);
+  if (error) {
+    throw requestError(
+      `Supplement save failed (set_supplement_taken): ${error.message}`,
+      error,
+      status,
+    );
+  }
 }
 
 export async function upsertWeeklySummary(summary: WeeklySummaryInsert): Promise<WeeklySummary> {

@@ -165,4 +165,54 @@ describe('meal queue failure classification (server rejections)', () => {
     discardQueuedMealSave(USER_A, lunch!.id);
     expect(getPendingMealSaves(USER_A).map((item) => item.slot)).toEqual(['dinner']);
   });
+
+  it('a temporary server failure during a flush (503 save, 429 daily-log lookup) stays pending and the next automatic flush retries it', async () => {
+    enqueueMealSave(USER_A, DATE, 'lunch', sampleInput, 'TypeError: Failed to fetch');
+    enqueueMealSave(USER_A, DATE, 'dinner', sampleInput, 'TypeError: Failed to fetch');
+    const busySave = Object.assign(new Error('Meal save failed (save_meal): <html>503</html>'), { status: 503 });
+    const busyLookup = Object.assign(new Error('API rate limit exceeded'), { status: 429 });
+    const ensure = vi.fn(async () => 'dl-1');
+    const save = vi.fn(async (_id: string, slot: string) => {
+      if (slot === 'lunch') throw busySave;
+    });
+    ensure.mockImplementation(async () => {
+      if (save.mock.calls.length > 0) throw busyLookup;
+      return 'dl-1';
+    });
+
+    await flushMealSaveQueue(USER_A, ensure, save);
+    for (const item of getPendingMealSaves(USER_A)) {
+      expect(item.status).toBe('pending');
+      expect(item.rejectReason).toBeUndefined();
+      expect(item.attempts).toBe(1);
+    }
+
+    ensure.mockResolvedValue('dl-1');
+    save.mockResolvedValue(undefined);
+    const next = await flushMealSaveQueue(USER_A, ensure, save);
+    expect(next.remaining).toBe(0);
+    expect(save).toHaveBeenCalledWith('dl-1', 'dinner', sampleInput);
+  });
+
+  it('flushes a persisted item from an older build that has no status field', async () => {
+    localStorage.setItem(
+      `fac-meal-offline-queue-v1:${USER_A}`,
+      JSON.stringify([
+        {
+          id: 'legacy-1',
+          userId: USER_A,
+          date: DATE,
+          slot: 'lunch',
+          input: sampleInput,
+          enqueuedAt: '2026-11-01T00:00:00Z',
+          lastError: 'Meal save failed (save_meal): TypeError: Failed to fetch',
+          attempts: 2,
+        },
+      ]),
+    );
+    const save = vi.fn().mockResolvedValue(undefined);
+    const result = await flushMealSaveQueue(USER_A, vi.fn().mockResolvedValue('dl-1'), save);
+    expect(save).toHaveBeenCalledWith('dl-1', 'lunch', sampleInput);
+    expect(result.remaining).toBe(0);
+  });
 });

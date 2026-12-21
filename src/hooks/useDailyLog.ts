@@ -7,8 +7,9 @@ import {
   getPendingDailyLogSaves,
   hasPendingDailyLogSaves,
   saveDailyLogWithOfflineQueue,
+  type QueuedDailyLogSave,
 } from '~/lib/daily-log-offline-queue';
-import { friendlyErrorMessage, logTechnicalError } from '~/lib/user-errors';
+import { REJECTED_SAVE_MESSAGE, friendlyErrorMessage, logTechnicalError } from '~/lib/user-errors';
 import type { DailyLog } from '~/lib/types';
 
 interface UseDailyLogResult {
@@ -53,6 +54,16 @@ function pendingFor(userId: string, date: string) {
   return getPendingDailyLogSaves(userId).find(
     (item) => item.date === date && Object.keys(item.patch).length > 0,
   );
+}
+
+/**
+ * Copy for a queued save. A change the server refused gets no promise to
+ * sync. Items from older builds carry no failure kind and keep the
+ * will-sync copy. `error` defaults to the item's stored last error.
+ */
+function queuedNotice(item: QueuedDailyLogSave, error: unknown = item.lastError): string {
+  if (item.lastFailureKind === 'rejected') return REJECTED_SAVE_MESSAGE;
+  return friendlyErrorMessage(error, 'save-queued');
 }
 
 /** CRUD for one daily_logs row, keyed by (current user, date). */
@@ -103,7 +114,7 @@ export function useDailyLog(date: string): UseDailyLogResult {
       setPending(Boolean(item));
       const published = item && row ? { ...row, ...item.patch } : row;
       setLogFor(scopeUser, scopeDate, published);
-      if (item?.lastError) setError(friendlyErrorMessage(item.lastError, 'save-queued'));
+      if (item?.lastError) setError(queuedNotice(item));
       return published;
     } catch (e) {
       if (gen !== readGen.current) return null;
@@ -147,7 +158,7 @@ export function useDailyLog(date: string): UseDailyLogResult {
         const item = pendingFor(scopeUser, scopeDate);
         if (item) {
           setPending(true);
-          if (item.lastError) setError(friendlyErrorMessage(item.lastError, 'save-queued'));
+          if (item.lastError) setError(queuedNotice(item));
           setKeyed((current) =>
             current.userId === scopeUser && current.date === scopeDate && current.log
               ? { ...current, log: { ...current.log, ...item.patch } }
@@ -188,14 +199,14 @@ export function useDailyLog(date: string): UseDailyLogResult {
         const item = pendingFor(scopeUser, scopeDate);
         setPending(Boolean(item));
         setLogFor(scopeUser, scopeDate, item ? { ...saved, ...item.patch } : saved);
-        if (item?.lastError) setError(friendlyErrorMessage(item.lastError, 'save-queued'));
+        if (item?.lastError) setError(queuedNotice(item));
         return saved;
       } catch (e) {
         if (gen === readGen.current) {
           logTechnicalError('daily-log-save', e);
-          const hasQueued = Boolean(pendingFor(scopeUser, scopeDate));
-          setPending(hasQueued);
-          setError(friendlyErrorMessage(e, hasQueued ? 'save-queued' : 'save'));
+          const queued = pendingFor(scopeUser, scopeDate);
+          setPending(Boolean(queued));
+          setError(queued ? queuedNotice(queued, e) : friendlyErrorMessage(e, 'save'));
         }
         return null;
       } finally {
