@@ -251,6 +251,29 @@ describe('guarded delete', () => {
     expect(listState.remove).not.toHaveBeenCalled();
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
+
+  it('does not carry an open delete confirmation over to another supplement', async () => {
+    listState.supplements = [
+      ...listState.supplements,
+      makeSupplement({ id: 'supp-4', slug: 'q1w2-custom', name: 'Fish Oil' }),
+    ];
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(screen.getByRole('button', { name: 'Edit Ashwagandha' }));
+    await user.click(screen.getByRole('button', { name: /^delete$/i }));
+    expect(screen.getByRole('alertdialog', { name: 'Delete Ashwagandha?' })).toBeInTheDocument();
+
+    // Switch the editor to another supplement while the confirm is open.
+    await user.click(screen.getByRole('button', { name: 'Edit Fish Oil' }));
+
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/name/i)).toHaveValue('Fish Oil');
+    expect(screen.getByLabelText(/instructions/i)).toHaveValue('');
+    expect(screen.getByRole('button', { name: /^delete$/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^save$/i })).toBeEnabled();
+    expect(listState.remove).not.toHaveBeenCalled();
+  });
 });
 
 describe('page states', () => {

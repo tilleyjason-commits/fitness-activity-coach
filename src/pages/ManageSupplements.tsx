@@ -169,7 +169,10 @@ export default function ManageSupplements() {
           )}
 
           {editor ? (
+            // Keyed by supplement so switching supplements remounts the form:
+            // fields, errors and an open delete confirm never carry over.
             <SupplementEditor
+              key={editor.mode === 'edit' ? `edit:${editor.supplement.id}` : 'add'}
               supplement={editor.mode === 'edit' ? editor.supplement : null}
               onSave={handleSave}
               onCancel={() => setEditor(null)}
