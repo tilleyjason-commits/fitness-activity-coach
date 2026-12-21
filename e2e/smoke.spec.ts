@@ -25,6 +25,56 @@ async function signInThroughUi(
   await expect(page.getByRole('navigation')).toBeVisible();
 }
 
+const EMPTY_PROFILE = {
+  age: null,
+  height_cm: null,
+  weight_lb: null,
+  bodyfat_pct: null,
+  goal_bodyfat_pct: null,
+  goal_weight_lb: null,
+  training_years: null,
+  training_time: null,
+};
+
+/** Put a disposable account back to the state a brand-new signup starts in. */
+async function clearOwnProfile(api: SupabaseClient, userId: string): Promise<void> {
+  const { data, error } = await api
+    .from('profiles')
+    .update(EMPTY_PROFILE)
+    .eq('user_id', userId)
+    .select('age,height_cm');
+  expect(error).toBeNull();
+  expect(data).toEqual([{ age: null, height_cm: null }]);
+}
+
+/** Sign in with an empty profile, which must land on setup, and complete it. */
+async function signInAndCompleteSetup(
+  page: import('@playwright/test').Page,
+  email: string,
+  password: string,
+): Promise<void> {
+  await page.goto('./#/login');
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page).toHaveURL(/#\/setup$/);
+  await expect(page.getByRole('heading', { name: 'Set up your profile' })).toBeVisible();
+
+  // Nobody else's values may be pre-filled for a new user.
+  await expect(page.getByLabel('Age', { exact: true })).toHaveValue('');
+  await page.getByLabel('Age', { exact: true }).fill('30');
+  await page.getByLabel('Height (in)').fill('69');
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.getByLabel('Current weight (lb)').fill('170');
+  await page.getByLabel('Body fat (%)', { exact: true }).fill('20');
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.getByLabel('Goal weight (lb)').fill('165');
+  await page.getByLabel('Goal body fat (%)').fill('15');
+  await page.getByRole('button', { name: 'Start first log' }).click();
+  await expect(page).toHaveURL(/#\/macros$/);
+  await expect(page.getByRole('navigation')).toBeVisible();
+}
+
 test('signed-out visitors see login and protected routes redirect safely', async ({ page }) => {
   await page.goto('./#/training');
   await expect(page.getByRole('heading', { name: 'Fitness Activity Coach' })).toBeVisible();
@@ -92,7 +142,7 @@ test.describe('authenticated disposable-account smoke', () => {
 
       await page.getByRole('link', { name: 'More' }).click();
             await expect(page.getByRole('heading', { name: 'More' })).toBeVisible();
-            await page.getByRole('button', { name: 'Log out' }).click();
+            await page.getByRole('button', { name: 'Log out', exact: true }).click();
       await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
     } finally {
       if (api && dailyLogId) {
@@ -545,7 +595,7 @@ test.describe('authenticated commercial-gym catalog smoke', () => {
     'Catalog smoke skipped: second disposable-account credentials are absent.',
   );
 
-  test('adds free-weight exercises in Training and Routines, then cleans up', async ({ page }) => {
+  test('new user completes setup, adds free-weight exercises in Training and Routines, then cleans up', async ({ page }) => {
     test.setTimeout(90_000);
     const api = createClient(supabaseUrl!, supabaseAnonKey!, {
       auth: { persistSession: false, autoRefreshToken: false },
@@ -566,7 +616,18 @@ test.describe('authenticated commercial-gym catalog smoke', () => {
         .eq('status', 'active');
       expect(precleanError).toBeNull();
 
-      await signInThroughUi(page, smokeUserBEmail!, smokeUserBPassword!);
+      await clearOwnProfile(api, auth.user!.id);
+      await signInAndCompleteSetup(page, smokeUserBEmail!, smokeUserBPassword!);
+      const { data: savedProfile, error: profileError } = await api
+        .from('profiles')
+        .select('age,weight_lb,goal_weight_lb')
+        .eq('user_id', auth.user!.id)
+        .single();
+      expect(profileError).toBeNull();
+      expect(savedProfile?.age).toBe(30);
+      expect(Number(savedProfile?.weight_lb)).toBe(170);
+      expect(Number(savedProfile?.goal_weight_lb)).toBe(165);
+
       await page.goto('./#/training');
       await expect(page.getByRole('heading', { name: 'Workout' })).toBeVisible();
 
@@ -628,6 +689,7 @@ test.describe('authenticated commercial-gym catalog smoke', () => {
           .eq('status', 'active');
         expect(verifyCleanupError).toBeNull();
         expect(activeAfterCleanup).toEqual([]);
+        await clearOwnProfile(api, session.user.id);
       }
       await api.auth.signOut();
     }

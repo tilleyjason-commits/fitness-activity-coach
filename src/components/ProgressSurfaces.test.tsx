@@ -21,7 +21,8 @@ vi.mock('~/lib/workout-repo', () => ({
 vi.mock('~/lib/plan-repo', () => ({
   listMeasurements: (...args: unknown[]) => listMeasurementsMock(...args),
   listPhotos: (...args: unknown[]) => listPhotosMock(...args),
-  PHOTO_MAX_BYTES: 5 * 1024 * 1024,
+  PHOTO_MAX_BYTES: 10 * 1024 * 1024,
+  PHOTO_MAX_SOURCE_BYTES: 25 * 1024 * 1024,
 }));
 
 describe('ProgressSurfaces', () => {

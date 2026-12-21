@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PHOTO_MAX_BYTES, validatePhotoFile } from './plan-repo';
+import { PHOTO_MAX_SOURCE_BYTES, validatePhotoFile } from './plan-repo';
 import { getAllRules, ruleAppliesToProfile } from './evaluate';
 import type { Profile } from './types';
 import { buildCsp, inlineScriptHashes } from '../../scripts/csp.mjs';
@@ -13,12 +13,12 @@ const profile = (flags?: string[]): Profile => ({
 describe('validatePhotoFile', () => {
   it('accepts allowed image types within the limit', () => {
     expect(validatePhotoFile({ type: 'image/png', size: 1000 })).toBeNull();
-    expect(validatePhotoFile({ type: 'image/webp', size: PHOTO_MAX_BYTES })).toBeNull();
+    expect(validatePhotoFile({ type: 'image/webp', size: PHOTO_MAX_SOURCE_BYTES })).toBeNull();
   });
   it('rejects other types and oversized files', () => {
     expect(validatePhotoFile({ type: 'application/pdf', size: 10 })).toMatch(/JPEG, PNG, or WebP/);
     expect(validatePhotoFile({ type: 'image/gif', size: 10 })).not.toBeNull();
-    expect(validatePhotoFile({ type: 'image/jpeg', size: PHOTO_MAX_BYTES + 1 })).toMatch(/too large/);
+    expect(validatePhotoFile({ type: 'image/jpeg', size: PHOTO_MAX_SOURCE_BYTES + 1 })).toMatch(/too large/);
   });
 });
 
