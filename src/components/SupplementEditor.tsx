@@ -118,7 +118,7 @@ export function SupplementEditor({ supplement, onSave, onCancel, onDelete }: Sup
             onChange={(e) => setDoseAmount(e.target.value)}
             placeholder="optional"
             disabled={locked}
-          className="field"
+            className="field"
           />
         </div>
         <div>
@@ -134,7 +134,7 @@ export function SupplementEditor({ supplement, onSave, onCancel, onDelete }: Sup
             onChange={(e) => setDoseUnit(e.target.value)}
             placeholder="optional"
             disabled={locked}
-          className="field"
+            className="field"
           />
           <datalist id="supplement-unit-suggestions">
             {UNIT_SUGGESTIONS.map((unit) => (
