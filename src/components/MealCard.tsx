@@ -176,24 +176,32 @@ function QuickAddChips({
   onSelect: (chip: QuickAddChip) => void;
 }) {
   if (chips.length === 0) return null;
+  const hasFavorite = chips.some((chip) => chip.kind === 'favorite');
   return (
-    <div className="flex flex-wrap gap-1.5" role="group" aria-label={`Quick add ${slotLabel}`}>
-      {chips.map((chip) => (
-        <button
-          key={`${chip.kind}-${chip.label}`}
-          type="button"
-          onClick={() => onSelect(chip)}
-          disabled={disabled}
-          className="flex min-h-11 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 transition-colors hover:border-emerald-400 hover:text-emerald-600 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-emerald-500/60 dark:hover:text-emerald-400"
-        >
-          {chip.kind === 'favorite' ? (
-            <Star className="h-3.5 w-3.5 shrink-0 fill-amber-500 text-amber-500" aria-hidden />
-          ) : (
-            <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden />
-          )}
-          {chip.label}
-        </button>
-      ))}
+    <div>
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label={`Quick add ${slotLabel}`}>
+        {chips.map((chip) => (
+          <button
+            key={`${chip.kind}-${chip.label}`}
+            type="button"
+            onClick={() => onSelect(chip)}
+            disabled={disabled}
+            className="flex min-h-11 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 transition-colors hover:border-emerald-400 hover:text-emerald-600 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-emerald-500/60 dark:hover:text-emerald-400"
+          >
+            {chip.kind === 'favorite' ? (
+              <Star className="h-3.5 w-3.5 shrink-0 fill-amber-500 text-amber-500" aria-hidden />
+            ) : (
+              <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden />
+            )}
+            {chip.label}
+          </button>
+        ))}
+      </div>
+      {hasFavorite && (
+        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+          Favorites are saved on this device only.
+        </p>
+      )}
     </div>
   );
 }
@@ -550,6 +558,11 @@ export function MealCard({
             {mealLog.total_calories} cal · P {mealLog.total_protein_g}g · C {mealLog.total_carbs_g}g
             · F {mealLog.total_fat_g}g
           </p>
+          {onToggleFavorite && isFavorited && (
+            <p className="mb-2 text-xs text-slate-500 dark:text-slate-400">
+              Favorite — saved on this device only.
+            </p>
+          )}
           <div className="flex gap-2">
             <button
               type="button"

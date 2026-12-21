@@ -29,6 +29,7 @@ import type { Profile } from '~/lib/types';
 import { PageHeader } from '~/components/PageHeader';
 import { downloadTrainingCsv } from '~/lib/export';
 import { deleteOwnAccount } from '~/lib/plan-repo';
+import { clearDeletedAccountDeviceData, setPostLogoutNotice } from '~/lib/account-device-data';
 import { ToggleRow } from '~/components/ToggleRow';
 
 const REMINDER_CATEGORY_LABELS: Record<ReminderCategory, string> = {
@@ -79,7 +80,12 @@ export default function Settings() {
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [accountDeleted, setAccountDeleted] = useState(false);
   const [accountError, setAccountError] = useState<string | null>(null);
+  const [accountNotice, setAccountNotice] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user) return;
@@ -202,9 +208,61 @@ export default function Settings() {
     }
   }
 
-  async function handleSignOut() {
-    await signOut();
-    navigate('/login');
+  async function handleSignOut(scope: 'local' | 'global') {
+    if (signingOut) return;
+    setSigningOut(true);
+    setSignOutError(null);
+    try {
+      await signOut(scope);
+      navigate('/login');
+    } catch (e) {
+      setSignOutError(
+        e instanceof Error
+          ? e.message
+          : 'Could not log out right now. Check your connection and try again.',
+      );
+    } finally {
+      setSigningOut(false);
+    }
+  }
+
+  async function handleDeleteAccount() {
+    if (!user || deleteConfirm !== 'DELETE' || deleting || accountDeleted) return;
+    setDeleting(true);
+    setAccountError(null);
+    setAccountNotice(null);
+    try {
+      await deleteOwnAccount(user.id);
+    } catch (e) {
+      setAccountError(
+        e instanceof Error
+          ? e.message
+          : 'Could not delete your account right now. Check your connection and try again.',
+      );
+      setDeleting(false);
+      return;
+    }
+
+    // Server erasure is confirmed. Clean device data and sign out separately so
+    // a browser-storage failure never turns a deleted account into a retry error.
+    setAccountDeleted(true);
+    const cleanup = clearDeletedAccountDeviceData(user.id);
+    if (cleanup.disposition !== 'cleared') {
+      const warning =
+        'Your account was deleted, but some data stored on this device could not be cleared. Clear site data in your browser settings if this is a shared device.';
+      setAccountNotice(warning);
+      setPostLogoutNotice(warning, 'warning');
+    } else {
+      setPostLogoutNotice('Your account has been deleted.', 'info');
+    }
+
+    try {
+      await signOut('local');
+    } catch {
+      // Account is already erased on the server; still leave the signed-in view.
+    }
+    setDeleting(false);
+    navigate('/login', { replace: true });
   }
 
   return (
@@ -486,28 +544,52 @@ export default function Settings() {
           onChange={(e) => setDeleteConfirm(e.target.value)}
         />
         {accountError && <p role="alert" className="mb-2 text-sm text-red-600 dark:text-red-400">{accountError}</p>}
+        {accountNotice && (
+          <p role="status" className="mb-2 text-sm text-amber-700 dark:text-amber-300">
+            {accountNotice}
+          </p>
+        )}
         <button
           type="button"
-          disabled={deleteConfirm !== 'DELETE'}
-          className="w-full rounded-xl border border-red-300 py-3 text-sm font-semibold text-red-600 disabled:opacity-50 dark:border-red-500/40 dark:text-red-400"
-          onClick={() => {
-            void deleteOwnAccount()
-              .then(() => signOut())
-              .catch((e: unknown) => setAccountError(e instanceof Error ? e.message : 'Could not delete the account'));
-          }}
+          disabled={deleteConfirm !== 'DELETE' || deleting || accountDeleted}
+          className="flex w-full items-center justify-center gap-2 rounded-xl border border-red-300 py-3 text-sm font-semibold text-red-600 disabled:opacity-50 dark:border-red-500/40 dark:text-red-400"
+          onClick={() => void handleDeleteAccount()}
         >
-          Delete account
+          {deleting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
+          {deleting ? 'Deleting account…' : 'Delete account'}
         </button>
       </section>
 
-      <button
-        type="button"
-        onClick={() => void handleSignOut()}
-        className="flex w-full items-center justify-center gap-2 rounded-xl border border-red-300 py-3 text-base font-semibold text-red-600 transition-colors hover:bg-red-50 dark:border-red-500/40 dark:text-red-400 dark:hover:bg-red-500/10"
-      >
-        <LogOut className="h-4 w-4" aria-hidden />
-        Log out
-      </button>
+      <div className="space-y-2">
+        {signOutError && (
+          <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+            {signOutError}
+          </p>
+        )}
+        <button
+          type="button"
+          disabled={signingOut}
+          onClick={() => void handleSignOut('local')}
+          className="flex w-full items-center justify-center gap-2 rounded-xl border border-red-300 py-3 text-base font-semibold text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50 dark:border-red-500/40 dark:text-red-400 dark:hover:bg-red-500/10"
+        >
+          <LogOut className="h-4 w-4" aria-hidden />
+          Log out
+        </button>
+        <p className="text-center text-xs text-slate-500 dark:text-slate-400">
+          Signs out on this device only.
+        </p>
+        <button
+          type="button"
+          disabled={signingOut}
+          onClick={() => void handleSignOut('global')}
+          className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800"
+        >
+          Log out everywhere
+        </button>
+        <p className="text-center text-xs text-slate-500 dark:text-slate-400">
+          Signs out of this device and all other browsers or devices.
+        </p>
+      </div>
     </div>
   );
 }

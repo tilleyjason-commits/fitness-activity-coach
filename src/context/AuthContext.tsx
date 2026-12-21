@@ -11,6 +11,8 @@ import type { Session, User } from '@supabase/supabase-js';
 import { stabilizeSession } from '~/lib/auth-session';
 import { supabase } from '~/lib/supabase';
 
+export type SignOutScope = 'local' | 'global';
+
 interface AuthContextValue {
   user: User | null;
   session: Session | null;
@@ -26,7 +28,8 @@ interface AuthContextValue {
   /** Returns an error message on failure, null on success. */
   signIn: (email: string, password: string) => Promise<string | null>;
   signUp: (email: string, password: string) => Promise<string | null>;
-  signOut: () => Promise<void>;
+  /** Signs out this device by default (`local`), or all sessions when `global`. */
+  signOut: (scope?: SignOutScope) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -119,11 +122,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return null;
   }, []);
 
-  const signOut = useCallback(async () => {
+  const signOut = useCallback(async (scope: SignOutScope = 'local') => {
     // Offline queues are stored under a per-user key, so a different account
     // signing in next can never see or flush them. They are intentionally left
     // in place so the same user's unsynced saves are still there on next login.
-    await supabase.auth.signOut();
+    const result = await supabase.auth.signOut({ scope });
+    if (scope === 'global' && result?.error) {
+      throw new Error('Could not log out other devices. Check your connection and try again.');
+    }
   }, []);
 
   const value = useMemo<AuthContextValue>(
