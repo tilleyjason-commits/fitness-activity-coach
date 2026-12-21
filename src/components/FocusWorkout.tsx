@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
-import { exerciseSlotKey, pastSetForSlot, type PastSet } from '~/lib/workout-mappers';
+import { describeLoggedSets, exerciseSlotKey, pastSetForSlot, type PastSet } from '~/lib/workout-mappers';
 import type { CardioWorkoutExercise, WorkoutExercise } from '~/lib/types';
-import { weightFromLb, weightUnitLabel, type UnitSystem } from '~/lib/units';
+import { weightFromLb, weightToLb, weightUnitLabel, type UnitSystem } from '~/lib/units';
 import { logTypeLabel } from '~/lib/training-surface';
 
 interface FocusWorkoutProps {
@@ -57,15 +57,25 @@ export function FocusWorkout({
   const activeSet = current && activeSetIndex >= 0 ? current.sets[activeSetIndex] : undefined;
 
   const [reps, setReps] = useState(activeSet?.reps ?? 10);
-  const [weight, setWeight] = useState(activeSet?.weight ?? 0);
+  // The weight field shows and accepts the user's units; sets store lb.
+  const [weight, setWeight] = useState(weightFromLb(activeSet?.weight ?? 0, units));
   const [rir, setRir] = useState<string>(activeSet?.rir == null ? '' : String(activeSet.rir));
 
   useEffect(() => {
     if (!activeSet) return;
     setReps(activeSet.reps);
-    setWeight(activeSet.weight);
+    setWeight(weightFromLb(activeSet.weight, units));
     setRir(activeSet.rir == null ? '' : String(activeSet.rir));
-  }, [safeIndex, activeSetIndex, activeSet]);
+  }, [safeIndex, activeSetIndex, activeSet, units]);
+
+  /** Typed weight in lb. An untouched field keeps the stored lb exactly, so a
+   *  kg round trip (185 lb -> 83.9 kg -> 184.97 lb) never drifts. */
+  const weightLb = (): number => {
+    const original = activeSet?.weight ?? 0;
+    if (weight === weightFromLb(original, units)) return original;
+    return units === 'us' ? weight : weightToLb(weight, units);
+  };
+  const maxWeight = weightFromLb(999, units);
 
   const allCardioComplete = cardioExercises.every((ce) => ce.completed === true);
 
@@ -96,10 +106,29 @@ export function FocusWorkout({
 
   const parsedRir = rir.trim() === '' ? null : Math.min(10, Math.max(0, Number(rir)));
   const unitLabel = weightUnitLabel(units);
+  // Working sets are numbered separately from warm-ups, matching history
+  // (describeLoggedSets). onLogSet still receives the raw array index.
+  const setNames: string[] = [];
+  if (current) {
+    const warmupTotal = current.sets.filter((set) => set.setType === 'warmup').length;
+    let working = 0;
+    let warmups = 0;
+    for (const set of current.sets) {
+      if (set.setType === 'warmup') {
+        warmups += 1;
+        setNames.push(warmupTotal > 1 ? `warm-up ${warmups}` : 'warm-up');
+      } else {
+        working += 1;
+        setNames.push(`set ${working}`);
+      }
+    }
+  }
+  const loggedLines = current ? describeLoggedSets(current, units) : [];
   const completedSets = current
     ? current.sets
         .map((set, setIdx) => ({ set, setIdx }))
         .filter(({ set }) => set.completed)
+        .map((entry, order) => ({ ...entry, line: loggedLines[order] }))
     : [];
 
   return (
@@ -136,7 +165,7 @@ export function FocusWorkout({
           </p>
           {pastSet && (
             <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
-              Last time: {pastSet.reps} × {pastSet.weight} lb
+              Last time: {pastSet.reps} × {weightFromLb(pastSet.weight, units)} {unitLabel}
               {pastSet.rir !== null ? ` · RIR ${pastSet.rir}` : ''}
             </p>
           )}
@@ -144,7 +173,7 @@ export function FocusWorkout({
           {editingSetIndex !== null && activeSet ? (
             <div className="mt-4 space-y-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
               <p className="text-xs font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
-                Editing set {editingSetIndex + 1}
+                Editing {setNames[editingSetIndex]}
               </p>
               <div className="grid grid-cols-3 gap-2">
                 <div>
@@ -164,16 +193,16 @@ export function FocusWorkout({
                 </div>
                 <div>
                   <label htmlFor="focus-weight" className="label text-xs">
-                    Weight (lb)
+                    Weight ({unitLabel})
                   </label>
                   <input
                     id="focus-weight"
                     type="number"
                     inputMode="decimal"
                     min={0}
-                    max={999}
+                    max={maxWeight}
                     value={weight}
-                    onChange={(e) => setWeight(Math.min(999, Math.max(0, Number(e.target.value) || 0)))}
+                    onChange={(e) => setWeight(Math.min(maxWeight, Math.max(0, Number(e.target.value) || 0)))}
                     className="field px-2.5 py-2 text-sm tabular-nums"
                   />
                 </div>
@@ -210,13 +239,13 @@ export function FocusWorkout({
                       safeIndex,
                       editingSetIndex,
                       reps,
-                      weight,
+                      weightLb(),
                       parsedRir !== null && Number.isFinite(parsedRir) ? parsedRir : null,
                     );
                     setEditingSetIndex(null);
                   }}
                 >
-                  Save set {editingSetIndex + 1}
+                  Save {setNames[editingSetIndex]}
                 </button>
               </div>
             </div>
@@ -240,16 +269,16 @@ export function FocusWorkout({
                 </div>
                 <div>
                   <label htmlFor="focus-weight" className="label text-xs">
-                    Weight (lb)
+                    Weight ({unitLabel})
                   </label>
                   <input
                     id="focus-weight"
                     type="number"
                     inputMode="decimal"
                     min={0}
-                    max={999}
+                    max={maxWeight}
                     value={weight}
-                    onChange={(e) => setWeight(Math.min(999, Math.max(0, Number(e.target.value) || 0)))}
+                    onChange={(e) => setWeight(Math.min(maxWeight, Math.max(0, Number(e.target.value) || 0)))}
                     className="field px-2.5 py-2 text-sm tabular-nums"
                   />
                 </div>
@@ -278,7 +307,7 @@ export function FocusWorkout({
                     safeIndex,
                     nextOpen,
                     reps,
-                    weight,
+                    weightLb(),
                     parsedRir !== null && Number.isFinite(parsedRir) ? parsedRir : null,
                   )
                 }
@@ -325,22 +354,21 @@ export function FocusWorkout({
                 Completed sets
               </p>
               <ul className="space-y-1.5">
-                {completedSets.map(({ set, setIdx }) => (
+                {completedSets.map(({ setIdx, line }) => (
                   <li
                     key={setIdx}
                     className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-50/50 px-3 py-1.5 text-sm dark:border-emerald-500/20 dark:bg-emerald-500/5"
                   >
                     <span className="tabular-nums">
                       <span className="font-medium text-slate-500 dark:text-slate-400">
-                        {set.setType === 'warmup' ? 'Warm-up' : `Set ${setIdx + 1}`}:
+                        {line?.label}:
                       </span>{' '}
-                      {set.reps} × {weightFromLb(set.weight, units)} {unitLabel}
-                      {set.rir !== null ? ` · RIR ${set.rir}` : ''}
+                      {line?.detail}
                     </span>
                     <button
                       type="button"
                       onClick={() => setEditingSetIndex(setIdx)}
-                      aria-label={`Edit set ${setIdx + 1}`}
+                      aria-label={`Edit ${setNames[setIdx]}`}
                       className="min-h-11 rounded-lg px-3 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-700"
                     >
                       Edit

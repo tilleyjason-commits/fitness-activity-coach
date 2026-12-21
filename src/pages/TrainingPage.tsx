@@ -77,7 +77,7 @@ import {
 } from '~/lib/previous-session-prefill';
 import { recordOverloadDecision } from '~/lib/plan-repo';
 import { getPreferredUnits } from '~/lib/db';
-import type { UnitSystem } from '~/lib/units';
+import { weightFromLb, weightUnitLabel, type UnitSystem } from '~/lib/units';
 import { buildScorecard, formatClock } from '~/lib/training-surface';
 import type {
   CardioEquipment,
@@ -1278,7 +1278,9 @@ export default function TrainingPage() {
               . It will be saved to your history and summarized into today's log.
             </p>
             <div className="mb-4 grid grid-cols-2 gap-2 text-left text-sm">
-              <p className="tabular-nums">Volume {finishScorecard?.volumeLb ?? 0} lb</p>
+              <p className="tabular-nums">
+                Volume {Math.round(weightFromLb(finishScorecard?.volumeLb ?? 0, units))} {weightUnitLabel(units)}
+              </p>
               <p className="tabular-nums">
                 Time {workout.startedAt ? formatClock(finishScorecard?.elapsedSeconds ?? null) : formatClock(0)}
               </p>

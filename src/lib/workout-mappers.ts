@@ -427,6 +427,10 @@ function formatSetLoad(set: SetRecord, units: UnitSystem, logType?: WorkoutExerc
   if (logType === 'duration' && set.durationSeconds != null) {
     return `${set.durationSeconds}s`;
   }
+  // Bodyweight sets have no load to show ('10 reps', not '10 × 0 lb').
+  if (logType === 'reps' || !set.weight) {
+    return `${set.reps} reps`;
+  }
   const weight = weightFromLb(set.weight, units);
   return `${set.reps} × ${weight} ${unit}`;
 }

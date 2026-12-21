@@ -1659,6 +1659,49 @@ describe('smoke-test workout fixes (#7, #8, #9, #10, #25)', () => {
   });
 });
 
+describe('finish sheet volume units', () => {
+  function activeWithTwoBenchSets(): WorkoutState {
+    return {
+      date: format(new Date(), 'yyyy-MM-dd'),
+      exercises: [
+        {
+          exercise: { id: 'bench-press', name: 'Bench Press', muscleGroup: 'Chest' },
+          targetSets: 2,
+          targetReps: 8,
+          targetWeight: 185,
+          sets: [
+            { reps: 8, weight: 185, rir: 2, completed: true },
+            { reps: 8, weight: 185, rir: 1, completed: true },
+          ],
+        },
+      ],
+      cardioExercises: [],
+    };
+  }
+
+  it('shows Volume in kg for metric users', async () => {
+    const user = userEvent.setup();
+    dbMock.getPreferredUnits.mockResolvedValue('metric');
+    repo.getActiveWorkout.mockResolvedValue(activeWithTwoBenchSets());
+    renderTraining();
+    await screen.findByText('Bench Press');
+    await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+    const dialog = screen.getByRole('dialog', { name: /finish workout/i });
+    // 2 × 8 × 185 lb = 2960 lb ≈ 1343 kg.
+    expect(within(dialog).getByText('Volume 1343 kg')).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Volume .* lb/)).not.toBeInTheDocument();
+  });
+
+  it('keeps Volume in lb for US users', async () => {
+    const user = userEvent.setup();
+    repo.getActiveWorkout.mockResolvedValue(activeWithTwoBenchSets());
+    renderTraining();
+    await screen.findByText('Bench Press');
+    await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+    expect(screen.getByText('Volume 2960 lb')).toBeInTheDocument();
+  });
+});
+
 describe('finish never queues the cardio-stripped snapshot', () => {
   function activeWithUncheckedCardio(): WorkoutState {
     return {

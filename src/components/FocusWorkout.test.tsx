@@ -218,4 +218,85 @@ describe('FocusWorkout', () => {
     await user.click(screen.getByRole('button', { name: 'Complete set 1' }));
     expect(onLogSet).toHaveBeenCalledWith(0, 0, 8, 95, null);
   });
+
+  it('displays and edits weights in kg in metric mode and stores lb without drift', async () => {
+    const user = userEvent.setup();
+    const onLogSet = vi.fn();
+    const bench: WorkoutExercise = {
+      ...makeExercise('bench', 'Bench Press'),
+      sets: [
+        { reps: 8, weight: 185, rir: 2, completed: true },
+        { reps: 8, weight: 185, rir: 2, completed: false },
+        { reps: 8, weight: 185, rir: 2, completed: false },
+      ],
+    };
+    render(
+      <FocusWorkout
+        exercises={[bench]}
+        index={0}
+        onIndex={vi.fn()}
+        onLogSet={onLogSet}
+        onNote={vi.fn()}
+        pastBySlot={{ 'bench#0': [{ reps: 8, weight: 175, rir: 1 }, { reps: 8, weight: 175, rir: 1 }] }}
+        units="metric"
+      />,
+    );
+
+    expect(screen.queryByLabelText('Weight (lb)')).not.toBeInTheDocument();
+    const weightInput = screen.getByLabelText('Weight (kg)') as HTMLInputElement;
+    expect(weightInput.value).toBe('83.9');
+    expect(screen.getByText(/Last time: 8 × 79\.4 kg/)).toBeInTheDocument();
+    expect(screen.queryByText(/\blb\b/)).not.toBeInTheDocument();
+
+    // Unchanged value keeps the original lb (no 185 -> 83.9 -> 185.0x drift).
+    await user.click(screen.getByRole('button', { name: 'Complete set 2' }));
+    expect(onLogSet).toHaveBeenLastCalledWith(0, 1, 8, 185, 2);
+
+    // A typed kg value is converted to lb.
+    await user.clear(weightInput);
+    await user.type(weightInput, '90');
+    await user.click(screen.getByRole('button', { name: 'Complete set 2' }));
+    expect(onLogSet).toHaveBeenLastCalledWith(0, 1, 8, 198.4, 2);
+
+    // The edit form for a completed set is in kg too.
+    await user.click(screen.getByRole('button', { name: /edit set 1/i }));
+    const editWeight = screen.getByLabelText('Weight (kg)') as HTMLInputElement;
+    expect(editWeight.value).toBe('83.9');
+    await user.click(screen.getByRole('button', { name: /save set 1/i }));
+    expect(onLogSet).toHaveBeenLastCalledWith(0, 0, 8, 185, 2);
+  });
+
+  it('numbers completed working sets after warm-ups the way history does', async () => {
+    const user = userEvent.setup();
+    const onLogSet = vi.fn();
+    const withWarmup: WorkoutExercise = {
+      ...makeExercise('bench', 'Bench Press'),
+      sets: [
+        { reps: 10, weight: 95, rir: null, completed: true, setType: 'warmup' },
+        { reps: 8, weight: 185, rir: 2, completed: true },
+        { reps: 8, weight: 185, rir: 1, completed: true },
+      ],
+    };
+    render(
+      <FocusWorkout
+        exercises={[withWarmup]}
+        index={0}
+        onIndex={vi.fn()}
+        onLogSet={onLogSet}
+        onNote={vi.fn()}
+        pastBySlot={{}}
+      />,
+    );
+
+    const list = screen.getByRole('list');
+    expect(list).toHaveTextContent('Warm-up:');
+    expect(list).toHaveTextContent('Set 1: 8 × 185 lb · RIR 2');
+    expect(list).toHaveTextContent('Set 2: 8 × 185 lb · RIR 1');
+    expect(list).not.toHaveTextContent('Set 3');
+
+    // Editing working "Set 2" still writes array index 2.
+    await user.click(screen.getByRole('button', { name: 'Edit set 2' }));
+    await user.click(screen.getByRole('button', { name: /save set 2/i }));
+    expect(onLogSet).toHaveBeenCalledWith(0, 2, 8, 185, 1);
+  });
 });
