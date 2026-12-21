@@ -1,30 +1,35 @@
-﻿import { useEffect, useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+﻿import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { format, parseISO } from 'date-fns';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Plus, Trash2 } from 'lucide-react';
 import { useDailyLog } from '~/hooks/useDailyLog';
-import { Link } from 'react-router-dom';
 import { useAuth } from '~/context/AuthContext';
+import { useProfile } from '~/context/ProfileContext';
 import { getExerciseLogs, replaceExerciseLogs } from '~/lib/db';
-import { hasCompletedWorkout } from '~/lib/workout-repo';
-import {
-  SESSION_TEMPLATES,
-  SESSION_TYPES,
-  WEEKDAY_SESSIONS,
-  type SessionType,
-} from '~/lib/constants';
-import type { DailyLog, ExerciseLog, ExerciseLogInsert } from '~/lib/types';
+import { getWeeklyRoutines, hasCompletedWorkout } from '~/lib/workout-repo';
+import { createEmptyWeeklyRoutines, routineHasItems, WEEKDAYS } from '~/lib/workout-mappers';
+import type {
+  DailyLog,
+  DailyRoutine,
+  ExerciseLog,
+  ExerciseLogInsert,
+  Weekday,
+  WeeklyRoutines,
+} from '~/lib/types';
 import { PageHeader } from '~/components/PageHeader';
 import { ToggleRow } from '~/components/ToggleRow';
 
 interface ExerciseEntry {
+  name: string;
+  targetSets: number | null;
+  targetReps: string | null;
   sets: string;
   reps: string;
   weight: string;
   rir: string;
 }
 
-const EMPTY_ENTRY: ExerciseEntry = { sets: '', reps: '', weight: '', rir: '' };
+const CUSTOM_SESSION = '__custom__';
 const RIR_OPTIONS = ['0', '1', '2', '3', '4'];
 
 function toStr(value: number | null): string {
@@ -35,8 +40,42 @@ function toNum(value: string): number | null {
   return value.trim() === '' ? null : Number(value);
 }
 
-function defaultSession(date: string): SessionType {
-  return WEEKDAY_SESSIONS[format(parseISO(date), 'EEEE')] ?? 'Upper A';
+function routineLabel(routine: DailyRoutine): string {
+  const trimmed = routine.name.trim();
+  return trimmed ? `${routine.day} — ${trimmed}` : routine.day;
+}
+
+function routineSessionValue(routine: DailyRoutine): string {
+  return routine.name.trim() || routine.day;
+}
+
+function entriesFromRoutine(routine: DailyRoutine, savedExercises: ExerciseLog[]): ExerciseEntry[] {
+  return routine.exercises.map((item) => {
+    const saved = savedExercises.find(
+      (e) => e.exercise_name.toLowerCase() === item.exercise.name.toLowerCase(),
+    );
+    return {
+      name: item.exercise.name,
+      targetSets: item.targetSets,
+      targetReps: String(item.targetReps),
+      sets: saved ? toStr(saved.sets_completed) : '',
+      reps: saved ? toStr(saved.reps_completed) : '',
+      weight: saved ? toStr(saved.weight_lb) : '',
+      rir: saved ? toStr(saved.rir) : '',
+    };
+  });
+}
+
+function entriesFromSaved(savedExercises: ExerciseLog[]): ExerciseEntry[] {
+  return savedExercises.map((saved) => ({
+    name: saved.exercise_name,
+    targetSets: saved.target_sets,
+    targetReps: saved.target_reps,
+    sets: toStr(saved.sets_completed),
+    reps: toStr(saved.reps_completed),
+    weight: toStr(saved.weight_lb),
+    rir: toStr(saved.rir),
+  }));
 }
 
 export default function LogTraining() {
@@ -45,7 +84,29 @@ export default function LogTraining() {
   const [date, setDate] = useState(today);
   const { log, loading, saving, error, save } = useDailyLog(date);
   const { user } = useAuth();
+  const { profile } = useProfile();
   const [hasLiveWorkout, setHasLiveWorkout] = useState(false);
+  const [routines, setRoutines] = useState<WeeklyRoutines>(() => createEmptyWeeklyRoutines());
+
+  const coachingFlags = profile?.coaching_flags ?? [];
+  const hasKneeLimit = coachingFlags.includes('knee_limited');
+  const hasShoulderLimit = coachingFlags.includes('shoulder_limited');
+
+  // Load user's weekly routines once per signed-in user.
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    getWeeklyRoutines(user.id)
+      .then((data) => {
+        if (active) setRoutines(data);
+      })
+      .catch(() => {
+        if (active) setRoutines(createEmptyWeeklyRoutines());
+      });
+    return () => {
+      active = false;
+    };
+  }, [user]);
 
   // A session logged live on the Workout tab already feeds the coach. Saving
   // this form for the same date would replace its exercise summary.
@@ -64,7 +125,13 @@ export default function LogTraining() {
     };
   }, [user, date]);
 
-  const [session, setSession] = useState<SessionType>(() => defaultSession(today));
+  const configuredRoutines = useMemo(
+    () => WEEKDAYS.map((day) => routines[day]).filter((r) => routineHasItems(r)),
+    [routines],
+  );
+
+  const [selectedDay, setSelectedDay] = useState<Weekday | typeof CUSTOM_SESSION>(CUSTOM_SESSION);
+  const [customSessionName, setCustomSessionName] = useState('');
   const [entries, setEntries] = useState<ExerciseEntry[]>([]);
   const [savedExercises, setSavedExercises] = useState<ExerciseLog[]>([]);
   const [compoundRir, setCompoundRir] = useState('');
@@ -74,11 +141,20 @@ export default function LogTraining() {
   const [ohpDone, setOhpDone] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  // Prefill from an existing row for the selected date (or reset when there is none).
+  // Prefill from an existing row for the selected date (or match the date's routine).
   useEffect(() => {
     if (loading) return;
+    const dateWeekday = format(parseISO(date), 'EEEE') as Weekday;
+    const weekdayRoutine = configuredRoutines.find((r) => r.day === dateWeekday) ?? null;
+
     if (!log) {
-      setSession(defaultSession(date));
+      if (weekdayRoutine) {
+        setSelectedDay(weekdayRoutine.day);
+        setCustomSessionName('');
+      } else {
+        setSelectedDay(CUSTOM_SESSION);
+        setCustomSessionName('');
+      }
       setSavedExercises([]);
       setCompoundRir('');
       setIsolationRir('');
@@ -87,12 +163,24 @@ export default function LogTraining() {
       setOhpDone(false);
       return;
     }
-    if (
-      log.training_session_type &&
-      (SESSION_TYPES as string[]).includes(log.training_session_type)
-    ) {
-      setSession(log.training_session_type as SessionType);
+
+    const savedType = log.training_session_type?.trim() ?? '';
+    const matchingRoutine = savedType
+      ? configuredRoutines.find(
+          (r) =>
+            routineSessionValue(r).toLowerCase() === savedType.toLowerCase() ||
+            r.day.toLowerCase() === savedType.toLowerCase(),
+        )
+      : weekdayRoutine;
+
+    if (matchingRoutine) {
+      setSelectedDay(matchingRoutine.day);
+      setCustomSessionName('');
+    } else {
+      setSelectedDay(CUSTOM_SESSION);
+      setCustomSessionName(savedType);
     }
+
     setCompoundRir(toStr(log.compound_rir));
     setIsolationRir(toStr(log.isolation_rir));
     setDoubleProgression(log.double_progression_followed ?? false);
@@ -101,26 +189,21 @@ export default function LogTraining() {
     getExerciseLogs([log.id])
       .then(setSavedExercises)
       .catch(() => setSavedExercises([]));
-  }, [log, loading, date]);
+  }, [log, loading, date, configuredRoutines]);
 
-  // Rebuild the entry grid from the session template, keeping any saved values.
+  const activeRoutine =
+    selectedDay === CUSTOM_SESSION
+      ? null
+      : (configuredRoutines.find((r) => r.day === selectedDay) ?? null);
+
+  // Rebuild the entry grid whenever the selected routine or saved exercises change.
   useEffect(() => {
-    const template = SESSION_TEMPLATES[session];
-    setEntries(
-      template.map((exercise) => {
-        const saved = savedExercises.find(
-          (e) => e.exercise_name.toLowerCase() === exercise.name.toLowerCase(),
-        );
-        if (!saved) return { ...EMPTY_ENTRY };
-        return {
-          sets: toStr(saved.sets_completed),
-          reps: toStr(saved.reps_completed),
-          weight: toStr(saved.weight_lb),
-          rir: toStr(saved.rir),
-        };
-      }),
-    );
-  }, [session, savedExercises]);
+    if (activeRoutine) {
+      setEntries(entriesFromRoutine(activeRoutine, savedExercises));
+    } else {
+      setEntries(entriesFromSaved(savedExercises));
+    }
+  }, [activeRoutine, savedExercises]);
 
   function updateEntry(index: number, field: keyof ExerciseEntry, value: string) {
     setEntries((current) =>
@@ -128,13 +211,28 @@ export default function LogTraining() {
     );
   }
 
+  function addCustomExercise() {
+    setEntries((current) => [
+      ...current,
+      { name: '', targetSets: null, targetReps: null, sets: '', reps: '', weight: '', rir: '' },
+    ]);
+  }
+
+  function removeExercise(index: number) {
+    setEntries((current) => current.filter((_, i) => i !== index));
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSaveError(null);
 
+    const sessionType = activeRoutine
+      ? routineSessionValue(activeRoutine)
+      : customSessionName.trim() || null;
+
     const patch: Partial<DailyLog> = {
       training_done: true,
-      training_session_type: session,
+      training_session_type: sessionType,
       compound_rir: toNum(compoundRir),
       isolation_rir: toNum(isolationRir),
       double_progression_followed: doubleProgression,
@@ -144,22 +242,21 @@ export default function LogTraining() {
     const saved = await save(patch);
     if (!saved) return;
 
-    const template = SESSION_TEMPLATES[session];
     const inserts: ExerciseLogInsert[] = [];
-    template.forEach((exercise, index) => {
-      const entry = entries[index];
-      if (!entry) return;
+    entries.forEach((entry) => {
+      const name = entry.name.trim();
+      if (!name) return;
       const hasData = [entry.sets, entry.reps, entry.weight, entry.rir].some(
         (v) => v.trim() !== '',
       );
       if (!hasData) return;
       inserts.push({
         daily_log_id: saved.id,
-        exercise_name: exercise.name,
+        exercise_name: name,
         sets_completed: toNum(entry.sets),
-        target_sets: exercise.sets,
+        target_sets: entry.targetSets,
         reps_completed: toNum(entry.reps),
-        target_reps: exercise.reps,
+        target_reps: entry.targetReps,
         weight_lb: toNum(entry.weight),
         rir: toNum(entry.rir),
         notes: null,
@@ -174,7 +271,7 @@ export default function LogTraining() {
     }
   }
 
-  const template = SESSION_TEMPLATES[session];
+  const hasRoutines = configuredRoutines.length > 0;
 
   return (
     <form onSubmit={handleSubmit}>
@@ -214,32 +311,100 @@ export default function LogTraining() {
           <label htmlFor="session" className="label">
             Session
           </label>
-          <select
-            id="session"
-            value={session}
-            onChange={(e) => setSession(e.target.value as SessionType)}
-            className="field"
-          >
-            {SESSION_TYPES.map((type) => (
-              <option key={type} value={type}>
-                {type}
-              </option>
-            ))}
-          </select>
+          {hasRoutines ? (
+            <select
+              id="session"
+              value={selectedDay}
+              onChange={(e) => setSelectedDay(e.target.value as Weekday | typeof CUSTOM_SESSION)}
+              className="field"
+            >
+              {configuredRoutines.map((routine) => (
+                <option key={routine.day} value={routine.day}>
+                  {routineLabel(routine)}
+                </option>
+              ))}
+              <option value={CUSTOM_SESSION}>Custom / other</option>
+            </select>
+          ) : (
+            <input
+              id="session"
+              type="text"
+              value={customSessionName}
+              onChange={(e) => setCustomSessionName(e.target.value)}
+              placeholder="e.g. Push, Full Body"
+              className="field"
+            />
+          )}
         </div>
       </div>
 
+      {hasRoutines && selectedDay === CUSTOM_SESSION && (
+        <div className="mb-4">
+          <label htmlFor="custom-session-name" className="label">
+            Session name (optional)
+          </label>
+          <input
+            id="custom-session-name"
+            type="text"
+            value={customSessionName}
+            onChange={(e) => setCustomSessionName(e.target.value)}
+            placeholder="e.g. Push, Full Body"
+            className="field"
+          />
+        </div>
+      )}
+
       <section className="mb-4 space-y-3" aria-label="Exercises">
-        <h2 className="section-title">Exercises</h2>
-        {template.map((exercise, index) => {
-          const entry = entries[index] ?? EMPTY_ENTRY;
-          return (
-            <div key={exercise.name} className="card">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="section-title mb-0">Exercises</h2>
+          {!activeRoutine && (
+            <button
+              type="button"
+              onClick={addCustomExercise}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden />
+              Add exercise
+            </button>
+          )}
+        </div>
+        {entries.length === 0 ? (
+          <div className="card text-sm text-slate-500 dark:text-slate-400">
+            No exercises selected. Add exercises below or save the session summary directly.
+          </div>
+        ) : (
+          entries.map((entry, index) => (
+            <div key={activeRoutine ? `${activeRoutine.day}-${entry.name}-${index}` : `custom-${index}`} className="card">
               <div className="mb-2 flex items-baseline justify-between gap-2">
-                <span className="text-sm font-semibold">{exercise.name}</span>
-                <span className="shrink-0 text-xs text-slate-500 dark:text-slate-400">
-                  target {exercise.sets} Ã— {exercise.reps}
-                </span>
+                {activeRoutine ? (
+                  <>
+                    <span className="text-sm font-semibold">{entry.name}</span>
+                    {entry.targetSets != null && entry.targetReps != null && (
+                      <span className="shrink-0 text-xs text-slate-500 dark:text-slate-400">
+                        target {entry.targetSets} × {entry.targetReps}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <div className="flex w-full items-center gap-2">
+                    <input
+                      type="text"
+                      aria-label={`Exercise ${index + 1} name`}
+                      value={entry.name}
+                      onChange={(e) => updateEntry(index, 'name', e.target.value)}
+                      placeholder="Exercise name"
+                      className="field py-1.5 text-sm"
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Remove exercise ${index + 1}`}
+                      onClick={() => removeExercise(index)}
+                      className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-red-600 dark:text-slate-400 dark:hover:bg-slate-700"
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden />
+                    </button>
+                  </div>
+                )}
               </div>
               <div className="grid grid-cols-4 gap-2">
                 <div>
@@ -297,7 +462,7 @@ export default function LogTraining() {
                     onChange={(e) => updateEntry(index, 'rir', e.target.value)}
                     className="field px-2 py-2 text-sm"
                   >
-                    <option value="">â€”</option>
+                    <option value="">—</option>
                     {RIR_OPTIONS.map((v) => (
                       <option key={v} value={v}>
                         {v}
@@ -307,8 +472,8 @@ export default function LogTraining() {
                 </div>
               </div>
             </div>
-          );
-        })}
+          ))
+        )}
       </section>
 
       <section className="mb-4" aria-label="Session effort">
@@ -360,13 +525,13 @@ export default function LogTraining() {
           />
           <ToggleRow
             label="Barbell squat done"
-            description="Not in the program â€” flagged as knee risk"
+            description={hasKneeLimit ? 'Flagged as knee risk per your profile' : undefined}
             checked={squatDone}
             onChange={setSquatDone}
           />
           <ToggleRow
             label="Barbell OHP done"
-            description="Not in the program â€” flagged as shoulder risk"
+            description={hasShoulderLimit ? 'Flagged as shoulder risk per your profile' : undefined}
             checked={ohpDone}
             onChange={setOhpDone}
           />

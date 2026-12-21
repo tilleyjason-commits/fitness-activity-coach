@@ -16,6 +16,8 @@ import {
 } from 'recharts';
 import { useAuth } from '~/context/AuthContext';
 import { useProfile } from '~/context/ProfileContext';
+import { useSupplements } from '~/hooks/useSupplements';
+import { activeSlugSet } from '~/lib/supplements';
 import {
   dismissRecommendation,
   getExerciseLogs,
@@ -36,12 +38,13 @@ import {
   computeAreaScores,
   computeWeeklyDerived,
   getRuleById,
+  reconcileWeekRecommendations,
   weeklyPriorityMessage,
   type AreaScore,
   type WeeklyDerived,
 } from '~/lib/evaluate';
 import { CHART, resolveTargets } from '~/lib/constants';
-import { SEVERITY_ORDER, type DailyLog, type Recommendation } from '~/lib/types';
+import type { DailyLog, ExerciseLog, Recommendation } from '~/lib/types';
 import { PageHeader } from '~/components/PageHeader';
 
 const ProgressSurfaces = lazy(() => import('~/components/ProgressSurfaces'));
@@ -56,19 +59,6 @@ function average(values: number[], decimals = 0): number | null {
   const avg = values.reduce((a, b) => a + b, 0) / values.length;
   const factor = 10 ** decimals;
   return Math.round(avg * factor) / factor;
-}
-
-/** One rec per rule (most recent day wins), severity-sorted, active only. */
-function activeWeekRecs(recs: Recommendation[]): Recommendation[] {
-  const byRule = new Map<string, Recommendation>();
-  for (const rec of recs) {
-    if (rec.passed || rec.dismissed) continue;
-    const current = byRule.get(rec.rule_id);
-    if (!current || rec.log_date > current.log_date) byRule.set(rec.rule_id, rec);
-  }
-  return [...byRule.values()].sort(
-    (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity],
-  );
 }
 
 function recommendationAction(ruleId: string, domain: string | undefined): { to: string; label: string } {
@@ -111,15 +101,22 @@ export default function WeeklySummary() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [weekLogs, setWeekLogs] = useState<DailyLog[]>([]);
-  const [areas, setAreas] = useState<AreaScore[]>([]);
-  const [weekly, setWeekly] = useState<WeeklyDerived | null>(null);
-  const [recs, setRecs] = useState<Recommendation[]>([]);
+  const [weekExercises, setWeekExercises] = useState<ExerciseLog[]>([]);
+  const [prevLogs, setPrevLogs] = useState<DailyLog[]>([]);
+  const [prevExercises, setPrevExercises] = useState<ExerciseLog[]>([]);
+  const [storedRecs, setStoredRecs] = useState<Recommendation[]>([]);
+  const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
 
   // Trend zone: its own multi-week range, independent of the week pager below.
   const [rangeWeeks, setRangeWeeks] = useState<RangeWeeks>(4);
   const [rangeLogs, setRangeLogs] = useState<DailyLog[]>([]);
   const [buckets, setBuckets] = useState<WeekBucket[]>([]);
-  const { profile } = useProfile();
+  const { profile, loaded: profileLoaded } = useProfile();
+  const {
+    supplements,
+    loading: supplementsLoading,
+    error: supplementsError,
+  } = useSupplements();
 
   // 0 = the current Monday–Sunday window; positive values page back in time.
   const [weekOffset, setWeekOffset] = useState(0);
@@ -139,54 +136,23 @@ export default function WeeklySummary() {
         const prevStart = format(subDays(weekStartDate, 7), 'yyyy-MM-dd');
         const prevEnd = format(subDays(weekStartDate, 1), 'yyyy-MM-dd');
 
-        const [logs, prevLogs, weekRecs] = await Promise.all([
+        const [logs, priorLogs, weekRecs] = await Promise.all([
           getLogsBetween(userId, weekStart, weekEnd),
           getLogsBetween(userId, prevStart, prevEnd),
           getRecommendationsBetween(userId, weekStart, weekEnd),
         ]);
-        const [exercises, prevExercises] = await Promise.all([
+        const [exercises, priorExercises] = await Promise.all([
           getExerciseLogs(logs.map((l) => l.id)),
-          getExerciseLogs(prevLogs.map((l) => l.id)),
+          getExerciseLogs(priorLogs.map((l) => l.id)),
         ]);
         if (!active) return;
 
-        const areaScores = computeAreaScores(logs);
-        const derived = computeWeeklyDerived(logs, exercises, prevLogs, prevExercises);
         setWeekLogs(logs);
-        setAreas(areaScores);
-        setWeekly(derived);
-        setRecs(activeWeekRecs(weekRecs));
-
-        // Keep the weekly_summaries table in sync with what this page computed.
-        if (logs.length > 0) {
-          const pct = (key: string) =>
-            areaScores.find((a) => a.key === key)?.pct ?? null;
-          const proteins = logs
-            .map((l) => l.daily_protein_g)
-            .filter((v): v is number => v !== null);
-          const calories = logs
-            .map((l) => l.daily_calories)
-            .filter((v): v is number => v !== null);
-          const sleep = logs
-            .map((l) => l.sleep_quality)
-            .filter((v): v is number => v !== null);
-          upsertWeeklySummary({
-            user_id: userId,
-            week_start: weekStart,
-            training_compliance_pct: pct('training'),
-            protein_avg_g: average(proteins),
-            calories_avg: average(calories),
-            casein_compliance_pct: pct('casein'),
-            snack_3pm_compliance_pct: pct('3pm_snack'),
-            caffeine_cutoff_pct: pct('caffeine'),
-            sleep_quality_avg: average(sleep, 1),
-            candy_cravings_total: logs.reduce((sum, l) => sum + l.candy_cravings_today, 0),
-            weight_change_lb: derived.weekly_weight_change_lbs,
-            waist_change_inches: derived.waist_change_inches,
-            compliance_pct: derived.weekly_compliance_pct,
-            weakest_area: derived.weakest_area,
-          }).catch(console.error);
-        }
+        setWeekExercises(exercises);
+        setPrevLogs(priorLogs);
+        setPrevExercises(priorExercises);
+        setStoredRecs(weekRecs);
+        setDismissedIds(new Set());
       } catch (e) {
         if (active) setError(e instanceof Error ? e.message : 'Failed to load weekly summary');
       } finally {
@@ -201,6 +167,59 @@ export default function WeeklySummary() {
     // weekStart pins the whole date window; the Date objects derive from it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, weekStart]);
+
+  const areas: AreaScore[] = useMemo(
+    () => computeAreaScores(weekLogs, profile),
+    [weekLogs, profile],
+  );
+  const weekly: WeeklyDerived | null = useMemo(
+    () =>
+      loading
+        ? null
+        : computeWeeklyDerived(weekLogs, weekExercises, prevLogs, prevExercises, profile),
+    [loading, weekLogs, weekExercises, prevLogs, prevExercises, profile],
+  );
+  const activeSupplementSlugs = useMemo(
+    () => (supplementsError ? null : activeSlugSet(supplements)),
+    [supplements, supplementsError],
+  );
+  const recs: Recommendation[] = useMemo(() => {
+    if (!weekly || supplementsLoading) return [];
+    return reconcileWeekRecommendations(weekLogs, storedRecs, weekly, profile, {
+      activeSupplementSlugs,
+    }).filter((rec) => !dismissedIds.has(rec.id));
+  }, [weekLogs, storedRecs, weekly, profile, supplementsLoading, activeSupplementSlugs, dismissedIds]);
+
+  // Keep the weekly_summaries table in sync with what this page computed.
+  useEffect(() => {
+    if (!user || loading || !profileLoaded || weekLogs.length === 0 || !weekly) return;
+    const pct = (key: string) => areas.find((a) => a.key === key)?.pct ?? null;
+    const proteins = weekLogs
+      .map((l) => l.daily_protein_g)
+      .filter((v): v is number => v !== null);
+    const calories = weekLogs
+      .map((l) => l.daily_calories)
+      .filter((v): v is number => v !== null);
+    const sleep = weekLogs
+      .map((l) => l.sleep_quality)
+      .filter((v): v is number => v !== null);
+    upsertWeeklySummary({
+      user_id: user.id,
+      week_start: weekStart,
+      training_compliance_pct: pct('training'),
+      protein_avg_g: average(proteins),
+      calories_avg: average(calories),
+      casein_compliance_pct: pct('casein'),
+      snack_3pm_compliance_pct: pct('3pm_snack'),
+      caffeine_cutoff_pct: pct('caffeine'),
+      sleep_quality_avg: average(sleep, 1),
+      candy_cravings_total: weekLogs.reduce((sum, l) => sum + l.candy_cravings_today, 0),
+      weight_change_lb: weekly.weekly_weight_change_lbs,
+      waist_change_inches: weekly.waist_change_inches,
+      compliance_pct: weekly.weekly_compliance_pct,
+      weakest_area: weekly.weakest_area,
+    }).catch(console.error);
+  }, [user, loading, profileLoaded, weekStart, weekLogs, areas, weekly]);
 
   // Trend range loads independently so changing it never refetches the week
   // detail below (and vice versa).
@@ -288,11 +307,16 @@ export default function WeeklySummary() {
     [rangeLogs],
   );
 
-  const priority = weekly ? weeklyPriorityMessage(weekly) : null;
+  const priority = weekly ? weeklyPriorityMessage(weekly, profile) : null;
   const onTrack = weekly?.weakest_area === 'on_track';
 
   async function handleDismiss(id: string) {
-    setRecs((current) => current.filter((r) => r.id !== id));
+    setDismissedIds((current) => {
+      const next = new Set(current);
+      next.add(id);
+      return next;
+    });
+    if (id.startsWith('live:')) return;
     try {
       await dismissRecommendation(id);
     } catch (e) {

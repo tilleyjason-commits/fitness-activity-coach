@@ -5,6 +5,7 @@ import { CalendarDays, Loader2, Scale } from 'lucide-react';
 import { useAuth } from '~/context/AuthContext';
 import { useDailyLog } from '~/hooks/useDailyLog';
 import { getPreferredUnits, getProfile, getRecentWeighIns } from '~/lib/db';
+import { validateBodyMetric } from '~/lib/body-metrics';
 import {
   waistFromInches,
   waistToInches,
@@ -35,6 +36,7 @@ export default function LogWeight() {
 
   const [units, setUnits] = useState<UnitSystem>('us');
   const [weight, setWeight] = useState('');
+  const [weightError, setWeightError] = useState<string | null>(null);
   const [waist, setWaist] = useState('');
   const [profile, setProfile] = useState<Profile | null>(null);
   const [previous, setPrevious] = useState<DailyLog | null>(null);
@@ -78,6 +80,12 @@ export default function LogWeight() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const validationError = validateBodyMetric('weight', weight, units);
+    if (validationError) {
+      setWeightError(validationError);
+      return;
+    }
+    setWeightError(null);
     const patch: Partial<DailyLog> = {
       weekly_weight_lb: weightValue === null ? null : weightToLb(weightValue, units),
       weekly_waist_inches: toNum(waist) === null ? null : waistToInches(Number(waist), units),
@@ -87,7 +95,7 @@ export default function LogWeight() {
   }
 
   return (
-    <form onSubmit={handleSubmit}>
+    <form onSubmit={handleSubmit} noValidate>
       <PageHeader title="Weekly Weigh-in" subtitle="Same scale, same time, before breakfast" backTo="/log" />
 
       {!isSunday && (
@@ -126,10 +134,18 @@ export default function LogWeight() {
             min={0}
             step="0.1"
             value={weight}
-            onChange={(e) => setWeight(e.target.value)}
+            onChange={(e) => {
+              setWeight(e.target.value);
+              if (weightError) setWeightError(null);
+            }}
             placeholder={units === 'us' ? 'e.g. 212.4' : 'e.g. 96.3'}
-            className="field"
+            className={weightError ? 'field border-red-500 dark:border-red-500' : 'field'}
           />
+          {weightError && (
+            <p role="alert" className="mt-1 text-sm text-red-600 dark:text-red-400">
+              {weightError}
+            </p>
+          )}
         </div>
         <div>
           <label htmlFor="waist" className="label">

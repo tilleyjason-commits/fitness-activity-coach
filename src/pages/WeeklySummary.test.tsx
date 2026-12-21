@@ -31,6 +31,7 @@ const db = {
   getRecommendationsBetween: vi.fn(),
   getRecentWeighIns: vi.fn(),
   getProfile: vi.fn(),
+  listSupplements: vi.fn(),
   upsertWeeklySummary: vi.fn(),
   dismissRecommendation: vi.fn(),
 };
@@ -40,6 +41,7 @@ vi.mock('~/lib/db', () => ({
   getRecommendationsBetween: (...a: unknown[]) => db.getRecommendationsBetween(...a),
   getRecentWeighIns: (...a: unknown[]) => db.getRecentWeighIns(...a),
   getProfile: (...a: unknown[]) => db.getProfile(...a),
+  listSupplements: (...a: unknown[]) => db.listSupplements(...a),
   upsertWeeklySummary: (...a: unknown[]) => db.upsertWeeklySummary(...a),
   dismissRecommendation: (...a: unknown[]) => db.dismissRecommendation(...a),
 }));
@@ -63,6 +65,7 @@ beforeEach(() => {
   db.getRecommendationsBetween.mockResolvedValue([]);
   db.getRecentWeighIns.mockResolvedValue([]);
   db.getProfile.mockResolvedValue(null);
+  db.listSupplements.mockResolvedValue([]);
   db.upsertWeeklySummary.mockResolvedValue(undefined);
 });
 
@@ -124,5 +127,259 @@ describe('week pager', () => {
       'href',
       '/training',
     );
+  });
+});
+
+describe('live re-evaluation and profile personalization on Progress (#12, #13)', () => {
+  const todayIso = format(new Date(), 'yyyy-MM-dd');
+  const todayWeekday = format(new Date(), 'EEEE');
+
+  it('re-evaluates from current daily log instead of showing a stale stored protein recommendation', async () => {
+    db.getProfile.mockResolvedValue({
+      id: 'user-1',
+      user_id: 'user-1',
+      age: 32,
+      height_cm: 175,
+      weight_lb: 170,
+      bodyfat_pct: 18,
+      goal_bodyfat_pct: 14,
+      goal_weight_lb: 165,
+      training_years: 2,
+      training_time: '09:00',
+      coaching_flags: [],
+    });
+    // Current daily log was recalculated to 62g by logging a meal.
+    db.getLogsBetween.mockResolvedValue([
+      {
+        id: 'dl-1',
+        user_id: 'user-1',
+        log_date: todayIso,
+        day_of_week: todayWeekday,
+        training_done: true,
+        training_session_type: null,
+        compound_rir: null,
+        isolation_rir: null,
+        double_progression_followed: null,
+        barbell_squat_done: false,
+        barbell_ohp_done: false,
+        daily_calories: 600,
+        daily_protein_g: 62,
+        daily_carbs_g: 60,
+        daily_fat_g: 15,
+        pre_gym_snack_time: null,
+        post_gym_meal_time: null,
+        snack_3pm_logged: false,
+        casein_taken: false,
+        dinner_logged: false,
+        dinner_plates: 1,
+        dinner_protein_first: false,
+        candy_cravings_today: 0,
+        creatine_taken: false,
+        beta_alanine_taken: false,
+        omega3_taken: false,
+        caffeine_mg: null,
+        vitamin_d_taken: false,
+        magnesium_taken: false,
+        last_caffeine_time: null,
+        caffeine_cutoff_respected: null,
+        bedtime: null,
+        waketime: null,
+        last_screen_time: null,
+        early_wake: false,
+        sleep_quality: null,
+        energy_score: null,
+        stress_score: null,
+        hunger_score: null,
+        meals_count: null,
+        compound_rest_sec: null,
+        isolation_rest_sec: null,
+        session_minutes: null,
+        full_rom_followed: true,
+        last_deload_date: null,
+        weekly_weight_lb: null,
+        weekly_waist_inches: null,
+        notes: null,
+        created_at: `${todayIso}T00:00:00Z`,
+      },
+    ]);
+    // Stale stored row still says 150g from an earlier Daily Totals entry.
+    db.getRecommendationsBetween.mockResolvedValue([
+      {
+        id: 'rec-stale',
+        user_id: 'user-1',
+        log_date: todayIso,
+        rule_id: 'protein_daily_target',
+        message: 'Protein at 150g — below 165g target. Try adding an extra serving at post-gym meal or dinner.',
+        severity: 'high',
+        passed: false,
+        dismissed: false,
+        created_at: `${todayIso}T08:00:00Z`,
+      },
+    ]);
+
+    renderProgress();
+
+    expect(await screen.findByText(/Protein at 62g/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Protein at 150g/i)).not.toBeInTheDocument();
+    // Top priority uses the profile's 170g target, never hardcoded 200g/day.
+    const priority = await screen.findByRole('region', { name: /this week's priority/i });
+    expect(priority).toHaveTextContent(/170g\/day/i);
+    expect(priority).not.toHaveTextContent(/200g\/day/i);
+    // Opt-in habits are omitted from summary compliance when not enabled.
+    await waitFor(() => expect(db.upsertWeeklySummary).toHaveBeenCalled());
+    const savedSummary = db.upsertWeeklySummary.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(savedSummary.casein_compliance_pct).toBeNull();
+    expect(savedSummary.snack_3pm_compliance_pct).toBeNull();
+    expect(savedSummary.caffeine_cutoff_pct).toBeNull();
+  });
+
+  it('drops a stale stored recommendation when the current daily log now passes', async () => {
+    db.getProfile.mockResolvedValue({
+      id: 'user-1',
+      user_id: 'user-1',
+      age: 32,
+      height_cm: 175,
+      weight_lb: 170,
+      bodyfat_pct: 18,
+      goal_bodyfat_pct: 14,
+      goal_weight_lb: 165,
+      training_years: 2,
+      training_time: '09:00',
+      coaching_flags: [],
+    });
+    db.getLogsBetween.mockResolvedValue([
+      {
+        id: 'dl-1',
+        user_id: 'user-1',
+        log_date: todayIso,
+        day_of_week: todayWeekday,
+        training_done: false,
+        training_session_type: null,
+        compound_rir: null,
+        isolation_rir: null,
+        double_progression_followed: null,
+        barbell_squat_done: false,
+        barbell_ohp_done: false,
+        daily_calories: 2050,
+        daily_protein_g: 175,
+        daily_carbs_g: 200,
+        daily_fat_g: 60,
+        pre_gym_snack_time: null,
+        post_gym_meal_time: null,
+        snack_3pm_logged: false,
+        casein_taken: false,
+        dinner_logged: false,
+        dinner_plates: 1,
+        dinner_protein_first: false,
+        candy_cravings_today: 0,
+        creatine_taken: false,
+        beta_alanine_taken: false,
+        omega3_taken: false,
+        caffeine_mg: null,
+        vitamin_d_taken: false,
+        magnesium_taken: false,
+        last_caffeine_time: null,
+        caffeine_cutoff_respected: null,
+        bedtime: null,
+        waketime: null,
+        last_screen_time: null,
+        early_wake: false,
+        sleep_quality: null,
+        energy_score: null,
+        stress_score: null,
+        hunger_score: null,
+        meals_count: null,
+        compound_rest_sec: null,
+        isolation_rest_sec: null,
+        session_minutes: null,
+        full_rom_followed: true,
+        last_deload_date: null,
+        weekly_weight_lb: null,
+        weekly_waist_inches: null,
+        notes: null,
+        created_at: `${todayIso}T00:00:00Z`,
+      },
+    ]);
+    db.getRecommendationsBetween.mockResolvedValue([
+      {
+        id: 'rec-stale',
+        user_id: 'user-1',
+        log_date: todayIso,
+        rule_id: 'protein_daily_target',
+        message: 'Protein at 150g — below 165g target.',
+        severity: 'high',
+        passed: false,
+        dismissed: false,
+        created_at: `${todayIso}T08:00:00Z`,
+      },
+    ]);
+
+    renderProgress();
+
+    await screen.findByRole('region', { name: /this week's recommendations/i });
+    expect(screen.queryByText(/Protein at 150g/i)).not.toBeInTheDocument();
+  });
+
+  it('does not surface inactive supplement rules when re-evaluating past days', async () => {
+    const yesterday = format(subDays(new Date(), 1), 'yyyy-MM-dd');
+    db.listSupplements.mockResolvedValue([]);
+    db.getLogsBetween.mockResolvedValue([
+      {
+        id: 'dl-yest',
+        user_id: 'user-1',
+        log_date: yesterday,
+        day_of_week: format(subDays(new Date(), 1), 'EEEE'),
+        training_done: true,
+        training_session_type: null,
+        compound_rir: null,
+        isolation_rir: null,
+        double_progression_followed: null,
+        barbell_squat_done: false,
+        barbell_ohp_done: false,
+        daily_calories: 2400,
+        daily_protein_g: 200,
+        daily_carbs_g: 250,
+        daily_fat_g: 65,
+        pre_gym_snack_time: null,
+        post_gym_meal_time: null,
+        snack_3pm_logged: false,
+        casein_taken: false,
+        dinner_logged: false,
+        dinner_plates: 1,
+        dinner_protein_first: false,
+        candy_cravings_today: 0,
+        creatine_taken: false,
+        beta_alanine_taken: false,
+        omega3_taken: false,
+        caffeine_mg: null,
+        vitamin_d_taken: false,
+        magnesium_taken: false,
+        last_caffeine_time: null,
+        caffeine_cutoff_respected: null,
+        bedtime: null,
+        waketime: null,
+        last_screen_time: null,
+        early_wake: false,
+        sleep_quality: null,
+        energy_score: null,
+        stress_score: null,
+        hunger_score: null,
+        meals_count: null,
+        compound_rest_sec: null,
+        isolation_rest_sec: null,
+        session_minutes: null,
+        full_rom_followed: true,
+        last_deload_date: null,
+        weekly_weight_lb: null,
+        weekly_waist_inches: null,
+        notes: null,
+        created_at: `${yesterday}T00:00:00Z`,
+      },
+    ]);
+
+    renderProgress();
+
+    const section = await screen.findByRole('region', { name: /this week's recommendations/i });
+    expect(section).not.toHaveTextContent(/creatine|vitamin d|beta-alanine|omega-3|casein/i);
   });
 });

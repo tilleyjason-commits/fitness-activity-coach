@@ -246,7 +246,8 @@ describe('conditional Creatine compliance dot', () => {
     renderDashboard();
 
     expect(screen.getByRole('img', { name: /^Train:/ })).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: /^PM Protein:/ })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: /^Protein:/ })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: /^Sleep:/ })).toBeInTheDocument();
     expect(screen.queryByRole('img', { name: /^Creatine:/ })).not.toBeInTheDocument();
   });
 

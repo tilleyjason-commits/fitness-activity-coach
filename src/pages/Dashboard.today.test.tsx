@@ -219,13 +219,60 @@ describe("Today's Workout card", () => {
 });
 
 describe('compliance row', () => {
-  it('uses protocol-neutral labels (PM Protein, not Casein)', () => {
+  it('hides PM Protein and Snack chips unless the user opted in (#12b)', async () => {
+    db.getProfile.mockResolvedValue({
+      id: 'user-1',
+      user_id: 'user-1',
+      age: 35,
+      height_cm: 180,
+      weight_lb: 180,
+      bodyfat_pct: 20,
+      goal_bodyfat_pct: 15,
+      goal_weight_lb: 170,
+      training_years: 2,
+      training_time: '09:00',
+      coaching_flags: [],
+    });
     renderDashboard();
-    expect(screen.getByText('PM Protein')).toBeInTheDocument();
+    await screen.findByRole('region', { name: "Today's workout" });
+    expect(screen.queryByText('PM Protein')).not.toBeInTheDocument();
+    expect(screen.queryByText('Snack')).not.toBeInTheDocument();
+  });
+
+  it('uses protocol-neutral labels (PM Protein, not Casein) when opted in', async () => {
+    db.getProfile.mockResolvedValue({
+      id: 'user-1',
+      user_id: 'user-1',
+      age: 35,
+      height_cm: 180,
+      weight_lb: 180,
+      bodyfat_pct: 20,
+      goal_bodyfat_pct: 15,
+      goal_weight_lb: 170,
+      training_years: 2,
+      training_time: '09:00',
+      coaching_flags: ['habit_casein', 'habit_snack_3pm'],
+    });
+    renderDashboard();
+    expect(await screen.findByText('PM Protein')).toBeInTheDocument();
+    expect(screen.getByText('Snack')).toBeInTheDocument();
     expect(screen.queryByText('Casein')).not.toBeInTheDocument();
   });
 
-  it('links every status item to its logging surface', () => {
+  it('links every status item to its logging surface', async () => {
+    db.getProfile.mockResolvedValue({
+      id: 'user-1',
+      user_id: 'user-1',
+      age: 35,
+      height_cm: 180,
+      weight_lb: 180,
+      bodyfat_pct: 20,
+      goal_bodyfat_pct: 15,
+      goal_weight_lb: 170,
+      training_years: 2,
+      training_time: '09:00',
+      coaching_flags: ['habit_casein', 'habit_snack_3pm'],
+    });
     renderDashboard();
     const row = screen.getByRole('region', { name: "Today's compliance" });
     expect(within(row).getByRole('link', { name: /^Train:/ })).toHaveAttribute(
@@ -236,9 +283,13 @@ describe('compliance row', () => {
       'href',
       '/macros',
     );
-    expect(within(row).getByRole('link', { name: /^PM Protein:/ })).toHaveAttribute(
+    expect(await within(row).findByRole('link', { name: /^PM Protein:/ })).toHaveAttribute(
       'href',
       '/log/nutrition',
+    );
+    expect(within(row).getByRole('link', { name: /^Snack:/ })).toHaveAttribute(
+      'href',
+      '/macros',
     );
     expect(within(row).getByRole('link', { name: /^Sleep:/ })).toHaveAttribute(
       'href',

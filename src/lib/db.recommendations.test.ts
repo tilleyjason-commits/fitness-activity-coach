@@ -166,4 +166,32 @@ describe('syncRecommendations reactivation behavior', () => {
     expect(selectRefreshed.update).not.toHaveBeenCalled();
     expect(active).toEqual([]);
   });
+
+  it('hides an active stale recommendation when the rule is now skipped (e.g. cleared value or opt-out)', async () => {
+    const existing = makeRec({
+      rule_id: 'protein_daily_target',
+      message: 'Protein at 150g — below 165g target.',
+      passed: false,
+      dismissed: false,
+    });
+    const resolved = makeRec({
+      rule_id: 'protein_daily_target',
+      message: 'Protein at 150g — below 165g target.',
+      passed: true,
+      dismissed: true,
+    });
+    const selectExisting = createBuilder({ data: [existing] });
+    const updateBuilder = createBuilder();
+    const selectRefreshed = createBuilder({ data: [resolved] });
+    queueBuilders(selectExisting, updateBuilder, selectRefreshed);
+    const { syncRecommendations } = await import('~/lib/db');
+
+    const results: RuleResult[] = [
+      { rule: makeRule('protein_daily_target'), status: 'skipped', message: 'Daily protein minimum' },
+    ];
+    const active = await syncRecommendations('user-1', '2026-07-20', results);
+
+    expect(updateBuilder.update).toHaveBeenCalledWith({ passed: true, dismissed: true });
+    expect(active).toEqual([]);
+  });
 });

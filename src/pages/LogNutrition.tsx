@@ -193,6 +193,9 @@ export default function LogNutrition() {
       </Link>
 
       <section className="card mb-4" aria-label="Protein">
+        <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">
+          Manual override for daily totals. Logging a meal recalculates these totals.
+        </p>
         <div className="mb-2 flex items-baseline justify-between">
           <label htmlFor="protein-slider" className="label mb-0">
             Protein

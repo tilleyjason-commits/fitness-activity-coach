@@ -94,7 +94,9 @@ function complianceItems(
   log: DailyLog | null,
   includeCreatine: boolean,
   proteinMinG: number,
+  coachingFlags: readonly string[] = [],
 ): ComplianceItem[] {
+  const flags = new Set(coachingFlags);
   const items: ComplianceItem[] = [
     { label: 'Train', to: '/training', status: log?.training_done ? 'pass' : 'pending' },
     {
@@ -107,19 +109,23 @@ function complianceItems(
             ? 'pass'
             : 'fail',
     },
-    { label: 'PM Protein', to: '/log/nutrition', status: log?.casein_taken ? 'pass' : 'pending' },
-    { label: 'Snack', to: '/macros', status: log?.snack_3pm_logged ? 'pass' : 'pending' },
-    {
-      label: 'Sleep',
-      to: '/log/sleep',
-      status:
-        log == null || log.sleep_quality === null
-          ? 'pending'
-          : log.sleep_quality >= 3
-            ? 'pass'
-            : 'fail',
-    },
   ];
+  if (flags.has('habit_casein')) {
+    items.push({ label: 'PM Protein', to: '/log/nutrition', status: log?.casein_taken ? 'pass' : 'pending' });
+  }
+  if (flags.has('habit_snack_3pm')) {
+    items.push({ label: 'Snack', to: '/macros', status: log?.snack_3pm_logged ? 'pass' : 'pending' });
+  }
+  items.push({
+    label: 'Sleep',
+    to: '/log/sleep',
+    status:
+      log == null || log.sleep_quality === null
+        ? 'pending'
+        : log.sleep_quality >= 3
+          ? 'pass'
+          : 'fail',
+  });
   if (includeCreatine) {
     items.push({
       label: 'Creatine',
@@ -394,7 +400,12 @@ export default function Dashboard() {
   const { profile, loaded: profileLoaded } = useProfile();
   const [recs, setRecs] = useState<Recommendation[]>([]);
   const [weighIns, setWeighIns] = useState<DailyLog[]>([]);
-  const [weekly, setWeekly] = useState<WeeklyDerived>(EMPTY_WEEKLY);
+  const [weeklyRaw, setWeeklyRaw] = useState<{
+    logs: DailyLog[];
+    exercises: Awaited<ReturnType<typeof getExerciseLogs>>;
+    prevLogs: DailyLog[];
+    prevExercises: Awaited<ReturnType<typeof getExerciseLogs>>;
+  } | null>(null);
   const [todayWorkout, setTodayWorkout] = useState<TodayWorkout>({ kind: 'loading' });
   const [workoutAttempt, setWorkoutAttempt] = useState(0);
   const [recsError, setRecsError] = useState(false);
@@ -487,10 +498,10 @@ export default function Dashboard() {
           getExerciseLogs(prevLogs.map((l) => l.id)),
         ]);
         if (cancelled) return;
-        setWeekly(computeWeeklyDerived(logs, exercises, prevLogs, prevExercises));
+        setWeeklyRaw({ logs, exercises, prevLogs, prevExercises });
       } catch {
         // Degrade to EMPTY_WEEKLY — Home must still render today's rules offline.
-        if (!cancelled) setWeekly(EMPTY_WEEKLY);
+        if (!cancelled) setWeeklyRaw(null);
       }
     }
 
@@ -499,6 +510,20 @@ export default function Dashboard() {
       cancelled = true;
     };
   }, [user, today]);
+
+  const weekly = useMemo<WeeklyDerived>(
+    () =>
+      weeklyRaw
+        ? computeWeeklyDerived(
+            weeklyRaw.logs,
+            weeklyRaw.exercises,
+            weeklyRaw.prevLogs,
+            weeklyRaw.prevExercises,
+            profile,
+          )
+        : EMPTY_WEEKLY,
+    [weeklyRaw, profile],
+  );
 
   // Re-evaluate the rules and reconcile the recommendations table whenever
   // today's log changes (profile supplies training_time for timing rules).
@@ -620,7 +645,7 @@ export default function Dashboard() {
       {/* Secondary glance: status only, each dot still its own shortcut. */}
       <section className="card mb-4 py-3" aria-label="Today's compliance">
         <div className="flex flex-wrap items-center justify-between gap-y-2">
-          {complianceItems(log, showCreatine, targets.proteinMinG).map((item) => (
+          {complianceItems(log, showCreatine, targets.proteinMinG, profile?.coaching_flags).map((item) => (
             <Link
               key={item.label}
               to={item.to}

@@ -223,6 +223,15 @@ export async function syncRecommendations(
         .update({ passed: true, dismissed: true, message: result.message })
         .eq('id', current.id);
       if (error) throw new Error(error.message);
+    } else if (result.status === 'skipped' && current && !current.passed && !current.dismissed) {
+      // Stale active failure whose rule no longer applies (e.g. input cleared
+      // or coaching flag turned off): auto-dismiss as passed so it stops
+      // showing, while preserving manual dismissals (dismissed=true).
+      const { error } = await supabase
+        .from('recommendations')
+        .update({ passed: true, dismissed: true })
+        .eq('id', current.id);
+      if (error) throw new Error(error.message);
     }
   }
 

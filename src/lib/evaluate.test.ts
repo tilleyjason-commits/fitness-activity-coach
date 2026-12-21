@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildContext,
+  computeAreaScores,
+  computeWeeklyDerived,
+  getAllRules,
   sleepHours,
   weeksSinceDeload,
+  weeklyPriorityMessage,
   checkTrigger,
   evaluateDay,
   evaluateRule,
@@ -227,13 +231,26 @@ describe('end-of-day gating and previously omitted context fields', () => {
   });
 
   it('scores them once the day is over', () => {
-    const results = evaluateDay(logFor('2026-10-12'), undefined, null, '2026-10-13');
+    const optedInProfile: Profile = {
+      id: 'u1',
+      user_id: 'u1',
+      age: 35,
+      height_cm: 180,
+      weight_lb: 180,
+      bodyfat_pct: 20,
+      goal_bodyfat_pct: 15,
+      goal_weight_lb: 170,
+      training_years: 2,
+      training_time: '09:00',
+      coaching_flags: ['habit_casein'],
+    };
+    const results = evaluateDay(logFor('2026-10-12'), undefined, optedInProfile, '2026-10-13');
     expect(statusOf(results, 'evening_casein')).toBe('fail');
     expect(statusOf(results, 'creatine_daily')).toBe('fail');
     const done = evaluateDay(
       logFor('2026-10-12', { casein_taken: true, creatine_taken: true }),
       undefined,
-      null,
+      optedInProfile,
       '2026-10-13',
     );
     expect(statusOf(done, 'evening_casein')).toBe('pass');
@@ -251,5 +268,137 @@ describe('end-of-day gating and previously omitted context fields', () => {
   it('derives weeks since deload', () => {
     expect(weeksSinceDeload('2026-09-01', '2026-10-13')).toBe(6);
     expect(weeksSinceDeload(null, '2026-10-13')).toBeNull();
+  });
+});
+
+describe('per-profile protein targets and opt-in habits (#12)', () => {
+  const lightProfile = (flags: string[] = []): Profile => ({
+    id: 'u1',
+    user_id: 'u1',
+    age: 32,
+    height_cm: 175,
+    weight_lb: 170,
+    bodyfat_pct: 18,
+    goal_bodyfat_pct: 14,
+    goal_weight_lb: 165,
+    training_years: 2,
+    training_time: '08:00:00',
+    coaching_flags: flags,
+  });
+
+  it('scores protein compliance against the profile target instead of hardcoded 195g', () => {
+    // 170 lb -> target 170g, min 165g; 168g must pass!
+    const logs = [minimalLog({ daily_protein_g: 168 })];
+    const areas = (computeAreaScores as (l: DailyLog[], p?: Profile | null) => ReturnType<typeof computeAreaScores>)(
+      logs,
+      lightProfile(),
+    );
+    const protein = areas.find((a) => a.key === 'protein');
+    expect(protein?.pct).toBe(100);
+  });
+
+  it('uses the profile protein target in weeklyPriorityMessage instead of hardcoded 200g/day', () => {
+    const derived = (
+      computeWeeklyDerived as (
+        a: DailyLog[],
+        b: never[],
+        c?: DailyLog[],
+        d?: never[],
+        p?: Profile | null,
+      ) => ReturnType<typeof computeWeeklyDerived>
+    )([minimalLog({ daily_protein_g: 120 })], [], [], [], lightProfile());
+    expect(derived.weakest_area).toBe('protein');
+    const msg = (
+      weeklyPriorityMessage as (w: ReturnType<typeof computeWeeklyDerived>, p?: Profile | null) => string | null
+    )(derived, lightProfile());
+    expect(msg).toContain('170g/day');
+    expect(msg).not.toContain('200g/day');
+  });
+
+  it('gates casein, 3pm snack, and caffeine cutoff rules behind opt-in coaching_flags', () => {
+    const pastLog = minimalLog({
+      log_date: '2026-10-12',
+      casein_taken: false,
+      snack_3pm_logged: false,
+      last_caffeine_time: '16:00',
+      caffeine_mg: 200,
+    });
+    const withoutFlags = evaluateDay(pastLog, undefined, lightProfile([]), '2026-10-13');
+    const statusOf = (res: ReturnType<typeof evaluateDay>, id: string) =>
+      res.find((r) => r.rule.id === id)?.status;
+
+    expect(statusOf(withoutFlags, 'evening_casein')).toBe('skipped');
+    expect(statusOf(withoutFlags, 'snack_3pm_critical')).toBe('skipped');
+    expect(statusOf(withoutFlags, 'caffeine_cutoff')).toBe('skipped');
+    expect(statusOf(withoutFlags, 'caffeine_dose_monitor')).toBe('skipped');
+
+    const withFlags = evaluateDay(
+      pastLog,
+      undefined,
+      lightProfile(['habit_casein', 'habit_snack_3pm', 'habit_caffeine_cutoff']),
+      '2026-10-13',
+    );
+    expect(statusOf(withFlags, 'evening_casein')).toBe('fail');
+    expect(statusOf(withFlags, 'snack_3pm_critical')).toBe('fail');
+    expect(statusOf(withFlags, 'caffeine_cutoff')).toBe('fail');
+    expect(statusOf(withFlags, 'caffeine_dose_monitor')).toBe('fail');
+  });
+
+  it('does not mention casein, 3pm snack, or caffeine cutoff in dependent rules for non-opted-in users', () => {
+    const pastLog = minimalLog({
+      log_date: '2026-10-12',
+      early_wake: true,
+      waketime: '03:30',
+      candy_cravings_today: 2,
+      sleep_quality: 2,
+      hunger_score: 5,
+    });
+    const results = evaluateDay(pastLog, undefined, lightProfile([]), '2026-10-13');
+    const byId = (id: string) => results.find((r) => r.rule.id === id)!;
+
+    expect(byId('early_morning_waking_monitor').message).not.toMatch(/casein/i);
+    expect(byId('candy_cravings_monitor').message).not.toMatch(/3pm snack|snack/i);
+    expect(byId('sleep_quality_score').message).not.toMatch(/casein|caffeine/i);
+    expect(byId('hunger_level_daily').message).not.toMatch(/3pm snack/i);
+
+    const noEarlyWake = evaluateDay(
+      minimalLog({ log_date: '2026-10-12', early_wake: false, candy_cravings_today: 0 }),
+      undefined,
+      lightProfile([]),
+      '2026-10-13',
+    );
+    expect(noEarlyWake.find((r) => r.rule.id === 'early_morning_waking_monitor')!.message).not.toMatch(
+      /casein/i,
+    );
+    expect(noEarlyWake.find((r) => r.rule.id === 'candy_cravings_monitor')!.message).not.toMatch(
+      /3pm snack/i,
+    );
+  });
+
+  it('omits casein, 3pm snack, and caffeine areas from computeAreaScores unless opted in', () => {
+    const logs = [minimalLog({ casein_taken: false, snack_3pm_logged: false, last_caffeine_time: '16:00' })];
+    const withoutFlags = (
+      computeAreaScores as (l: DailyLog[], p?: Profile | null) => ReturnType<typeof computeAreaScores>
+    )(logs, lightProfile([]));
+    expect(withoutFlags.map((a) => a.key)).not.toContain('casein');
+    expect(withoutFlags.map((a) => a.key)).not.toContain('3pm_snack');
+    expect(withoutFlags.map((a) => a.key)).not.toContain('caffeine');
+
+    const withFlags = (
+      computeAreaScores as (l: DailyLog[], p?: Profile | null) => ReturnType<typeof computeAreaScores>
+    )(logs, lightProfile(['habit_casein', 'habit_snack_3pm', 'habit_caffeine_cutoff']));
+    expect(withFlags.map((a) => a.key)).toContain('casein');
+    expect(withFlags.map((a) => a.key)).toContain('3pm_snack');
+    expect(withFlags.map((a) => a.key)).toContain('caffeine');
+  });
+
+  it('contains no hardcoded personal numbers in rules copy or evidence', () => {
+    const serialized = JSON.stringify(getAllRules());
+    expect(serialized).not.toMatch(/At age 47/i);
+    expect(serialized).not.toMatch(/28% BF/i);
+    expect(serialized).not.toMatch(/Scheduled 11am/i);
+    expect(serialized).not.toMatch(/200g\/day/i);
+    expect(serialized).not.toMatch(/after 2pm/i);
+    expect(serialized).not.toMatch(/below 46g/i);
   });
 });

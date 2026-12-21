@@ -1,9 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Bell, ChevronRight, Loader2, LogOut, Moon, Pill, UserRound } from 'lucide-react';
 import { useAuth } from '~/context/AuthContext';
 import { useProfile } from '~/context/ProfileContext';
 import { getPreferredUnits, getProfile, savePreferredUnits, upsertProfile } from '~/lib/db';
+import { validateBodyMetric, type BodyMetricField } from '~/lib/body-metrics';
 import {
   convertTyped,
   heightFromCm,
@@ -38,6 +39,24 @@ const REMINDER_CATEGORY_LABELS: Record<ReminderCategory, string> = {
   bedtime: 'Bedtime wind-down',
 };
 
+const COACHING_HABIT_OPTIONS = [
+  {
+    key: 'habit_casein',
+    label: 'Pre-bed casein',
+    description: 'Score pre-sleep casein protein in daily coaching and weekly compliance',
+  },
+  {
+    key: 'habit_snack_3pm',
+    label: '3pm snack',
+    description: 'Score a mid-afternoon protein-fiber snack',
+  },
+  {
+    key: 'habit_caffeine_cutoff',
+    label: 'Caffeine cutoff',
+    description: 'Score last caffeine time against your sleep cutoff',
+  },
+] as const;
+
 function toStr(value: number | null | undefined): string {
   return value === null || value === undefined ? '' : String(value);
 }
@@ -66,6 +85,11 @@ export default function Settings() {
   const [reminderError, setReminderError] = useState<string | null>(null);
 
   const [units, setUnits] = useState<UnitSystem>('us');
+  const [unitsStatus, setUnitsStatus] = useState<
+    { kind: 'idle' } | { kind: 'saved' } | { kind: 'error'; message: string }
+  >({ kind: 'idle' });
+  const unitsRequestRef = useRef(0);
+
   const [age, setAge] = useState('');
   const [height, setHeight] = useState('');
   const [weight, setWeight] = useState('');
@@ -73,8 +97,9 @@ export default function Settings() {
   const [goalWeight, setGoalWeight] = useState('');
   const [goalBodyfat, setGoalBodyfat] = useState('');
   const [trainingYears, setTrainingYears] = useState('');
-  const [trainingTime, setTrainingTime] = useState('11:00');
+  const [trainingTime, setTrainingTime] = useState('');
   const [flags, setFlags] = useState<string[]>([]);
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<BodyMetricField, string>>>({});
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -100,7 +125,7 @@ export default function Settings() {
         );
         setGoalBodyfat(toStr(data?.goal_bodyfat_pct));
         setTrainingYears(toStr(data?.training_years));
-        setTrainingTime((data?.training_time ?? '11:00').slice(0, 5));
+        setTrainingTime(data?.training_time ? data.training_time.slice(0, 5) : '');
       })
       .catch((e: unknown) => {
         if (active) setError(e instanceof Error ? e.message : 'Failed to load profile');
@@ -162,21 +187,70 @@ export default function Settings() {
     applyTheme(next);
   }
 
-  function handleUnitsChange(next: UnitSystem) {
+  async function handleUnitsChange(next: UnitSystem) {
     if (next === units) return;
     setHeight((v) => convertTyped(v, 'height', units, next));
     setWeight((v) => convertTyped(v, 'weight', units, next));
     setGoalWeight((v) => convertTyped(v, 'weight', units, next));
+    setFieldErrors((prev) => ({
+      ...prev,
+      height: undefined,
+      weight: undefined,
+      goalWeight: undefined,
+    }));
     setUnits(next);
+    if (!user) return;
+    const reqId = ++unitsRequestRef.current;
+    setUnitsStatus({ kind: 'idle' });
+    try {
+      await savePreferredUnits(user.id, next);
+      if (unitsRequestRef.current === reqId) {
+        setUnitsStatus({ kind: 'saved' });
+      }
+    } catch (e) {
+      if (unitsRequestRef.current === reqId) {
+        setUnitsStatus({
+          kind: 'error',
+          message: e instanceof Error ? e.message : 'Failed to save unit preference',
+        });
+      }
+    }
+  }
+
+  function clearFieldError(field: BodyMetricField) {
+    setFieldErrors((prev) => (prev[field] ? { ...prev, [field]: undefined } : prev));
+  }
+
+  function validateAll(): boolean {
+    const next: Partial<Record<BodyMetricField, string>> = {};
+    const checks: Array<[BodyMetricField, string]> = [
+      ['age', age],
+      ['height', height],
+      ['weight', weight],
+      ['bodyfat', bodyfat],
+      ['goalWeight', goalWeight],
+      ['goalBodyfat', goalBodyfat],
+      ['trainingYears', trainingYears],
+    ];
+    for (const [field, value] of checks) {
+      const msg = validateBodyMetric(field, value, units);
+      if (msg) next[field] = msg;
+    }
+    setFieldErrors(next);
+    return Object.keys(next).length === 0;
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!user) return;
-    setSaving(true);
     setSaved(false);
     setError(null);
+    if (!validateAll()) return;
+
+    setSaving(true);
     try {
+      const hasCoachingFlagsColumn =
+        profile != null && 'coaching_flags' in profile && profile.coaching_flags !== undefined;
       const updated = await upsertProfile({
         id: user.id,
         user_id: user.id,
@@ -189,7 +263,7 @@ export default function Settings() {
         training_years: toNum(trainingYears),
         training_time: trainingTime.trim() === '' ? null : trainingTime,
         // Only sent once migration 026 exists (the loaded row carries the column).
-        ...(profile && 'coaching_flags' in profile ? { coaching_flags: flags } : {}),
+        ...(hasCoachingFlagsColumn ? { coaching_flags: flags } : {}),
       });
       await savePreferredUnits(user.id, units);
       setProfile(updated);
@@ -205,6 +279,22 @@ export default function Settings() {
   async function handleSignOut() {
     await signOut();
     navigate('/login');
+  }
+
+  const hasCoachingFlagsColumn =
+    profile != null && 'coaching_flags' in profile && profile.coaching_flags !== undefined;
+
+  function renderFieldError(field: BodyMetricField) {
+    const msg = fieldErrors[field];
+    return msg ? (
+      <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">
+        {msg}
+      </p>
+    ) : null;
+  }
+
+  function inputClass(field: BodyMetricField): string {
+    return fieldErrors[field] ? 'field border-red-500 dark:border-red-500' : 'field';
   }
 
   return (
@@ -285,7 +375,7 @@ export default function Settings() {
         </Link>
       </section>
 
-      <form onSubmit={handleSubmit} className="mb-4" aria-label="Profile editor">
+      <form onSubmit={handleSubmit} noValidate className="mb-4" aria-label="Profile editor">
         <h2 className="section-title">Profile</h2>
         <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">
           Targets, meal timing, and coaching rules use these values.
@@ -301,7 +391,7 @@ export default function Settings() {
                 <button
                   key={option.value}
                   type="button"
-                  onClick={() => handleUnitsChange(option.value)}
+                  onClick={() => void handleUnitsChange(option.value)}
                   aria-pressed={units === option.value}
                   className={`rounded-xl border px-3 py-2 text-sm transition-colors ${
                     units === option.value
@@ -313,6 +403,16 @@ export default function Settings() {
                 </button>
               ))}
             </div>
+            {unitsStatus.kind === 'saved' && (
+              <p role="status" aria-live="polite" className="mt-1.5 text-xs text-emerald-600 dark:text-emerald-400">
+                Unit preference saved.
+              </p>
+            )}
+            {unitsStatus.kind === 'error' && (
+              <p role="alert" className="mt-1.5 text-xs text-red-600 dark:text-red-400">
+                Could not save unit preference: {unitsStatus.message}
+              </p>
+            )}
           </div>
           <div className="mb-4 grid grid-cols-2 gap-3">
           <div>
@@ -322,11 +422,16 @@ export default function Settings() {
             <input
               id="settings-age"
               type="number"
-              min={0}
+              min={13}
+              max={100}
               value={age}
-              onChange={(e) => setAge(e.target.value)}
-              className="field"
+              onChange={(e) => {
+                setAge(e.target.value);
+                clearFieldError('age');
+              }}
+              className={inputClass('age')}
             />
+            {renderFieldError('age')}
           </div>
           <div>
             <label htmlFor="settings-height" className="label">
@@ -335,12 +440,15 @@ export default function Settings() {
             <input
               id="settings-height"
               type="number"
-              min={0}
               step="0.1"
               value={height}
-              onChange={(e) => setHeight(e.target.value)}
-              className="field"
+              onChange={(e) => {
+                setHeight(e.target.value);
+                clearFieldError('height');
+              }}
+              className={inputClass('height')}
             />
+            {renderFieldError('height')}
           </div>
           <div>
             <label htmlFor="settings-weight" className="label">
@@ -349,12 +457,15 @@ export default function Settings() {
             <input
               id="settings-weight"
               type="number"
-              min={0}
               step="0.1"
               value={weight}
-              onChange={(e) => setWeight(e.target.value)}
-              className="field"
+              onChange={(e) => {
+                setWeight(e.target.value);
+                clearFieldError('weight');
+              }}
+              className={inputClass('weight')}
             />
+            {renderFieldError('weight')}
           </div>
           <div>
             <label htmlFor="settings-bodyfat" className="label">
@@ -363,13 +474,17 @@ export default function Settings() {
             <input
               id="settings-bodyfat"
               type="number"
-              min={0}
-              max={60}
+              min={3}
+              max={70}
               step="0.1"
               value={bodyfat}
-              onChange={(e) => setBodyfat(e.target.value)}
-              className="field"
+              onChange={(e) => {
+                setBodyfat(e.target.value);
+                clearFieldError('bodyfat');
+              }}
+              className={inputClass('bodyfat')}
             />
+            {renderFieldError('bodyfat')}
           </div>
           <div>
             <label htmlFor="settings-goal-weight" className="label">
@@ -378,12 +493,15 @@ export default function Settings() {
             <input
               id="settings-goal-weight"
               type="number"
-              min={0}
               step="0.1"
               value={goalWeight}
-              onChange={(e) => setGoalWeight(e.target.value)}
-              className="field"
+              onChange={(e) => {
+                setGoalWeight(e.target.value);
+                clearFieldError('goalWeight');
+              }}
+              className={inputClass('goalWeight')}
             />
+            {renderFieldError('goalWeight')}
           </div>
           <div>
             <label htmlFor="settings-goal-bf" className="label">
@@ -392,13 +510,17 @@ export default function Settings() {
             <input
               id="settings-goal-bf"
               type="number"
-              min={0}
-              max={60}
+              min={3}
+              max={70}
               step="0.1"
               value={goalBodyfat}
-              onChange={(e) => setGoalBodyfat(e.target.value)}
-              className="field"
+              onChange={(e) => {
+                setGoalBodyfat(e.target.value);
+                clearFieldError('goalBodyfat');
+              }}
+              className={inputClass('goalBodyfat')}
             />
+            {renderFieldError('goalBodyfat')}
           </div>
           <div>
             <label htmlFor="settings-years" className="label">
@@ -408,11 +530,16 @@ export default function Settings() {
               id="settings-years"
               type="number"
               min={0}
+              max={80}
               step="0.5"
               value={trainingYears}
-              onChange={(e) => setTrainingYears(e.target.value)}
-              className="field"
+              onChange={(e) => {
+                setTrainingYears(e.target.value);
+                clearFieldError('trainingYears');
+              }}
+              className={inputClass('trainingYears')}
             />
+            {renderFieldError('trainingYears')}
           </div>
           <div>
             <label htmlFor="settings-training-time" className="label">
@@ -427,34 +554,64 @@ export default function Settings() {
             />
           </div>
           </div>
-          {profile && 'coaching_flags' in profile && (
-            <fieldset className="mb-4">
-              <legend className="label">Joint limitations</legend>
-              <p className="mb-2 text-sm text-slate-500 dark:text-slate-400">
-                Turns on extra coaching rules that steer you away from risky lifts.
-              </p>
-              {[
-                { key: 'knee_limited', label: 'Knee limitation (avoid barbell squats)' },
-                { key: 'shoulder_limited', label: 'Shoulder limitation (avoid barbell overhead press)' },
-              ].map(({ key, label }) => (
-                <label key={key} className="flex min-h-11 items-center gap-3 text-sm">
-                  <input
-                    type="checkbox"
-                    className="h-5 w-5"
+          {hasCoachingFlagsColumn && (
+            <>
+              <fieldset className="mb-4">
+                <legend className="label">Joint limitations</legend>
+                <p className="mb-2 text-sm text-slate-500 dark:text-slate-400">
+                  Turns on extra coaching rules that steer you away from risky lifts.
+                </p>
+                {[
+                  { key: 'knee_limited', label: 'Knee limitation (avoid barbell squats)' },
+                  { key: 'shoulder_limited', label: 'Shoulder limitation (avoid barbell overhead press)' },
+                ].map(({ key, label }) => (
+                  <label key={key} className="flex min-h-11 items-center gap-3 text-sm">
+                    <input
+                      type="checkbox"
+                      className="h-5 w-5"
+                      checked={flags.includes(key)}
+                      onChange={(e) =>
+                        setFlags((prev) => (e.target.checked ? [...prev, key] : prev.filter((f) => f !== key)))
+                      }
+                    />
+                    {label}
+                  </label>
+                ))}
+              </fieldset>
+
+              <fieldset className="mb-4 space-y-2">
+                <legend className="label">Optional coaching habits</legend>
+                <p className="mb-2 text-sm text-slate-500 dark:text-slate-400">
+                  Score these habits in your daily coaching and weekly compliance.
+                </p>
+                {COACHING_HABIT_OPTIONS.map(({ key, label, description }) => (
+                  <ToggleRow
+                    key={key}
+                    label={label}
+                    description={description}
                     checked={flags.includes(key)}
-                    onChange={(e) =>
-                      setFlags((prev) => (e.target.checked ? [...prev, key] : prev.filter((f) => f !== key)))
+                    onChange={(checked) =>
+                      setFlags((prev) =>
+                        checked
+                          ? prev.includes(key)
+                            ? prev
+                            : [...prev, key]
+                          : prev.filter((f) => f !== key),
+                      )
                     }
                   />
-                  {label}
-                </label>
-              ))}
-            </fieldset>
+                ))}
+              </fieldset>
+            </>
           )}
-          {error && <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
-          {saved && !error && (
-            <p className="mb-3 text-sm text-emerald-600 dark:text-emerald-400">Profile updated.</p>
-          )}
+          <div aria-live="polite">
+            {error && <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
+            {saved && !error && (
+              <p role="status" className="mb-3 text-sm text-emerald-600 dark:text-emerald-400">
+                Profile updated.
+              </p>
+            )}
+          </div>
           <button type="submit" disabled={saving || loading} className="btn-primary">
             {saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
             Save profile
