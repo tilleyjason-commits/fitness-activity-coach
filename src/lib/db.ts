@@ -17,6 +17,7 @@ import type {
   Profile,
   Recommendation,
   RecommendationInsert,
+  Severity,
   SupplementLogRow,
   UserSupplement,
   UserSupplementInsert,
@@ -170,12 +171,55 @@ export async function getRecommendationsBetween(
   return (data ?? []) as Recommendation[];
 }
 
+/**
+ * Manual dismissal. Always stored as passed=false, dismissed=true: a row the
+ * system auto-dismissed earlier (passed=true) would otherwise resurface on the
+ * next re-evaluation, because only passed=false + dismissed=true means "the
+ * user hid this failure".
+ */
 export async function dismissRecommendation(id: string): Promise<void> {
   const { error } = await supabase
     .from('recommendations')
-    .update({ dismissed: true })
+    .update({ passed: false, dismissed: true })
     .eq('id', id);
   if (error) throw new Error(error.message);
+}
+
+export interface LiveRecommendationDismissal {
+  userId: string;
+  logDate: string;
+  ruleId: string;
+  message: string;
+  severity: Severity;
+}
+
+/**
+ * Persist a dismissal for a recommendation that exists only as a live
+ * re-evaluation (no stored row yet). recommendations has no unique key on
+ * (user_id, log_date, rule_id), so update any matching rows first and insert
+ * only when none exist.
+ */
+export async function dismissLiveRecommendation(input: LiveRecommendationDismissal): Promise<void> {
+  const { data, error } = await supabase
+    .from('recommendations')
+    .update({ passed: false, dismissed: true, message: input.message })
+    .eq('user_id', input.userId)
+    .eq('log_date', input.logDate)
+    .eq('rule_id', input.ruleId)
+    .select('id');
+  if (error) throw new Error(error.message);
+  if ((data ?? []).length > 0) return;
+  const row: RecommendationInsert = {
+    user_id: input.userId,
+    log_date: input.logDate,
+    rule_id: input.ruleId,
+    message: input.message,
+    severity: input.severity,
+    passed: false,
+    dismissed: true,
+  };
+  const { error: insertError } = await supabase.from('recommendations').insert(row);
+  if (insertError) throw new Error(insertError.message);
 }
 
 /**

@@ -43,6 +43,7 @@ vi.mock('~/lib/db', () => ({
   listSupplements: (...a: unknown[]) => db.listSupplements(...a),
   upsertWeeklySummary: (...a: unknown[]) => db.upsertWeeklySummary(...a),
   dismissRecommendation: (...a: unknown[]) => db.dismissRecommendation(...a),
+  dismissLiveRecommendation: vi.fn(),
 }));
 
 function iso(date: Date): string {

@@ -123,6 +123,69 @@ describe('reconcileInapplicableRecommendations', () => {
   });
 });
 
+describe('dismissals persist as passed=false, dismissed=true', () => {
+  it('dismissRecommendation clears passed so an auto-dismissed row stays a manual dismissal', async () => {
+    const builder = createBuilder();
+    fromMock.mockReturnValue(builder);
+    const { dismissRecommendation } = await import('~/lib/db');
+
+    await dismissRecommendation('rec-1');
+
+    expect(builder.update).toHaveBeenCalledWith({ passed: false, dismissed: true });
+    expect(builder.eq).toHaveBeenCalledWith('id', 'rec-1');
+  });
+
+  it('dismissLiveRecommendation inserts a dismissed row when none exists for user/date/rule', async () => {
+    const updateBuilder = createBuilder({ data: [] });
+    const insertBuilder = createBuilder();
+    queueBuilders(updateBuilder, insertBuilder);
+    const { dismissLiveRecommendation } = await import('~/lib/db');
+
+    await dismissLiveRecommendation({
+      userId: 'user-1',
+      logDate: '2026-07-20',
+      ruleId: 'evening_casein',
+      message: 'Casein MISSED.',
+      severity: 'medium',
+    });
+
+    expect(updateBuilder.update).toHaveBeenCalledWith({ passed: false, dismissed: true, message: 'Casein MISSED.' });
+    expect(updateBuilder.eq.mock.calls).toEqual(
+      expect.arrayContaining([
+        ['user_id', 'user-1'],
+        ['log_date', '2026-07-20'],
+        ['rule_id', 'evening_casein'],
+      ]),
+    );
+    expect(insertBuilder.insert).toHaveBeenCalledWith({
+      user_id: 'user-1',
+      log_date: '2026-07-20',
+      rule_id: 'evening_casein',
+      message: 'Casein MISSED.',
+      severity: 'medium',
+      passed: false,
+      dismissed: true,
+    });
+  });
+
+  it('dismissLiveRecommendation updates an existing row instead of inserting a duplicate', async () => {
+    const updateBuilder = createBuilder({ data: [{ id: 'rec-9' }] });
+    queueBuilders(updateBuilder);
+    const { dismissLiveRecommendation } = await import('~/lib/db');
+
+    await dismissLiveRecommendation({
+      userId: 'user-1',
+      logDate: '2026-07-20',
+      ruleId: 'evening_casein',
+      message: 'Casein MISSED.',
+      severity: 'medium',
+    });
+
+    expect(fromMock).toHaveBeenCalledTimes(1);
+    expect(updateBuilder.insert).not.toHaveBeenCalled();
+  });
+});
+
 describe('syncRecommendations reactivation behavior', () => {
   it('resurfaces an auto-dismissed (passed) recommendation when its rule fails again', async () => {
     // Row state produced by deactivation reconciliation (or by a pass): passed + dismissed.

@@ -19,6 +19,7 @@ import { useProfile } from '~/context/ProfileContext';
 import { useSupplements } from '~/hooks/useSupplements';
 import { activeSlugSet } from '~/lib/supplements';
 import {
+  dismissLiveRecommendation,
   dismissRecommendation,
   getExerciseLogs,
   getLogsBetween,
@@ -328,15 +329,26 @@ export default function WeeklySummary() {
   const priority = weekly ? weeklyPriorityMessage(weekly, profile) : null;
   const onTrack = weekly?.weakest_area === 'on_track';
 
-  async function handleDismiss(id: string) {
+  async function handleDismiss(rec: Recommendation) {
     setDismissedIds((current) => {
       const next = new Set(current);
-      next.add(id);
+      next.add(rec.id);
       return next;
     });
-    if (id.startsWith('live:')) return;
+    if (!user) return;
     try {
-      await dismissRecommendation(id);
+      if (rec.id.startsWith('live:')) {
+        // Re-derived only: store the dismissal so it survives a reload.
+        await dismissLiveRecommendation({
+          userId: user.id,
+          logDate: rec.log_date,
+          ruleId: rec.rule_id,
+          message: rec.message,
+          severity: rec.severity,
+        });
+      } else {
+        await dismissRecommendation(rec.id);
+      }
     } catch (e) {
       console.error(e);
     }
@@ -817,7 +829,7 @@ export default function WeeklySummary() {
                   actionTo={action.to}
                   actionLabel={action.label}
                   evidence={rule?.evidence}
-                  onDismiss={() => void handleDismiss(rec.id)}
+                  onDismiss={() => void handleDismiss(rec)}
                 />
               );
             })}

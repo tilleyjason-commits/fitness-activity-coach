@@ -34,6 +34,7 @@ const db = {
   listSupplements: vi.fn(),
   upsertWeeklySummary: vi.fn(),
   dismissRecommendation: vi.fn(),
+  dismissLiveRecommendation: vi.fn(),
 };
 vi.mock('~/lib/db', () => ({
   getLogsBetween: (...a: unknown[]) => db.getLogsBetween(...a),
@@ -44,6 +45,7 @@ vi.mock('~/lib/db', () => ({
   listSupplements: (...a: unknown[]) => db.listSupplements(...a),
   upsertWeeklySummary: (...a: unknown[]) => db.upsertWeeklySummary(...a),
   dismissRecommendation: (...a: unknown[]) => db.dismissRecommendation(...a),
+  dismissLiveRecommendation: (...a: unknown[]) => db.dismissLiveRecommendation(...a),
 }));
 
 function renderProgress() {
@@ -250,6 +252,124 @@ describe('weekly summary upsert while paging (blocker: wrong-week upsert)', () =
     expect(
       db.upsertWeeklySummary.mock.calls.some(([p]) => (p as { week_start: string }).week_start === prevStart),
     ).toBe(false);
+  });
+});
+
+describe('dismissing on Progress persists across reloads (blocker: dismiss does not stick)', () => {
+  const todayIso = format(new Date(), 'yyyy-MM-dd');
+
+  interface Row {
+    id: string;
+    user_id: string;
+    log_date: string;
+    rule_id: string;
+    message: string;
+    severity: string;
+    passed: boolean;
+    dismissed: boolean;
+    created_at: string;
+  }
+
+  function fakeRecommendationsTable(initial: Row[]) {
+    const rows: Row[] = initial.map((r) => ({ ...r }));
+    db.getRecommendationsBetween.mockImplementation(async () => rows.map((r) => ({ ...r })));
+    // Mirrors the db.ts contract (covered in db.recommendations.test.ts):
+    // a dismissal is stored as passed=false, dismissed=true.
+    db.dismissRecommendation.mockImplementation(async (id: string) => {
+      const row = rows.find((r) => r.id === id);
+      if (row) Object.assign(row, { passed: false, dismissed: true });
+    });
+    db.dismissLiveRecommendation.mockImplementation(
+      async (input: { userId: string; logDate: string; ruleId: string; message: string; severity: string }) => {
+        rows.push({
+          id: `row-${rows.length + 1}`,
+          user_id: input.userId,
+          log_date: input.logDate,
+          rule_id: input.ruleId,
+          message: input.message,
+          severity: input.severity,
+          passed: false,
+          dismissed: true,
+          created_at: `${input.logDate}T12:00:00Z`,
+        });
+      },
+    );
+    return rows;
+  }
+
+  // Dismiss every visible card (the protein one included), one at a time.
+  async function dismissAll(user: ReturnType<typeof userEvent.setup>) {
+    for (let i = 0; i < 20; i += 1) {
+      const next = screen.queryAllByRole('button', { name: /dismiss recommendation/i })[0];
+      if (!next) return;
+      await user.click(next);
+    }
+  }
+
+  it('a live (re-derived) recommendation stays hidden after dismiss + reload', async () => {
+    db.getLogsBetween.mockImplementation(async (_uid: string, start: string) =>
+      start === format(currentWeekStart, 'yyyy-MM-dd')
+        ? [makeLog(todayIso, { daily_protein_g: 62, daily_calories: 600 })]
+        : [],
+    );
+    const rows = fakeRecommendationsTable([]);
+    const user = userEvent.setup();
+    const first = renderProgress();
+
+    const message = await screen.findByText(/Protein at 62g/i);
+    expect(message).toBeInTheDocument();
+    await dismissAll(user);
+    await waitFor(() => expect(screen.queryByText(/Protein at 62g/i)).not.toBeInTheDocument());
+
+    await waitFor(() =>
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            user_id: 'user-1',
+            log_date: todayIso,
+            rule_id: 'protein_daily_target',
+            passed: false,
+            dismissed: true,
+          }),
+        ]),
+      ),
+    );
+
+    first.unmount();
+    renderProgress();
+    await screen.findByRole('region', { name: /this week's recommendations/i });
+    expect(screen.queryByText(/Protein at 62g/i)).not.toBeInTheDocument();
+  });
+
+  it('a stored row that was auto-dismissed earlier and fails again stays hidden after dismiss + reload', async () => {
+    db.getLogsBetween.mockImplementation(async (_uid: string, start: string) =>
+      start === format(currentWeekStart, 'yyyy-MM-dd')
+        ? [makeLog(todayIso, { daily_protein_g: 62, daily_calories: 600 })]
+        : [],
+    );
+    fakeRecommendationsTable([
+      {
+        id: 'rec-auto',
+        user_id: 'user-1',
+        log_date: todayIso,
+        rule_id: 'protein_daily_target',
+        message: 'Protein OK earlier',
+        severity: 'high',
+        passed: true,
+        dismissed: true,
+        created_at: `${todayIso}T08:00:00Z`,
+      },
+    ]);
+    const user = userEvent.setup();
+    const first = renderProgress();
+    await screen.findByText(/Protein at 62g/i);
+    await dismissAll(user);
+    await waitFor(() => expect(db.dismissRecommendation).toHaveBeenCalledWith('rec-auto'));
+
+    first.unmount();
+    renderProgress();
+    await screen.findByRole('region', { name: /this week's recommendations/i });
+    expect(screen.queryByText(/Protein at 62g/i)).not.toBeInTheDocument();
   });
 });
 
