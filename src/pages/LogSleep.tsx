@@ -115,7 +115,7 @@ export default function LogSleep() {
                 type="button"
                 role="radio"
                 aria-checked={quality === step}
-                aria-label={`${step} of 5 â€” ${qualityLabel}`}
+                aria-label={`${step} of 5 — ${qualityLabel}`}
                 onClick={() => setQuality(step)}
                 className="rounded-lg p-1.5 transition-transform active:scale-90"
               >

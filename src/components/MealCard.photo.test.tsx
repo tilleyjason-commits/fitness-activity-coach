@@ -9,7 +9,7 @@ async function openLunch(onCalculatePhoto = vi.fn()) {
   const user = userEvent.setup();
   render(<MealCard slot="lunch" mealLog={null} foods={[]} onClear={vi.fn()}
     onCalculate={onCalculate} onCalculatePhoto={onCalculatePhoto} onSave={onSave} />);
-  await user.click(screen.getByRole('button', { name: 'Add Lunch' }));
+  await user.click(screen.getByRole('button', { name: /^Add Lunch/i }));
   return { user, onSave, onCalculate };
 }
 

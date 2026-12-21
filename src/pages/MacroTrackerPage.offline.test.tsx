@@ -178,7 +178,7 @@ describe('MacroTrackerPage offline resilience (Issue #6)', () => {
 
     // Saving a manual food into Snack while offline queues it and shows plain offline status.
     const snack = screen.getByRole('region', { name: 'Snack' });
-    await user.click(within(snack).getByRole('button', { name: 'Add Snack' }));
+    await user.click(within(snack).getByRole('button', { name: /^Add Snack\b/ }));
     await user.click(within(snack).getByRole('button', { name: /add food manually/i }));
     await user.type(within(snack).getByLabelText('Food name'), 'Protein bar (offline)');
     await user.type(within(snack).getByLabelText(/^Cal$/), '200');
@@ -201,7 +201,7 @@ describe('MacroTrackerPage offline resilience (Issue #6)', () => {
     // Connection drops after page loaded online.
     db.saveMeal.mockRejectedValueOnce(new Error('Meal save failed (save_meal): TypeError: Failed to fetch'));
 
-    await user.click(within(snack).getByRole('button', { name: 'Add Snack' }));
+    await user.click(within(snack).getByRole('button', { name: /^Add Snack\b/ }));
     await user.click(within(snack).getByRole('button', { name: /add food manually/i }));
     await user.type(within(snack).getByLabelText('Food name'), 'Protein bar');
     await user.type(within(snack).getByLabelText(/^Cal$/), '200');
@@ -335,10 +335,11 @@ describe('MacroTrackerPage offline resilience (Issue #6)', () => {
     );
     const snack = screen.getByRole('region', { name: 'Snack' });
     await user.click(within(snack).getByRole('button', { name: /^Clear$/ }));
+    await user.click(within(snack).getByRole('button', { name: /^Clear meal$/ }));
 
     await waitFor(() => expect(getPendingMealSaves(USER)).toHaveLength(0));
     expect(db.deleteMeal).not.toHaveBeenCalled();
-    expect(within(snack).getByRole('button', { name: 'Add Snack' })).toBeInTheDocument();
+    expect(within(snack).getByRole('button', { name: /^Add Snack\b/ })).toBeInTheDocument();
   });
 
   it('clearing a queued meal after a failed load still attempts the server delete and keeps it on failure', async () => {
@@ -351,6 +352,7 @@ describe('MacroTrackerPage offline resilience (Issue #6)', () => {
 
     const snack = await screen.findByRole('region', { name: 'Snack' });
     await user.click(within(snack).getByRole('button', { name: /^Clear$/ }));
+    await user.click(within(snack).getByRole('button', { name: /^Clear meal$/ }));
 
     // Server state is unknown, so Clear can't assume the queued copy is the
     // only one: it tries the server, fails offline, and keeps the item.
@@ -400,6 +402,7 @@ describe('MacroTrackerPage offline resilience (Issue #6)', () => {
 
     // User clicks Clear synchronously while the mount flush is truly in flight.
     fireEvent.click(within(snack).getByRole('button', { name: /^Clear$/ }));
+    fireEvent.click(within(snack).getByRole('button', { name: /^Clear meal$/ }));
     await Promise.resolve();
     expect(db.deleteMeal).not.toHaveBeenCalled();
 
@@ -503,7 +506,7 @@ describe('MacroTrackerPage date change after a failed read (wrong-day writes)', 
 
     // Add a lunch for yesterday while offline: it queues for yesterday.
     const lunch = screen.getByRole('region', { name: 'Lunch' });
-    await user.click(within(lunch).getByRole('button', { name: 'Add Lunch' }));
+    await user.click(within(lunch).getByRole('button', { name: /^Add Lunch\b/ }));
     await user.click(within(lunch).getByRole('button', { name: /add food manually/i }));
     await user.type(within(lunch).getByLabelText('Food name'), 'Turkey wrap');
     await user.type(within(lunch).getByLabelText(/^Cal$/), '450');
@@ -544,6 +547,7 @@ describe('MacroTrackerPage date change after a failed read (wrong-day writes)', 
     const breakfast = screen.getByRole('region', { name: 'Breakfast' });
     expect(within(breakfast).getByText(/1 bar Protein bar/)).toBeInTheDocument();
     await user.click(within(breakfast).getByRole('button', { name: /^Clear$/ }));
+    await user.click(within(breakfast).getByRole('button', { name: /^Clear meal$/ }));
 
     // The server delete for yesterday fails offline: clear error, item kept.
     expect(await within(breakfast).findByRole('alert')).toHaveTextContent(/offline|reconnect/i);
@@ -617,7 +621,7 @@ describe('MacroTrackerPage pending notices after a live save drains the queue', 
 
     // A live lunch save succeeds; the drain after it syncs the queued snack.
     const lunch = screen.getByRole('region', { name: 'Lunch' });
-    await user.click(within(lunch).getByRole('button', { name: 'Add Lunch' }));
+    await user.click(within(lunch).getByRole('button', { name: /^Add Lunch\b/ }));
     await user.click(within(lunch).getByRole('button', { name: /add food manually/i }));
     await user.type(within(lunch).getByLabelText('Food name'), 'Turkey wrap');
     await user.type(within(lunch).getByLabelText(/^Cal$/), '450');
@@ -664,11 +668,11 @@ describe('MacroTrackerPage server rejections (not connectivity problems)', () =>
     await waitFor(() => expect(db.getMealLogs).toHaveBeenCalled());
     await waitFor(() =>
       expect(
-        within(screen.getByRole('region', { name: 'Snack' })).getByRole('button', { name: 'Add Snack' }),
+        within(screen.getByRole('region', { name: 'Snack' })).getByRole('button', { name: /^Add Snack\b/ }),
       ).toBeInTheDocument(),
     );
     const snack = screen.getByRole('region', { name: 'Snack' });
-    await user.click(within(snack).getByRole('button', { name: 'Add Snack' }));
+    await user.click(within(snack).getByRole('button', { name: /^Add Snack\b/ }));
     await user.click(within(snack).getByRole('button', { name: /add food manually/i }));
     await user.type(within(snack).getByLabelText('Food name'), 'Protein bar');
     await user.type(within(snack).getByLabelText(/^Cal$/), '200');

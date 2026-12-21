@@ -23,9 +23,9 @@ export function ToggleRow({ label, description, checked, onChange, icon, disable
     >
       {icon && <span className="shrink-0 text-slate-500 dark:text-slate-400">{icon}</span>}
       <span className="min-w-0 flex-1">
-        <span className="block text-sm font-medium">{label}</span>
+        <span className="block break-words [overflow-wrap:anywhere] text-sm font-medium">{label}</span>
         {description && (
-          <span className="block text-xs text-slate-500 dark:text-slate-400">{description}</span>
+          <span className="block break-words [overflow-wrap:anywhere] text-xs text-slate-500 dark:text-slate-400">{description}</span>
         )}
       </span>
       <span

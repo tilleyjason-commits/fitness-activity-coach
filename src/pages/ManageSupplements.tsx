@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pencil, Plus, RefreshCw } from 'lucide-react';
 import { useSupplements } from '~/hooks/useSupplements';
 import { BUILT_IN_SUPPLEMENTS, doseSummary } from '~/lib/supplements';
@@ -18,6 +18,20 @@ export default function ManageSupplements() {
   const { supplements, loading, error, add, update, remove, reload } = useSupplements();
   const [editor, setEditor] = useState<EditorState>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const editorWasOpen = useRef(false);
+
+  // Closing the editor (save, cancel, delete) unmounts the focused control;
+  // hand focus to the add button that takes its place.
+  useEffect(() => {
+    if (editor) {
+      editorWasOpen.current = true;
+      return;
+    }
+    if (!editorWasOpen.current) return;
+    editorWasOpen.current = false;
+    addButtonRef.current?.focus();
+  }, [editor]);
 
   const activeRows = supplements.filter((s) => s.active);
   const inactiveRows = supplements.filter((s) => !s.active);
@@ -63,9 +77,9 @@ export default function ManageSupplements() {
     return (
       <div key={supplement.id} className="card flex items-center gap-3">
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium">{supplement.name}</p>
+          <p className="break-words [overflow-wrap:anywhere] text-sm font-medium">{supplement.name}</p>
           {summary && (
-            <p className="text-xs text-slate-500 dark:text-slate-400">{summary}</p>
+            <p className="break-words [overflow-wrap:anywhere] text-xs text-slate-500 dark:text-slate-400">{summary}</p>
           )}
         </div>
         <button
@@ -74,7 +88,7 @@ export default function ManageSupplements() {
           onClick={() => {
             setEditor({ mode: 'edit', supplement });
           }}
-          className="shrink-0 rounded-xl p-2 text-slate-500 transition-colors hover:bg-slate-200 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+          className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-200 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-200"
         >
           <Pencil className="h-4 w-4" aria-hidden />
         </button>
@@ -155,7 +169,10 @@ export default function ManageSupplements() {
           )}
 
           {editor ? (
+            // Keyed by supplement so switching supplements remounts the form:
+            // fields, errors and an open delete confirm never carry over.
             <SupplementEditor
+              key={editor.mode === 'edit' ? `edit:${editor.supplement.id}` : 'add'}
               supplement={editor.mode === 'edit' ? editor.supplement : null}
               onSave={handleSave}
               onCancel={() => setEditor(null)}
@@ -168,6 +185,7 @@ export default function ManageSupplements() {
             />
           ) : (
             <button
+              ref={addButtonRef}
               type="button"
               onClick={() => {
                 setEditor({ mode: 'add' });

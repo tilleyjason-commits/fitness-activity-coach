@@ -1,6 +1,6 @@
-﻿interface EmojiScaleProps {
+interface EmojiScaleProps {
   label: string;
-  /** One emoji per step, low â†’ high (length defines the scale, normally 5). */
+  /** One emoji per step, low → high (length defines the scale, normally 5). */
   emojis: string[];
   /** Current 1-based value, or null when unanswered. */
   value: number | null;
@@ -9,7 +9,7 @@
   captions?: [string, string];
 }
 
-/** 1â€“5 tap selector with emojis, thumb-sized targets for a 390px screen. */
+/** 1–5 tap selector with emojis, thumb-sized targets for a 390px screen. */
 export function EmojiScale({ label, emojis, value, onChange, captions }: EmojiScaleProps) {
   return (
     <fieldset>

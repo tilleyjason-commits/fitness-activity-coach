@@ -742,3 +742,30 @@ describe('live re-evaluation and profile personalization on Progress (#12, #13)'
     expect(section).not.toHaveTextContent(/creatine|vitamin d|beta-alanine|omega-3|casein/i);
   });
 });
+
+describe('week load failure', () => {
+  it('shows the error with Retry and no empty-state copy, then recovers on Retry', async () => {
+    const weekStartIso = format(currentWeekStart, 'yyyy-MM-dd');
+    let failWeek = true;
+    db.getLogsBetween.mockImplementation((_uid: string, start: string) =>
+      start === weekStartIso && failWeek
+        ? Promise.reject(new Error('week offline'))
+        : Promise.resolve([]),
+    );
+    const user = userEvent.setup();
+    renderProgress();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('week offline');
+    expect(screen.queryByText(/nothing logged/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/no open recommendations/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /log a meal/i })).not.toBeInTheDocument();
+
+    failWeek = false;
+    await user.click(screen.getByRole('button', { name: /retry/i }));
+
+    expect(await screen.findByText(/nothing logged this week yet/i)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    const weekCalls = db.getLogsBetween.mock.calls.filter((call) => call[1] === weekStartIso);
+    expect(weekCalls.length).toBeGreaterThanOrEqual(2);
+  });
+});
