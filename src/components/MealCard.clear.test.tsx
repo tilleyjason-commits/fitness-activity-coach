@@ -76,7 +76,7 @@ describe('MealCard clear confirmation', () => {
     expect(onClear).not.toHaveBeenCalled();
 
     const dialog = screen.getByRole('alertdialog', { name: /clear lunch\?/i });
-    expect(dialog).toHaveTextContent(/clear this meal\?/i);
+    expect(dialog).toHaveAccessibleDescription(/removes this meal/i);
 
     await user.click(within(dialog).getByRole('button', { name: /^cancel$/i }));
     expect(onClear).not.toHaveBeenCalled();
@@ -150,6 +150,128 @@ describe('MealCard clear confirmation', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(onClear).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: /^Add Lunch/i })).toBeInTheDocument();
+  });
+});
+
+describe('MealCard clear confirmation focus', () => {
+  function renderSaved(props: Partial<Parameters<typeof MealCard>[0]> = {}) {
+    return render(
+      <MealCard
+        slot="lunch"
+        mealLog={savedLunch()}
+        foods={savedFoods()}
+        onCalculate={onCalculate}
+        onSave={onSave}
+        onClear={onClear}
+        {...props}
+      />,
+    );
+  }
+
+  it('moves focus to Cancel on open, labels the dialog by its question, and returns focus to Clear on Cancel', async () => {
+    const user = userEvent.setup();
+    renderSaved();
+
+    await user.click(screen.getByRole('button', { name: /^clear$/i }));
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog).toHaveAttribute('aria-labelledby');
+    expect(dialog).toHaveAttribute('aria-describedby');
+    expect(dialog).toHaveAccessibleName('Clear Lunch?');
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: /^cancel$/i }));
+
+    await user.click(within(dialog).getByRole('button', { name: /^cancel$/i }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^clear$/i }));
+  });
+
+  it('cancels on Escape and returns focus to Clear', async () => {
+    const user = userEvent.setup();
+    renderSaved();
+
+    await user.click(screen.getByRole('button', { name: /^clear$/i }));
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(onClear).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^clear$/i }));
+  });
+
+  it('keeps the saved meal, shows the error, and returns focus to Clear when clearing fails', async () => {
+    const user = userEvent.setup();
+    onClear.mockRejectedValue(new Error('Network down'));
+    renderSaved();
+
+    await user.click(screen.getByRole('button', { name: /^clear$/i }));
+    await user.click(screen.getByRole('button', { name: /^clear meal$/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Network down');
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getByText(/Chicken breast/)).toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^clear$/i }));
+  });
+
+  it('moves focus to the card heading after a successful clear, then to the add button once the slot collapses', async () => {
+    const user = userEvent.setup();
+    onClear.mockResolvedValue(undefined);
+    const { rerender } = renderSaved();
+
+    await user.click(screen.getByRole('button', { name: /^clear$/i }));
+    await user.click(screen.getByRole('button', { name: /^clear meal$/i }));
+
+    expect(onClear).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Lunch' }));
+
+    rerender(
+      <MealCard
+        slot="lunch"
+        mealLog={null}
+        foods={[]}
+        onCalculate={onCalculate}
+        onSave={onSave}
+        onClear={onClear}
+      />,
+    );
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Add Lunch/i }));
+  });
+
+  it('in edit view, locks Save and the draft inputs while confirming and restores focus on Cancel, Escape, and failure', async () => {
+    const user = userEvent.setup();
+    onClear.mockRejectedValue(new Error('Clear failed'));
+    renderSaved();
+
+    await user.click(screen.getByRole('button', { name: /^edit$/i }));
+    const trigger = screen.getByRole('button', { name: 'Clear Lunch' });
+
+    // Open → Cancel focused, Save and drafts locked.
+    await user.click(trigger);
+    let dialog = screen.getByRole('alertdialog', { name: 'Clear Lunch?' });
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: /^cancel$/i }));
+    expect(screen.getByRole('button', { name: /^save$/i })).toBeDisabled();
+    for (const input of screen.getAllByLabelText('Food name')) expect(input).toBeDisabled();
+    expect(screen.getByLabelText('Lunch description')).toBeDisabled();
+
+    // Cancel → focus back on the edit-view Clear trigger, Save re-enabled.
+    await user.click(within(dialog).getByRole('button', { name: /^cancel$/i }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Clear Lunch' }));
+    expect(screen.getByRole('button', { name: /^save$/i })).toBeEnabled();
+    for (const input of screen.getAllByLabelText('Food name')) expect(input).toBeEnabled();
+
+    // Escape → same.
+    await user.click(screen.getByRole('button', { name: 'Clear Lunch' }));
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Clear Lunch' }));
+
+    // Failed confirm → error shown, drafts kept, focus on the trigger.
+    await user.click(screen.getByRole('button', { name: 'Clear Lunch' }));
+    dialog = screen.getByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: /^clear meal$/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Clear failed');
+    expect(screen.getAllByLabelText('Food name')).toHaveLength(2);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Clear Lunch' }));
+    expect(onSave).not.toHaveBeenCalled();
   });
 });
 

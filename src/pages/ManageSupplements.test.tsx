@@ -216,6 +216,21 @@ describe('guarded delete', () => {
     expect(listState.remove).toHaveBeenCalledWith('supp-2');
   });
 
+  it('moves focus to "Add custom supplement" after a successful delete closes the editor', async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(screen.getByRole('button', { name: 'Edit Ashwagandha' }));
+    await user.click(screen.getByRole('button', { name: /^delete$/i }));
+    await user.click(screen.getByRole('button', { name: /delete ashwagandha/i }));
+
+    expect(listState.remove).toHaveBeenCalledWith('supp-2');
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: /add custom supplement/i }),
+    );
+  });
+
   it('keeps canonical built-ins recoverable through deactivate and does not hard-delete them', async () => {
     const user = userEvent.setup();
     renderPage();

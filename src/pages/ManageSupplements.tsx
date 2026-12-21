@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pencil, Plus, RefreshCw } from 'lucide-react';
 import { useSupplements } from '~/hooks/useSupplements';
 import { BUILT_IN_SUPPLEMENTS, doseSummary } from '~/lib/supplements';
@@ -18,6 +18,20 @@ export default function ManageSupplements() {
   const { supplements, loading, error, add, update, remove, reload } = useSupplements();
   const [editor, setEditor] = useState<EditorState>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const editorWasOpen = useRef(false);
+
+  // Closing the editor (save, cancel, delete) unmounts the focused control;
+  // hand focus to the add button that takes its place.
+  useEffect(() => {
+    if (editor) {
+      editorWasOpen.current = true;
+      return;
+    }
+    if (!editorWasOpen.current) return;
+    editorWasOpen.current = false;
+    addButtonRef.current?.focus();
+  }, [editor]);
 
   const activeRows = supplements.filter((s) => s.active);
   const inactiveRows = supplements.filter((s) => !s.active);
@@ -168,6 +182,7 @@ export default function ManageSupplements() {
             />
           ) : (
             <button
+              ref={addButtonRef}
               type="button"
               onClick={() => {
                 setEditor({ mode: 'add' });

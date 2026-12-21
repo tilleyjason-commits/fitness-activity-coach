@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ConfirmInline, useInlineConfirm } from '~/components/ConfirmInline';
 import { Camera, Clock, ImagePlus, Loader2, Pencil, Plus, Sparkles, Star, Trash2, X } from 'lucide-react';
 import { MEAL_SLOT_ICONS, MEAL_SLOT_LABELS, MEAL_SLOT_TIMES } from '~/lib/constants';
 import { toHHMM } from '~/lib/evaluate';
@@ -221,7 +222,14 @@ export function MealCard({
   );
   const [drafts, setDrafts] = useState<FoodDraft[]>([]);
   const [saving, setSaving] = useState(false);
-  const [confirmingClear, setConfirmingClear] = useState(false);
+  const clearConfirm = useInlineConfirm();
+  const dismissClearConfirm = clearConfirm.dismiss;
+  /** Clear failures keep the card's current view; shown beside its actions. */
+  const [clearError, setClearError] = useState<string | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  /** After a clear, focus the slot's add button once the card collapses. */
+  const focusAddAfterCollapse = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [photo, setPhoto] = useState<File | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
@@ -243,7 +251,8 @@ export function MealCard({
     setPhotoError(null);
     setPhotoEstimates(false);
     setPhotoBusy(false);
-    setConfirmingClear(false);
+    dismissClearConfirm();
+    setClearError(null);
     if (mealLog) {
       setDescription(mealLog.raw_input ?? '');
       setMealTime(toHHMM(mealLog.meal_time) ?? slotMeta.start);
@@ -353,35 +362,42 @@ export function MealCard({
 
   async function handleClear() {
     discardPhoto();
-    setPhotoEstimates(false);
     setError(null);
+    setClearError(null);
     if (!mealLog) {
-      setConfirmingClear(false);
+      setPhotoEstimates(false);
+      clearConfirm.dismiss();
       setDescription('');
       setDrafts([]);
       setState('idle');
       setExpanded(false);
+      focusAddAfterCollapse.current = true;
       return;
     }
     setSaving(true);
     try {
       await onClear(slot);
-      // Parent reload drops mealLog → the sync effect resets this card to idle.
+      // Parent reload drops mealLog → the sync effect resets this card to idle
+      // and collapses it; focus then moves to the slot's add button.
+      focusAddAfterCollapse.current = true;
+      (addButtonRef.current ?? headingRef.current)?.focus();
+      clearConfirm.dismiss();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to clear meal');
-      setState('error');
+      // Keep the saved meal (or the edit drafts) on screen; only report.
+      setClearError(e instanceof Error ? e.message : 'Failed to clear meal');
+      clearConfirm.cancel();
     } finally {
       setSaving(false);
-      setConfirmingClear(false);
     }
   }
 
   function requestClear() {
+    setClearError(null);
     if (!mealLog) {
       void handleClear();
       return;
     }
-    setConfirmingClear(true);
+    clearConfirm.show();
   }
 
   /** One-tap re-log a favorited or recent meal — skips AI and manual entry entirely. */
@@ -406,7 +422,8 @@ export function MealCard({
   }
 
   function startEdit() {
-    setConfirmingClear(false);
+    clearConfirm.dismiss();
+    setClearError(null);
     setDrafts(foods.map(toDraft));
     setState('results');
   }
@@ -429,7 +446,16 @@ export function MealCard({
 
   const totals = draftTotals(drafts);
   const busy = state === 'calculating' || photoBusy || saving;
+  // While a clear is being confirmed, nothing else in the card can run.
+  const locked = busy || (clearConfirm.open && !!mealLog);
   const SlotIcon = MEAL_SLOT_ICONS[slot];
+  const collapsed = state === 'idle' && !mealLog && !expanded;
+
+  useEffect(() => {
+    if (!collapsed || !focusAddAfterCollapse.current) return;
+    focusAddAfterCollapse.current = false;
+    addButtonRef.current?.focus();
+  }, [collapsed]);
 
   // Favorites first, then recents not already favorited — one-tap re-log,
   // capped so the row never crowds out the rest of the slot.
@@ -441,10 +467,11 @@ export function MealCard({
   ].slice(0, 4);
 
   // Empty + untouched: a one-line row keeps seven slots on one screen.
-  if (state === 'idle' && !mealLog && !expanded) {
+  if (collapsed) {
     return (
       <section className="card mb-2 py-2" aria-label={MEAL_SLOT_LABELS[slot]}>
         <button
+          ref={addButtonRef}
           type="button"
           onClick={() => setExpanded(true)}
           className="flex min-h-11 w-full items-center gap-2.5 text-left"
@@ -475,35 +502,26 @@ export function MealCard({
     );
   }
 
-  const clearConfirm = confirmingClear && mealLog ? (
-    <div
-      role="alertdialog"
-      aria-label={`Clear ${MEAL_SLOT_LABELS[slot]}?`}
-      className="rounded-xl border border-red-300 bg-red-50 p-3 dark:border-red-500/40 dark:bg-red-900/20"
-    >
-      <p className="mb-2.5 text-sm font-medium text-red-700 dark:text-red-300">
-        Clear this meal?
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={() => setConfirmingClear(false)}
-          disabled={busy}
-          className="min-h-11 flex-1 rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleClear()}
-          disabled={busy}
-          className="flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-red-600 px-3 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50"
-        >
+  const clearConfirmPanel = clearConfirm.open && mealLog ? (
+    <ConfirmInline
+      title={`Clear ${MEAL_SLOT_LABELS[slot]}?`}
+      description="This removes this meal and its foods from the day's log."
+      confirmLabel={
+        <>
           {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />}
           Clear meal
-        </button>
-      </div>
-    </div>
+        </>
+      }
+      onConfirm={() => void handleClear()}
+      onCancel={clearConfirm.cancel}
+      busy={busy}
+    />
+  ) : null;
+
+  const clearErrorAlert = clearError ? (
+    <p role="alert" className="mb-2 text-sm text-red-600 dark:text-red-400">
+      {clearError}
+    </p>
   ) : null;
 
   return (
@@ -512,7 +530,9 @@ export function MealCard({
               <div className="flex min-w-0 items-center gap-2">
                 <SlotIcon className="h-5 w-5 shrink-0 text-emerald-500" aria-hidden />
                 <div className="min-w-0">
-                  <h2 className="text-sm font-semibold">{MEAL_SLOT_LABELS[slot]}</h2>
+                  <h2 ref={headingRef} tabIndex={-1} className="text-sm font-semibold focus:outline-none">
+                    {MEAL_SLOT_LABELS[slot]}
+                  </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     {slotMeta.hint}
                   </p>
@@ -537,7 +557,7 @@ export function MealCard({
                   type="time"
                   value={mealTime}
                   onChange={(e) => setMealTime(e.target.value)}
-                  disabled={busy || state === 'saved'}
+                  disabled={locked || state === 'saved'}
                   aria-label={`${MEAL_SLOT_LABELS[slot]} time`}
                   className="field w-auto px-2 py-1.5 text-sm"
                 />
@@ -597,7 +617,8 @@ export function MealCard({
             {mealLog.total_calories} cal · P {mealLog.total_protein_g}g · C {mealLog.total_carbs_g}g
             · F {mealLog.total_fat_g}g
           </p>
-          {clearConfirm ?? (
+          {clearErrorAlert}
+          {clearConfirmPanel ?? (
             <div className="flex gap-2">
               <button
                 type="button"
@@ -608,6 +629,7 @@ export function MealCard({
                 <Pencil className="h-3.5 w-3.5" aria-hidden /> Edit
               </button>
               <button
+                ref={clearConfirm.triggerRef}
                 type="button"
                 onClick={requestClear}
                 disabled={busy}
@@ -651,7 +673,7 @@ export function MealCard({
             <div className="mb-3">
               <QuickAddChips
                 chips={quickAddChips}
-                disabled={busy}
+                disabled={locked}
                 slotLabel={MEAL_SLOT_LABELS[slot]}
                 onSelect={(chip) => void handleQuickLog(chip)}
               />
@@ -669,7 +691,7 @@ export function MealCard({
                       type="file"
                       accept="image/*"
                       capture={capture}
-                      disabled={busy}
+                      disabled={locked}
                       className="peer sr-only"
                       onChange={(e) => {
                         const file = e.currentTarget.files?.[0];
@@ -698,13 +720,13 @@ export function MealCard({
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={locked}
                       onClick={() => void handleCalculatePhoto()}
                       className="min-h-11 rounded-lg bg-emerald-700 px-3 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
                     >
                       {photoBusy ? 'Analyzing photo…' : photoError ? 'Retry photo analysis' : 'Analyze photo'}
                     </button>
-                    <button type="button" onClick={discardPhoto} disabled={busy}
+                    <button type="button" onClick={discardPhoto} disabled={locked}
                       className="min-h-11 rounded-lg px-2 text-sm font-medium disabled:opacity-50">
                       Remove photo
                     </button>
@@ -716,7 +738,7 @@ export function MealCard({
           <textarea
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            disabled={busy}
+            disabled={locked}
             rows={2}
             placeholder="Describe what you ate..."
             aria-label={`${MEAL_SLOT_LABELS[slot]} description`}
@@ -724,7 +746,7 @@ export function MealCard({
           />
 
           {(state === 'results' || drafts.length > 0) && (
-            <fieldset disabled={busy} aria-label="Meal foods" className="mb-3 min-w-0 space-y-2">
+            <fieldset disabled={locked} aria-label="Meal foods" className="mb-3 min-w-0 space-y-2">
               {photoEstimates && (
                 <p role="status" className="text-xs text-slate-500 dark:text-slate-400">
                   Photo estimates aren’t exact. Changing a quantity scales that food’s macros if the unit stays the same.
@@ -838,7 +860,7 @@ export function MealCard({
             <button
               type="button"
               onClick={() => void handleCalculate()}
-              disabled={busy || description.trim() === ''}
+              disabled={locked || description.trim() === ''}
               className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-700 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {state === 'calculating' ? (
@@ -852,7 +874,7 @@ export function MealCard({
               <button
                 type="button"
                 onClick={() => void handleSave()}
-                disabled={busy || drafts.length === 0}
+                disabled={locked || drafts.length === 0}
                 className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-800 py-2 text-sm font-semibold text-white transition-colors hover:bg-slate-700 disabled:opacity-50 dark:bg-slate-200 dark:text-slate-900 dark:hover:bg-white"
               >
                 {saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
@@ -861,9 +883,10 @@ export function MealCard({
             )}
             {(state === 'results' || mealLog) && (
               <button
+                ref={clearConfirm.triggerRef}
                 type="button"
                 onClick={requestClear}
-                disabled={busy}
+                disabled={locked}
                 aria-label={`Clear ${MEAL_SLOT_LABELS[slot]}`}
                 className="flex min-h-11 min-w-11 items-center justify-center rounded-xl bg-slate-200 px-3 text-slate-600 transition-colors hover:bg-slate-300 disabled:opacity-50 dark:bg-slate-700 dark:text-slate-300 dark:hover:bg-slate-600"
               >
@@ -872,12 +895,13 @@ export function MealCard({
             )}
           </div>
 
-          {clearConfirm && <div className="mt-2">{clearConfirm}</div>}
+          {clearErrorAlert && <div className="mt-2">{clearErrorAlert}</div>}
+          {clearConfirmPanel && <div className="mt-2">{clearConfirmPanel}</div>}
 
           <button
             type="button"
             onClick={addManualFood}
-            disabled={busy}
+            disabled={locked}
             className="mt-2 w-full rounded-xl border border-dashed border-slate-300 py-2 text-sm font-medium text-slate-500 transition-colors hover:border-slate-400 hover:text-slate-700 disabled:opacity-50 dark:border-slate-600 dark:text-slate-400 dark:hover:border-slate-500 dark:hover:text-slate-200"
           >
             + Add food manually

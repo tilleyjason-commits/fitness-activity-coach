@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Loader2, Trash2 } from 'lucide-react';
 import { UNIT_SUGGESTIONS } from '~/lib/supplements';
+import { ConfirmInline, useInlineConfirm } from '~/components/ConfirmInline';
 import type { UserSupplement } from '~/lib/types';
 
 export interface SupplementFormFields {
@@ -34,7 +35,9 @@ export function SupplementEditor({ supplement, onSave, onCancel, onDelete }: Sup
   const [instructions, setInstructions] = useState(supplement?.instructions ?? '');
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const deleteConfirm = useInlineConfirm();
+  // While a delete is being confirmed, Save and the fields cannot run alongside it.
+  const locked = busy || deleteConfirm.open;
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -72,9 +75,10 @@ export function SupplementEditor({ supplement, onSave, onCancel, onDelete }: Sup
     setBusy(true);
     try {
       await onDelete();
+      // Success unmounts the editor; the page decides where focus goes next.
     } catch (e) {
       setFormError(e instanceof Error ? e.message : 'Failed to delete supplement');
-      setConfirmingDelete(false);
+      deleteConfirm.cancel();
     } finally {
       setBusy(false);
     }
@@ -95,6 +99,7 @@ export function SupplementEditor({ supplement, onSave, onCancel, onDelete }: Sup
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="e.g. Creatine"
+          disabled={locked}
           className="field"
         />
       </div>
@@ -112,7 +117,8 @@ export function SupplementEditor({ supplement, onSave, onCancel, onDelete }: Sup
             value={doseAmount}
             onChange={(e) => setDoseAmount(e.target.value)}
             placeholder="optional"
-            className="field"
+            disabled={locked}
+          className="field"
           />
         </div>
         <div>
@@ -127,7 +133,8 @@ export function SupplementEditor({ supplement, onSave, onCancel, onDelete }: Sup
             value={doseUnit}
             onChange={(e) => setDoseUnit(e.target.value)}
             placeholder="optional"
-            className="field"
+            disabled={locked}
+          className="field"
           />
           <datalist id="supplement-unit-suggestions">
             {UNIT_SUGGESTIONS.map((unit) => (
@@ -147,6 +154,7 @@ export function SupplementEditor({ supplement, onSave, onCancel, onDelete }: Sup
           value={instructions}
           onChange={(e) => setInstructions(e.target.value)}
           placeholder="e.g. with breakfast, before bed"
+          disabled={locked}
           className="field"
         />
       </div>
@@ -158,24 +166,28 @@ export function SupplementEditor({ supplement, onSave, onCancel, onDelete }: Sup
       )}
 
       <div className="flex gap-3">
-        <button type="submit" disabled={busy} className="btn-primary">
+        <button type="submit" disabled={locked} className="btn-primary">
           {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
           Save
         </button>
         <button
           type="button"
           onClick={onCancel}
-          disabled={busy}
+          disabled={locked}
           className="w-full rounded-xl border border-slate-300 py-3 text-base font-semibold text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700"
         >
           Cancel
         </button>
       </div>
 
-      {supplement && onDelete && !confirmingDelete && (
+      {supplement && onDelete && !deleteConfirm.open && (
         <button
+          ref={deleteConfirm.triggerRef}
           type="button"
-          onClick={() => setConfirmingDelete(true)}
+          onClick={() => {
+            setFormError(null);
+            deleteConfirm.show();
+          }}
           disabled={busy}
           className="flex w-full items-center justify-center gap-2 rounded-xl border border-red-300 py-2.5 text-sm font-semibold text-red-600 transition-colors hover:bg-red-50 dark:border-red-500/40 dark:text-red-400 dark:hover:bg-red-500/10"
         >
@@ -184,35 +196,16 @@ export function SupplementEditor({ supplement, onSave, onCancel, onDelete }: Sup
         </button>
       )}
 
-      {supplement && onDelete && confirmingDelete && (
-        <div
-          role="alertdialog"
-          aria-label={`Delete ${supplement.name}?`}
-          className="rounded-xl border border-red-300 bg-red-50 p-3 dark:border-red-500/40 dark:bg-red-900/20"
-        >
-          <p role="alert" className="mb-3 break-words [overflow-wrap:anywhere] text-sm text-red-700 dark:text-red-300">
-            Delete {supplement.name} and its check-in history? This removes its check-ins from the
-            supplement log. Past daily-log records are kept.
-          </p>
-          <div className="flex gap-3">
-            <button
-              type="button"
-              onClick={() => void handleDelete()}
-              disabled={busy}
-              className="flex min-w-0 w-full items-center justify-center gap-2 break-words [overflow-wrap:anywhere] rounded-xl bg-red-600 px-3 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50"
-            >
-              Delete {supplement.name}
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmingDelete(false)}
-              disabled={busy}
-              className="w-full rounded-xl border border-slate-300 py-2.5 text-sm font-semibold text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700"
-            >
-              Keep
-            </button>
-          </div>
-        </div>
+      {supplement && onDelete && deleteConfirm.open && (
+        <ConfirmInline
+          title={`Delete ${supplement.name}?`}
+          description="This removes it and its check-in history from the supplement log. Past daily-log records are kept."
+          confirmLabel={`Delete ${supplement.name}`}
+          cancelLabel="Keep"
+          onConfirm={() => void handleDelete()}
+          onCancel={deleteConfirm.cancel}
+          busy={busy}
+        />
       )}
     </form>
   );
