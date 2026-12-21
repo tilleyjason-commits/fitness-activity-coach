@@ -8,6 +8,7 @@ import { useProfile } from '~/context/ProfileContext';
 import { getExerciseLogs, replaceExerciseLogs } from '~/lib/db';
 import { getWeeklyRoutines, hasCompletedWorkout } from '~/lib/workout-repo';
 import { createEmptyWeeklyRoutines, WEEKDAYS } from '~/lib/workout-mappers';
+import { friendlyErrorMessage, logTechnicalError } from '~/lib/user-errors';
 import type {
   DailyLog,
   DailyRoutine,
@@ -329,7 +330,8 @@ export default function LogTraining() {
       await replaceExerciseLogs(saved.id, inserts);
       navigate('/');
     } catch (e) {
-      setSaveError(e instanceof Error ? e.message : 'Failed to save exercises');
+      logTechnicalError('training-exercises-save', e);
+      setSaveError(friendlyErrorMessage(e, 'save'));
     }
   }
 

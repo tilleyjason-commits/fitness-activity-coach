@@ -70,6 +70,12 @@ number follows the highest applied. Newest applied is **027**.
   successful live save must dequeue its date/slot (daily-log: only the fields it wrote); finishing
   a workout dequeues its date; clearing a meal dequeues its slot; flush re-reads the queue before
   each item and removes by id. **Do not quarantine on sign-out.**
+- Supplement toggles queue under `fac-supplement-offline-queue-v1:<uid>` with the same rules as
+  meals. In both queues network, session and temporary server failures (408, 429, 5xx, statement
+  timeout) retry automatically; an item the server refuses stays on the device with Retry and
+  Discard and is never auto-retried. `db.ts` writers must keep the HTTP status on the thrown error,
+  since `classifySaveError` depends on it. Offline, REST GET/HEAD reads fail fast (`offlineAwareFetch` in `src/lib/supabase.ts`); writes, auth, functions
+  and storage pass through.
 - A second workout on the same date is a supported flow ("repeat a day"), so `save_workout` must
   not refuse to insert an active row when a completed one exists.
 - Rules engine (`src/lib/evaluate.ts`, `rules/rules.json`): a rule referencing a null/undefined
