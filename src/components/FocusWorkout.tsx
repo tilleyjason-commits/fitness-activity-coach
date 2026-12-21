@@ -35,11 +35,23 @@ export function FocusWorkout({
   const safeIndex = exercises.length > 0 ? Math.min(Math.max(0, index), exercises.length - 1) : 0;
   const current = exercises[safeIndex];
   const nextOpen = current ? current.sets.findIndex((set) => !set.completed) : -1;
-  const [editingSetIndex, setEditingSetIndex] = useState<number | null>(null);
+  const [editing, setEditing] = useState<{ key: string; setIndex: number } | null>(null);
+  // An edit belongs to one exercise instance. Switching day can put another
+  // exercise (or a different set count) at the same index, so drop the edit
+  // whenever the slot identity changes, and honour it only for a set that
+  // exists and is already completed; otherwise fall back to the next open set.
+  const editKey = current ? `${safeIndex}|${current.exercise.id}|${current.sets.length}` : '';
 
   useEffect(() => {
-    setEditingSetIndex(null);
-  }, [safeIndex]);
+    setEditing(null);
+  }, [editKey]);
+
+  const editingSetIndex =
+    editing !== null && editing.key === editKey && current?.sets[editing.setIndex]?.completed === true
+      ? editing.setIndex
+      : null;
+  const setEditingSetIndex = (setIndex: number | null) =>
+    setEditing(setIndex === null ? null : { key: editKey, setIndex });
 
   const activeSetIndex = editingSetIndex !== null ? editingSetIndex : nextOpen;
   const activeSet = current && activeSetIndex >= 0 ? current.sets[activeSetIndex] : undefined;

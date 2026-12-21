@@ -171,4 +171,51 @@ describe('FocusWorkout', () => {
     await user.click(checkbox);
     expect(onToggleCardio).toHaveBeenCalledWith(0);
   });
+
+  it('drops an open edit when a different exercise takes the same index (Switch day)', async () => {
+    const user = userEvent.setup();
+    const onLogSet = vi.fn();
+    const doneSquat: WorkoutExercise = {
+      exercise: { id: 'squat', name: 'Barbell Back Squat', muscleGroup: 'Legs' },
+      targetSets: 3,
+      targetReps: 10,
+      targetWeight: 135,
+      sets: [
+        { reps: 10, weight: 135, rir: 2, completed: true },
+        { reps: 10, weight: 135, rir: 2, completed: true },
+        { reps: 10, weight: 135, rir: 2, completed: true },
+      ],
+    };
+    const props = {
+      index: 0,
+      onIndex: vi.fn(),
+      onLogSet,
+      onNote: vi.fn(),
+      pastBySlot: {},
+    };
+    const { rerender } = render(<FocusWorkout {...props} exercises={[doneSquat]} />);
+    await user.click(screen.getByRole('button', { name: /edit set 3/i }));
+    expect(screen.getByText(/editing set 3/i)).toBeInTheDocument();
+
+    // Fewer sets: set 3 does not exist on the new exercise.
+    rerender(<FocusWorkout {...props} exercises={[makeExercise('bench', 'Bench Press')]} />);
+    expect(screen.queryByText(/editing set/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Complete set 1' })).toBeInTheDocument();
+
+    // Same set count, but nothing logged: must not edit set 3 out of order.
+    rerender(<FocusWorkout {...props} exercises={[doneSquat]} />);
+    await user.click(screen.getByRole('button', { name: /edit set 3/i }));
+    const freshRow: WorkoutExercise = {
+      ...makeExercise('row', 'Barbell Row'),
+      sets: [
+        { reps: 8, weight: 95, rir: null, completed: false },
+        { reps: 8, weight: 95, rir: null, completed: false },
+        { reps: 8, weight: 95, rir: null, completed: false },
+      ],
+    };
+    rerender(<FocusWorkout {...props} exercises={[freshRow]} />);
+    expect(screen.queryByText(/editing set/i)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Complete set 1' }));
+    expect(onLogSet).toHaveBeenCalledWith(0, 0, 8, 95, null);
+  });
 });
