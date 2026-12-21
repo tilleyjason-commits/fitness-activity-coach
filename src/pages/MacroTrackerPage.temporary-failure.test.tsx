@@ -94,11 +94,11 @@ async function saveSnackThatFails(user: ReturnType<typeof userEvent.setup>, erro
   await waitFor(() => expect(db.getMealLogs).toHaveBeenCalled());
   await waitFor(() =>
     expect(
-      within(screen.getByRole('region', { name: 'Snack' })).getByRole('button', { name: 'Add Snack' }),
+      within(screen.getByRole('region', { name: 'Snack' })).getByRole('button', { name: /^Add Snack\b/ }),
     ).toBeInTheDocument(),
   );
   const snack = screen.getByRole('region', { name: 'Snack' });
-  await user.click(within(snack).getByRole('button', { name: 'Add Snack' }));
+  await user.click(within(snack).getByRole('button', { name: /^Add Snack\b/ }));
   await user.click(within(snack).getByRole('button', { name: /add food manually/i }));
   await user.type(within(snack).getByLabelText('Food name'), 'Protein bar');
   await user.type(within(snack).getByLabelText(/^Cal$/), '200');
