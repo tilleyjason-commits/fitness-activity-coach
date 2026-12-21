@@ -222,7 +222,7 @@ describe('Settings quirks and live regions (#21, #24)', () => {
 
     await waitFor(() => expect(db.savePreferredUnits).toHaveBeenCalledWith('user-1', 'metric'));
     expect(screen.getByLabelText(/^weight \(kg\)/i)).toHaveValue(90.7);
-    expect(await screen.findByRole('status')).toHaveTextContent(/unit/i);
+    await waitFor(() => expect(unitsStatus()).toHaveTextContent(/unit preference saved/i));
   });
 
   it('shows an alert if saving units on toggle fails', async () => {
@@ -243,8 +243,7 @@ describe('Settings quirks and live regions (#21, #24)', () => {
 
     await user.click(screen.getByRole('button', { name: /save profile/i }));
 
-    const status = await screen.findByRole('status');
-    expect(status).toHaveTextContent(/profile updated/i);
+    await waitFor(() => expect(profileStatus()).toHaveTextContent(/profile updated/i));
   });
 
   it('announces save errors inside role="alert" (characterization control)', async () => {
@@ -257,5 +256,112 @@ describe('Settings quirks and live regions (#21, #24)', () => {
 
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent(/save exploded/i);
+  });
+});
+
+function unitsStatus(): HTMLElement {
+  return screen.getByRole('status', { name: /units save status/i });
+}
+
+function profileStatus(): HTMLElement {
+  return screen.getByRole('status', { name: /profile save status/i });
+}
+
+describe('Settings review suggestions', () => {
+  it('serializes quick unit toggles so saves cannot finish out of order (#6)', async () => {
+    let releaseFirst!: () => void;
+    db.savePreferredUnits
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { releaseFirst = resolve; }))
+      .mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    renderSettings();
+    await screen.findByDisplayValue('35');
+
+    await user.click(screen.getByRole('button', { name: /metric/i }));
+    await user.click(screen.getByRole('button', { name: /^us/i }));
+    // The second save waits for the first one in flight.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(db.savePreferredUnits).toHaveBeenCalledTimes(1);
+    expect(db.savePreferredUnits).toHaveBeenLastCalledWith('user-1', 'metric');
+
+    releaseFirst();
+    await waitFor(() => expect(db.savePreferredUnits).toHaveBeenCalledTimes(2));
+    expect(db.savePreferredUnits.mock.calls.map((c) => c[1])).toEqual(['metric', 'us']);
+  });
+
+  it('keeps persistent, initially empty status regions and never nests an alert in a live region (#7)', async () => {
+    const user = userEvent.setup();
+    renderSettings();
+    await screen.findByDisplayValue('35');
+
+    const units = unitsStatus();
+    const profileRegion = profileStatus();
+    expect(units).toHaveAttribute('role', 'status');
+    expect(profileRegion).toHaveAttribute('role', 'status');
+    expect(units).toBeEmptyDOMElement();
+    expect(profileRegion).toBeEmptyDOMElement();
+
+    await user.click(screen.getByRole('button', { name: /metric/i }));
+    await waitFor(() => expect(unitsStatus()).toHaveTextContent(/unit preference saved/i));
+    expect(unitsStatus()).toBe(units);
+
+    db.upsertProfile.mockRejectedValueOnce(new Error('save exploded'));
+    await user.click(screen.getByRole('button', { name: /save profile/i }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.closest('[aria-live]')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: /save profile/i }));
+    await waitFor(() => expect(profileStatus()).toHaveTextContent(/profile updated/i));
+    expect(profileStatus()).toBe(profileRegion);
+  });
+
+  it('round-trips untouched canonical values across unit toggles without drift (#8)', async () => {
+    const user = userEvent.setup();
+    renderSettings();
+    await screen.findByDisplayValue('35');
+
+    await user.click(screen.getByRole('button', { name: /metric/i }));
+    expect(screen.getByLabelText(/^weight \(kg\)/i)).toHaveValue(81.6);
+    await user.click(screen.getByRole('button', { name: /^us/i }));
+    expect(screen.getByLabelText(/^weight \(lb\)/i)).toHaveValue(180);
+    expect(screen.getByLabelText(/^goal weight \(lb\)/i)).toHaveValue(170);
+
+    await user.click(screen.getByRole('button', { name: /metric/i }));
+    await user.click(screen.getByRole('button', { name: /save profile/i }));
+    await waitFor(() => expect(db.upsertProfile).toHaveBeenCalledTimes(1));
+    const saved = db.upsertProfile.mock.calls[0][0] as Profile;
+    expect(saved.weight_lb).toBe(180);
+    expect(saved.goal_weight_lb).toBe(170);
+    expect(saved.height_cm).toBe(180);
+  });
+
+  it('still converts a typed-but-unsaved value when toggling units (#8 control)', async () => {
+    const user = userEvent.setup();
+    renderSettings();
+    await screen.findByDisplayValue('35');
+
+    const weight = screen.getByLabelText(/^weight/i);
+    await user.clear(weight);
+    await user.type(weight, '90');
+    await user.click(screen.getByRole('button', { name: /^us/i }));
+    await user.click(screen.getByRole('button', { name: /metric/i }));
+    await user.click(screen.getByRole('button', { name: /save profile/i }));
+    await waitFor(() => expect(db.upsertProfile).toHaveBeenCalledTimes(1));
+    // 90 lb typed in US mode, toggled to metric (40.8 kg), saved as ~90 lb.
+    expect((db.upsertProfile.mock.calls[0][0] as Profile).weight_lb).toBeCloseTo(90, 0);
+  });
+
+  it('rejects a decimal age with an inline error and does not save (#9)', async () => {
+    const user = userEvent.setup();
+    renderSettings();
+    await screen.findByDisplayValue('35');
+
+    const age = screen.getByLabelText(/^age$/i);
+    await user.clear(age);
+    await user.type(age, '35.5');
+    await user.click(screen.getByRole('button', { name: /save profile/i }));
+
+    expect(db.upsertProfile).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/whole number/i);
   });
 });

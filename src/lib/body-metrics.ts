@@ -84,5 +84,8 @@ export function validateBodyMetric(
     const suffix = unit === '%' ? '%' : unit ? ` ${unit}` : '';
     return `Enter ${label} between ${min} and ${max}${suffix}`;
   }
+  if (field === 'age' && !Number.isInteger(value)) {
+    return 'Enter your age as a whole number';
+  }
   return null;
 }

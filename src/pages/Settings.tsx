@@ -74,6 +74,9 @@ function toCanonical(value: string, convert: (n: number) => number): number | nu
 // the auth user object is not referentially stable.
 const NO_FLAGS: string[] = [];
 
+type CanonicalField = 'height' | 'weight' | 'goalWeight';
+const UNTOUCHED: Record<CanonicalField, boolean> = { height: false, weight: false, goalWeight: false };
+
 export default function Settings() {
   const navigate = useNavigate();
   const { user, signOut } = useAuth();
@@ -89,6 +92,13 @@ export default function Settings() {
     { kind: 'idle' } | { kind: 'saved' } | { kind: 'error'; message: string }
   >({ kind: 'idle' });
   const unitsRequestRef = useRef(0);
+  // user_settings upserts run one at a time, in toggle order, so a slower
+  // earlier request can never overwrite a later choice.
+  const unitsChainRef = useRef<Promise<unknown>>(Promise.resolve());
+  // Height/weight/goal weight the user has not edited since load keep the
+  // stored canonical value: re-render it on a unit toggle and send it back
+  // unchanged on save, so 180 lb never drifts to 179.9 lb via 81.6 kg.
+  const [touched, setTouched] = useState<Record<CanonicalField, boolean>>(UNTOUCHED);
 
   const [age, setAge] = useState('');
   const [height, setHeight] = useState('');
@@ -126,6 +136,7 @@ export default function Settings() {
         setGoalBodyfat(toStr(data?.goal_bodyfat_pct));
         setTrainingYears(toStr(data?.training_years));
         setTrainingTime(data?.training_time ? data.training_time.slice(0, 5) : '');
+        setTouched(UNTOUCHED);
       })
       .catch((e: unknown) => {
         if (active) setError(e instanceof Error ? e.message : 'Failed to load profile');
@@ -187,11 +198,33 @@ export default function Settings() {
     applyTheme(next);
   }
 
+  function queueUnitsSave(userId: string, value: UnitSystem): Promise<void> {
+    const run = unitsChainRef.current
+      .catch(() => undefined)
+      .then(() => savePreferredUnits(userId, value));
+    unitsChainRef.current = run;
+    return run;
+  }
+
   async function handleUnitsChange(next: UnitSystem) {
     if (next === units) return;
-    setHeight((v) => convertTyped(v, 'height', units, next));
-    setWeight((v) => convertTyped(v, 'weight', units, next));
-    setGoalWeight((v) => convertTyped(v, 'weight', units, next));
+    // Untouched fields re-render from the stored canonical value; only
+    // typed-but-unsaved edits are converted.
+    setHeight((v) =>
+      touched.height || profile?.height_cm == null
+        ? convertTyped(v, 'height', units, next)
+        : String(heightFromCm(profile.height_cm, next)),
+    );
+    setWeight((v) =>
+      touched.weight || profile?.weight_lb == null
+        ? convertTyped(v, 'weight', units, next)
+        : String(weightFromLb(profile.weight_lb, next)),
+    );
+    setGoalWeight((v) =>
+      touched.goalWeight || profile?.goal_weight_lb == null
+        ? convertTyped(v, 'weight', units, next)
+        : String(weightFromLb(profile.goal_weight_lb, next)),
+    );
     setFieldErrors((prev) => ({
       ...prev,
       height: undefined,
@@ -203,7 +236,7 @@ export default function Settings() {
     const reqId = ++unitsRequestRef.current;
     setUnitsStatus({ kind: 'idle' });
     try {
-      await savePreferredUnits(user.id, next);
+      await queueUnitsSave(user.id, next);
       if (unitsRequestRef.current === reqId) {
         setUnitsStatus({ kind: 'saved' });
       }
@@ -251,23 +284,34 @@ export default function Settings() {
     try {
       const hasCoachingFlagsColumn =
         profile != null && 'coaching_flags' in profile && profile.coaching_flags !== undefined;
+      // Untouched fields send the stored canonical value back unchanged.
+      const canonical = (
+        field: CanonicalField,
+        display: string,
+        stored: number | null | undefined,
+        convert: (n: number) => number,
+      ): number | null =>
+        touched[field] || profile == null ? toCanonical(display, convert) : (stored ?? null);
       const updated = await upsertProfile({
         id: user.id,
         user_id: user.id,
         age: toNum(age),
-        height_cm: toCanonical(height, (n) => heightToCm(n, units)),
-        weight_lb: toCanonical(weight, (n) => weightToLb(n, units)),
+        height_cm: canonical('height', height, profile?.height_cm, (n) => heightToCm(n, units)),
+        weight_lb: canonical('weight', weight, profile?.weight_lb, (n) => weightToLb(n, units)),
         bodyfat_pct: toNum(bodyfat),
         goal_bodyfat_pct: toNum(goalBodyfat),
-        goal_weight_lb: toCanonical(goalWeight, (n) => weightToLb(n, units)),
+        goal_weight_lb: canonical('goalWeight', goalWeight, profile?.goal_weight_lb, (n) =>
+          weightToLb(n, units),
+        ),
         training_years: toNum(trainingYears),
         training_time: trainingTime.trim() === '' ? null : trainingTime,
         // Only sent once migration 026 exists (the loaded row carries the column).
         ...(hasCoachingFlagsColumn ? { coaching_flags: flags } : {}),
       });
-      await savePreferredUnits(user.id, units);
+      await queueUnitsSave(user.id, units);
       setProfile(updated);
       setSharedProfile(updated);
+      setTouched(UNTOUCHED);
       setSaved(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to save profile');
@@ -403,11 +447,16 @@ export default function Settings() {
                 </button>
               ))}
             </div>
-            {unitsStatus.kind === 'saved' && (
-              <p role="status" aria-live="polite" className="mt-1.5 text-xs text-emerald-600 dark:text-emerald-400">
-                Unit preference saved.
-              </p>
-            )}
+            <p
+              role="status"
+              aria-live="polite"
+              aria-label="Units save status"
+              className={`text-xs text-emerald-600 dark:text-emerald-400 ${
+                unitsStatus.kind === 'saved' ? 'mt-1.5' : ''
+              }`}
+            >
+              {unitsStatus.kind === 'saved' ? 'Unit preference saved.' : ''}
+            </p>
             {unitsStatus.kind === 'error' && (
               <p role="alert" className="mt-1.5 text-xs text-red-600 dark:text-red-400">
                 Could not save unit preference: {unitsStatus.message}
@@ -444,6 +493,7 @@ export default function Settings() {
               value={height}
               onChange={(e) => {
                 setHeight(e.target.value);
+                setTouched((prev) => (prev.height ? prev : { ...prev, height: true }));
                 clearFieldError('height');
               }}
               className={inputClass('height')}
@@ -461,6 +511,7 @@ export default function Settings() {
               value={weight}
               onChange={(e) => {
                 setWeight(e.target.value);
+                setTouched((prev) => (prev.weight ? prev : { ...prev, weight: true }));
                 clearFieldError('weight');
               }}
               className={inputClass('weight')}
@@ -497,6 +548,7 @@ export default function Settings() {
               value={goalWeight}
               onChange={(e) => {
                 setGoalWeight(e.target.value);
+                setTouched((prev) => (prev.goalWeight ? prev : { ...prev, goalWeight: true }));
                 clearFieldError('goalWeight');
               }}
               className={inputClass('goalWeight')}
@@ -604,14 +656,15 @@ export default function Settings() {
               </fieldset>
             </>
           )}
-          <div aria-live="polite">
-            {error && <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
-            {saved && !error && (
-              <p role="status" className="mb-3 text-sm text-emerald-600 dark:text-emerald-400">
-                Profile updated.
-              </p>
-            )}
-          </div>
+          {error && <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
+          <p
+            role="status"
+            aria-live="polite"
+            aria-label="Profile save status"
+            className={`text-sm text-emerald-600 dark:text-emerald-400 ${saved && !error ? 'mb-3' : ''}`}
+          >
+            {saved && !error ? 'Profile updated.' : ''}
+          </p>
           <button type="submit" disabled={saving || loading} className="btn-primary">
             {saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
             Save profile

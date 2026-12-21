@@ -60,4 +60,10 @@ describe('validateBodyMetric shared bounds (#11)', () => {
     expect(validateBodyMetric('age', '', 'us')).toBeNull();
     expect(validateBodyMetric('age', '', 'us', { required: true })).toBe('This field is required');
   });
+
+  it('requires a whole-number age (profiles.age is an integer column)', () => {
+    expect(validateBodyMetric('age', '13.5', 'us')).toMatch(/whole number/i);
+    expect(validateBodyMetric('age', '35.0', 'us')).toBeNull();
+    expect(validateBodyMetric('age', '35', 'metric')).toBeNull();
+  });
 });
