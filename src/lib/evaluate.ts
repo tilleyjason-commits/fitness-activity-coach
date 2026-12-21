@@ -44,10 +44,21 @@ export interface Rule {
 
 export type RuleStatus = 'pass' | 'fail' | 'skipped';
 
+/**
+ * Why a rule was skipped. Only `not_opted_in` and `missing_input` for a field
+ * the user can clear on their log mean the rule genuinely no longer applies;
+ * everything else (trigger off, evaluation error, missing weekly context) is
+ * "unknown", never "passed".
+ */
+export type SkipReason = 'not_opted_in' | 'trigger' | 'missing_input' | 'error';
+
 export interface RuleResult {
   rule: Rule;
   status: RuleStatus;
   message: string;
+  skipReason?: SkipReason;
+  /** Context fields that were null/undefined when skipReason is 'missing_input'. */
+  missingFields?: string[];
 }
 
 export type EvalValue = string | number | boolean | null | ((n: number) => number);
@@ -635,16 +646,56 @@ export function ruleAppliesToProfile(rule: Rule, profile: Profile | null | undef
   return (profile?.coaching_flags ?? []).includes(rule.requires_flag);
 }
 
+/** Context identifiers that come from weekly-derived data, not today's log. */
+export const WEEKLY_CONTEXT_FIELDS: ReadonlySet<string> = new Set([
+  ...Object.keys(EMPTY_WEEKLY),
+  'weekly_weight_change',
+]);
+
+function mentionsWeeklyField(text: string): boolean {
+  for (const field of WEEKLY_CONTEXT_FIELDS) {
+    if (new RegExp(`\\b${field}\\b`).test(text)) return true;
+  }
+  return false;
+}
+
+/** True when a rule reads weekly-derived context in its trigger, test or messages. */
+export function isWeeklyDependentRule(rule: Rule): boolean {
+  return [rule.trigger, rule.evaluate, rule.pass, rule.fail].some(mentionsWeeklyField);
+}
+
+/**
+ * A skipped result that means the rule genuinely no longer applies to this
+ * day: the user is not opted in to its coaching flag, or a log input it reads
+ * was cleared. A skip caused by missing weekly context, a trigger, or an
+ * evaluation error is unknown and must never dismiss a stored recommendation.
+ */
+export function isInapplicableSkip(result: RuleResult): boolean {
+  if (result.status !== 'skipped') return false;
+  if (result.skipReason === 'not_opted_in') return true;
+  if (result.skipReason === 'missing_input') {
+    const missing = result.missingFields ?? [];
+    return missing.length > 0 && missing.every((field) => !WEEKLY_CONTEXT_FIELDS.has(field));
+  }
+  return false;
+}
+
 /* ------------------------------------------------------------------ */
 /* Rule evaluation                                                     */
 /* ------------------------------------------------------------------ */
 
 export function evaluateRule(rule: Rule, context: EvalContext): RuleResult {
-  const missing = referencedFields(rule.evaluate).some(
+  const missingFields = referencedFields(rule.evaluate).filter(
     (field) => context[field] === null || context[field] === undefined,
   );
-  if (missing) {
-    return { rule, status: 'skipped', message: rule.description };
+  if (missingFields.length > 0) {
+    return {
+      rule,
+      status: 'skipped',
+      message: rule.description,
+      skipReason: 'missing_input',
+      missingFields,
+    };
   }
   try {
     const passed = Boolean(runExpression(rule.evaluate, context));
@@ -656,7 +707,7 @@ export function evaluateRule(rule: Rule, context: EvalContext): RuleResult {
     };
   } catch (error) {
     console.error(`Rule ${rule.id} evaluation failed:`, error);
-    return { rule, status: 'skipped', message: rule.description };
+    return { rule, status: 'skipped', message: rule.description, skipReason: 'error' };
   }
 }
 
@@ -668,9 +719,12 @@ export function evaluateDay(
   today: string = localToday(),
 ): RuleResult[] {
   const context = buildContext(log, weekly, profile, today);
-  return getAllRules().map((rule) => {
-    if (!ruleAppliesToProfile(rule, profile) || !checkTrigger(rule.trigger, context)) {
-      return { rule, status: 'skipped' as const, message: rule.description };
+  return getAllRules().map((rule): RuleResult => {
+    if (!ruleAppliesToProfile(rule, profile)) {
+      return { rule, status: 'skipped', message: rule.description, skipReason: 'not_opted_in' };
+    }
+    if (!checkTrigger(rule.trigger, context)) {
+      return { rule, status: 'skipped', message: rule.description, skipReason: 'trigger' };
     }
     return evaluateRule(rule, context);
   });

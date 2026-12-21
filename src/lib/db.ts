@@ -3,6 +3,7 @@ import { describeFunctionsInvokeError } from './macro-errors';
 import { encodeMealPhoto } from './meal-photo';
 import { storedFromUnits, unitsFromStored, type UnitSystem } from './units';
 import type { RuleResult } from './evaluate';
+import { isInapplicableSkip } from './evaluate';
 import type {
   DailyLog,
   DailyLogInsert,
@@ -178,11 +179,36 @@ export async function dismissRecommendation(id: string): Promise<void> {
 }
 
 /**
+ * One sync in flight per user/date: concurrent runs read the table, decide,
+ * then write, so two interleaved runs can each act on a stale read. Each call
+ * chains on the previous call for the same key.
+ */
+const syncChains = new Map<string, Promise<unknown>>();
+
+/**
  * Reconcile the recommendations table with fresh evaluation results:
  * failed rules get a row (once), rules that now pass are marked passed+dismissed.
+ * A skipped rule is unknown unless it genuinely no longer applies
+ * (isInapplicableSkip: coaching flag off, or a log input the user cleared).
  * Returns the active (failed, undismissed) recommendations for the date.
  */
-export async function syncRecommendations(
+export function syncRecommendations(
+  userId: string,
+  logDate: string,
+  results: RuleResult[],
+): Promise<Recommendation[]> {
+  const key = `${userId}:${logDate}`;
+  const previous = syncChains.get(key) ?? Promise.resolve();
+  const run = previous.catch(() => undefined).then(() => runSyncRecommendations(userId, logDate, results));
+  syncChains.set(key, run);
+  void run.then(
+    () => { if (syncChains.get(key) === run) syncChains.delete(key); },
+    () => { if (syncChains.get(key) === run) syncChains.delete(key); },
+  );
+  return run;
+}
+
+async function runSyncRecommendations(
   userId: string,
   logDate: string,
   results: RuleResult[],
@@ -223,10 +249,17 @@ export async function syncRecommendations(
         .update({ passed: true, dismissed: true, message: result.message })
         .eq('id', current.id);
       if (error) throw new Error(error.message);
-    } else if (result.status === 'skipped' && current && !current.passed && !current.dismissed) {
-      // Stale active failure whose rule no longer applies (e.g. input cleared
-      // or coaching flag turned off): auto-dismiss as passed so it stops
-      // showing, while preserving manual dismissals (dismissed=true).
+    } else if (
+      result.status === 'skipped' &&
+      current &&
+      !current.passed &&
+      !current.dismissed &&
+      isInapplicableSkip(result)
+    ) {
+      // Stale active failure whose rule genuinely no longer applies (a log
+      // input the user cleared, or the coaching flag turned off): auto-dismiss
+      // as passed so it stops showing, preserving manual dismissals. Never for
+      // missing weekly context, a trigger, or an evaluation error.
       const { error } = await supabase
         .from('recommendations')
         .update({ passed: true, dismissed: true })

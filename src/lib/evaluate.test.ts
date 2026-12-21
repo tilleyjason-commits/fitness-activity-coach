@@ -3,7 +3,10 @@ import {
   buildContext,
   computeAreaScores,
   computeWeeklyDerived,
+  EMPTY_WEEKLY,
   getAllRules,
+  isInapplicableSkip,
+  isWeeklyDependentRule,
   sleepHours,
   weeksSinceDeload,
   weeklyPriorityMessage,
@@ -400,5 +403,41 @@ describe('per-profile protein targets and opt-in habits (#12)', () => {
     expect(serialized).not.toMatch(/200g\/day/i);
     expect(serialized).not.toMatch(/after 2pm/i);
     expect(serialized).not.toMatch(/below 46g/i);
+  });
+});
+
+describe('skip reasons: only genuine non-applicability may dismiss', () => {
+  it('marks opted-out habit rules not_opted_in (dismissable)', () => {
+    const results = evaluateDay(minimalLog({ log_date: '2026-10-12' }), undefined, null, '2026-10-13');
+    const casein = results.find((r) => r.rule.id === 'evening_casein');
+    expect(casein?.skipReason).toBe('not_opted_in');
+    expect(casein && isInapplicableSkip(casein)).toBe(true);
+  });
+
+  it('a weekly rule on Sunday with EMPTY_WEEKLY is skipped for missing weekly input and is never dismissable', () => {
+    const results = evaluateDay(minimalLog({ day_of_week: 'Sunday' }), EMPTY_WEEKLY, null, '2026-08-04');
+    const volume = results.find((r) => r.rule.id === 'weekly_volume_check');
+    expect(volume?.status).toBe('skipped');
+    expect(volume?.skipReason).toBe('missing_input');
+    expect(volume?.missingFields).toContain('weekly_sets_per_muscle');
+    expect(volume && isInapplicableSkip(volume)).toBe(false);
+    expect(isWeeklyDependentRule(volume!.rule)).toBe(true);
+  });
+
+  it('a cleared log input is dismissable; a trigger skip is not', () => {
+    const results = evaluateDay(
+      minimalLog({ daily_protein_g: null, daily_calories: 1800, day_of_week: 'Tuesday' }),
+      EMPTY_WEEKLY,
+      null,
+      '2026-08-04',
+    );
+    const cleared = results.find(
+      (r) => r.status === 'skipped' && r.skipReason === 'missing_input' && r.missingFields?.includes('daily_protein'),
+    );
+    expect(cleared && isInapplicableSkip(cleared)).toBe(true);
+    const sunday = results.find((r) => r.rule.id === 'weekly_volume_check');
+    expect(sunday?.skipReason).toBe('trigger');
+    expect(sunday && isInapplicableSkip(sunday)).toBe(false);
+    expect(isWeeklyDependentRule(getRuleById('protein_daily_target')!)).toBe(false);
   });
 });

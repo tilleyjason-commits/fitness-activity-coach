@@ -187,11 +187,119 @@ describe('syncRecommendations reactivation behavior', () => {
     const { syncRecommendations } = await import('~/lib/db');
 
     const results: RuleResult[] = [
-      { rule: makeRule('protein_daily_target'), status: 'skipped', message: 'Daily protein minimum' },
+      {
+        rule: makeRule('protein_daily_target'),
+        status: 'skipped',
+        message: 'Daily protein minimum',
+        skipReason: 'missing_input',
+        missingFields: ['daily_protein'],
+      },
     ];
     const active = await syncRecommendations('user-1', '2026-07-20', results);
 
     expect(updateBuilder.update).toHaveBeenCalledWith({ passed: true, dismissed: true });
     expect(active).toEqual([]);
+  });
+
+  it('hides an active recommendation when the user opted out of its coaching flag', async () => {
+    const existing = makeRec({ rule_id: 'evening_casein', message: 'Casein MISSED.' });
+    const selectExisting = createBuilder({ data: [existing] });
+    const updateBuilder = createBuilder();
+    const selectRefreshed = createBuilder({ data: [] });
+    queueBuilders(selectExisting, updateBuilder, selectRefreshed);
+    const { syncRecommendations } = await import('~/lib/db');
+
+    await syncRecommendations('user-1', '2026-07-20', [
+      {
+        rule: makeRule('evening_casein'),
+        status: 'skipped',
+        message: 'Casein',
+        skipReason: 'not_opted_in',
+      },
+    ]);
+
+    expect(updateBuilder.update).toHaveBeenCalledWith({ passed: true, dismissed: true });
+  });
+
+  it('never dismisses an active weekly recommendation because weekly context is missing', async () => {
+    const existing = makeRec({
+      rule_id: 'weekly_volume_check',
+      message: 'Weekly volume 6 sets — below 12.',
+    });
+    const selectExisting = createBuilder({ data: [existing] });
+    const selectRefreshed = createBuilder({ data: [existing] });
+    queueBuilders(selectExisting, selectRefreshed);
+    const { syncRecommendations } = await import('~/lib/db');
+
+    const active = await syncRecommendations('user-1', '2026-07-20', [
+      {
+        rule: makeRule('weekly_volume_check'),
+        status: 'skipped',
+        message: 'Weekly volume',
+        skipReason: 'missing_input',
+        missingFields: ['weekly_sets_per_muscle'],
+      },
+    ]);
+
+    expect(selectExisting.update).not.toHaveBeenCalled();
+    expect(selectRefreshed.update).not.toHaveBeenCalled();
+    expect(active).toEqual([existing]);
+  });
+
+  it('treats a skip with no known reason (trigger off, evaluation error) as unknown, not passed', async () => {
+    const existing = makeRec({ rule_id: 'creatine_daily' });
+    const selectExisting = createBuilder({ data: [existing] });
+    const selectRefreshed = createBuilder({ data: [existing] });
+    queueBuilders(selectExisting, selectRefreshed);
+    const { syncRecommendations } = await import('~/lib/db');
+
+    await syncRecommendations('user-1', '2026-07-20', [
+      { rule: makeRule('creatine_daily'), status: 'skipped', message: 'Creatine', skipReason: 'error' },
+      { rule: makeRule('other_rule'), status: 'skipped', message: 'Other' },
+    ]);
+
+    expect(selectExisting.update).not.toHaveBeenCalled();
+    expect(selectRefreshed.update).not.toHaveBeenCalled();
+  });
+
+  it('serializes concurrent syncs for the same user and date', async () => {
+    const events: string[] = [];
+    let releaseFirstRead!: () => void;
+    const firstRead = new Promise<void>((resolve) => { releaseFirstRead = resolve; });
+    let reads = 0;
+    fromMock.mockImplementation(() => {
+      const builder = createBuilder({ data: [] });
+      const n = ++reads;
+      builder.then = (resolve, reject) => {
+        events.push(`read-${n}-start`);
+        const gate = n === 1 ? firstRead : Promise.resolve();
+        return gate
+          .then(() => {
+            events.push(`read-${n}-end`);
+            return { data: [], error: null };
+          })
+          .then(resolve, reject);
+      };
+      return builder;
+    });
+    const { syncRecommendations } = await import('~/lib/db');
+
+    const a = syncRecommendations('user-1', '2026-07-20', []);
+    const b = syncRecommendations('user-1', '2026-07-20', []);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // Run B must not start reading while run A is still in flight.
+    expect(events).toEqual(['read-1-start']);
+    releaseFirstRead();
+    await Promise.all([a, b]);
+    expect(events).toEqual([
+      'read-1-start',
+      'read-1-end',
+      'read-2-start',
+      'read-2-end',
+      'read-3-start',
+      'read-3-end',
+      'read-4-start',
+      'read-4-end',
+    ]);
   });
 });
