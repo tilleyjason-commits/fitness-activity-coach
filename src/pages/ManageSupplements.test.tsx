@@ -216,6 +216,21 @@ describe('guarded delete', () => {
     expect(listState.remove).toHaveBeenCalledWith('supp-2');
   });
 
+  it('moves focus to "Add custom supplement" after a successful delete closes the editor', async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(screen.getByRole('button', { name: 'Edit Ashwagandha' }));
+    await user.click(screen.getByRole('button', { name: /^delete$/i }));
+    await user.click(screen.getByRole('button', { name: /delete ashwagandha/i }));
+
+    expect(listState.remove).toHaveBeenCalledWith('supp-2');
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: /add custom supplement/i }),
+    );
+  });
+
   it('keeps canonical built-ins recoverable through deactivate and does not hard-delete them', async () => {
     const user = userEvent.setup();
     renderPage();
@@ -258,5 +273,19 @@ describe('page states', () => {
       expect(screen.getByRole('button', { name: `Add ${name}` })).toBeInTheDocument();
     }
     expect(screen.getByText(/add your first supplement/i)).toBeInTheDocument();
+  });
+
+  it('wraps an 80-character unbroken supplement name instead of overflowing horizontally', () => {
+    const longName = 'L'.repeat(80);
+    listState.supplements = [
+      makeSupplement({ id: 'supp-long', slug: 'custom-long', name: longName, instructions: 'X'.repeat(80) }),
+    ];
+    renderPage();
+
+    const nameEl = screen.getByText(longName);
+    expect(nameEl).toHaveClass('break-words', '[overflow-wrap:anywhere]');
+    expect(nameEl.parentElement).toHaveClass('min-w-0');
+    const summaryEl = screen.getByText('X'.repeat(80));
+    expect(summaryEl).toHaveClass('break-words', '[overflow-wrap:anywhere]');
   });
 });

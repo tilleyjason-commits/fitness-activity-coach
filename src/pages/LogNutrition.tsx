@@ -219,7 +219,7 @@ export default function LogNutrition() {
             Protein
           </label>
           <span className={`text-sm font-semibold tabular-nums ${proteinStatus}`}>
-            {proteinValue ?? 'â€”'} g
+            {proteinValue ?? '—'} g
             <span className="ml-1 font-normal text-slate-500 dark:text-slate-400">
               / {targets.proteinMinG}–{targets.proteinMaxG} g
             </span>

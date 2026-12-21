@@ -216,6 +216,19 @@ describe("Today's Workout card", () => {
       '/training',
     );
   });
+
+  it('wraps the workout card title without truncation and allows the row to wrap on narrow screens', async () => {
+    renderDashboard();
+
+    const card = await screen.findByRole('region', { name: "Today's workout" });
+    const title = await within(card).findByText('No routine for today');
+    expect(title).not.toHaveClass('truncate');
+    expect(title).toHaveClass('break-words');
+    expect(card).toHaveClass('min-w-0');
+    expect(within(card).getByRole('link', { name: /open workout/i }).parentElement).toHaveClass(
+      'flex-wrap',
+    );
+  });
 });
 
 describe('compliance row', () => {
@@ -257,6 +270,30 @@ describe('compliance row', () => {
     expect(await screen.findByText('PM Protein')).toBeInTheDocument();
     expect(screen.getByText('Snack')).toBeInTheDocument();
     expect(screen.queryByText('Casein')).not.toBeInTheDocument();
+  });
+
+  it('gives every compliance chip a 44px minimum tap target height', async () => {
+    db.getProfile.mockResolvedValue({
+      id: 'user-1',
+      user_id: 'user-1',
+      age: 35,
+      height_cm: 180,
+      weight_lb: 180,
+      bodyfat_pct: 20,
+      goal_bodyfat_pct: 15,
+      goal_weight_lb: 170,
+      training_years: 2,
+      training_time: '09:00',
+      coaching_flags: ['habit_casein', 'habit_snack_3pm'],
+    });
+    renderDashboard();
+    const row = screen.getByRole('region', { name: "Today's compliance" });
+    await within(row).findByRole('link', { name: /^PM Protein:/ });
+    const links = within(row).getAllByRole('link');
+    expect(links.length).toBeGreaterThanOrEqual(5);
+    for (const link of links) {
+      expect(link).toHaveClass('min-h-11');
+    }
   });
 
   it('links every status item to its logging surface', async () => {
@@ -361,5 +398,14 @@ describe('macro hero', () => {
     expect(hero).toHaveAttribute('href', '/macros');
     expect(within(hero).getByText('2,500')).toBeInTheDocument();
     expect(within(hero).getByText('200')).toBeInTheDocument();
+  });
+
+  it('includes visible macro labels in the link accessible name instead of overriding with aria-label', () => {
+    renderDashboard();
+
+    const hero = screen.getByRole('link', { name: /today's macros/i });
+    expect(hero).not.toHaveAttribute('aria-label');
+    expect(hero).toHaveAccessibleName(/Calories left/);
+    expect(hero).toHaveAccessibleName(/Protein left/);
   });
 });

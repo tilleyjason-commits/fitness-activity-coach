@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { addDays, format, startOfWeek } from 'date-fns';
@@ -45,6 +45,12 @@ vi.mock('~/lib/db', () => ({
   dismissRecommendation: (...a: unknown[]) => db.dismissRecommendation(...a),
   dismissLiveRecommendation: vi.fn(),
 }));
+
+// The lenses lazy-load their own data; a stub proves the page mounted them.
+vi.mock('~/components/ProgressSurfaces', () => {
+  const Stub = ({ lens }: { lens: string }) => <p>surfaces:{lens}</p>;
+  return { default: Stub, ProgressSurfaces: Stub };
+});
 
 function iso(date: Date): string {
   return format(date, 'yyyy-MM-dd');
@@ -221,5 +227,95 @@ describe('trend sections', () => {
     const card = await screen.findByRole('region', { name: 'Consistency' });
     expect(within(card).getByText(/current streak/i)).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Week detail' })).toBeInTheDocument();
+  });
+
+  it('holds Week detail until the initial trend range settles so charts do not shift Compliance downward', async () => {
+    let resolveRange!: (logs: DailyLog[]) => void;
+    const rangePromise = new Promise<DailyLog[]>((resolve) => {
+      resolveRange = resolve;
+    });
+    const rangeStartIso = iso(addDays(thisMonday, -21));
+    const currentWeekLogs = streakLogs(2);
+
+    db.getLogsBetween.mockImplementation((_uid: string, start: string) => {
+      if (start === rangeStartIso) return rangePromise;
+      return Promise.resolve(currentWeekLogs);
+    });
+
+    renderProgress();
+
+    // Wait for the week query to finish while the trend range query is still pending.
+    await waitFor(() => expect(db.getLogsBetween).toHaveBeenCalledTimes(3));
+    expect(screen.queryByRole('region', { name: 'Compliance by domain' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Week detail' })).not.toBeInTheDocument();
+
+    // Once the trend range resolves, charts and Compliance mount together in one paint.
+    resolveRange(currentWeekLogs);
+    expect(await screen.findByRole('region', { name: 'Macro adherence trend' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Compliance by domain' })).toBeInTheDocument();
+  });
+
+  it('caps the wait: renders Week detail with a reserved trend placeholder if the range query stalls, then fills it in', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let resolveRange!: (logs: DailyLog[]) => void;
+      const rangePromise = new Promise<DailyLog[]>((resolve) => {
+        resolveRange = resolve;
+      });
+      const rangeStartIso = iso(addDays(thisMonday, -21));
+      const currentWeekLogs = streakLogs(2);
+      db.getLogsBetween.mockImplementation((_uid: string, start: string) => {
+        if (start === rangeStartIso) return rangePromise;
+        return Promise.resolve(currentWeekLogs);
+      });
+
+      renderProgress();
+      await waitFor(() => expect(db.getLogsBetween).toHaveBeenCalledTimes(3));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      // Still inside the cap: Week detail held back.
+      expect(screen.queryByRole('heading', { name: 'Week detail' })).not.toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      // Past the cap: Week detail renders under a reserved-height trend placeholder.
+      const weekDetail = screen.getByRole('heading', { name: 'Week detail' });
+      expect(screen.getByRole('region', { name: 'Compliance by domain' })).toBeInTheDocument();
+      const placeholder = screen.getByRole('status', { name: 'Loading trends' });
+      expect(placeholder.className).toMatch(/min-h-\[/);
+      expect(
+        placeholder.compareDocumentPosition(weekDetail) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      // When the range finally resolves, the charts replace the placeholder.
+      resolveRange(currentWeekLogs);
+      expect(
+        await screen.findByRole('region', { name: 'Macro adherence trend' }),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole('status', { name: 'Loading trends' })).not.toBeInTheDocument();
+      expect(screen.getByRole('region', { name: 'Consistency' })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('lenses', () => {
+  it('opens Calendar, Body and Insights without waiting on the trend range query', async () => {
+    db.getLogsBetween.mockImplementation((_uid: string, start: string) => {
+      if (start === iso(addDays(thisMonday, -21))) return new Promise<DailyLog[]>(() => {});
+      return Promise.resolve([]);
+    });
+    const user = userEvent.setup();
+    renderProgress();
+
+    await user.click(screen.getByRole('tab', { name: 'calendar' }));
+    expect(await screen.findByText('surfaces:calendar')).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: 'body' }));
+    expect(await screen.findByText('surfaces:body')).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: 'Insights' }));
+    expect(await screen.findByText('surfaces:strength')).toBeInTheDocument();
   });
 });

@@ -233,4 +233,20 @@ describe('page states and navigation', () => {
     expect(screen.queryAllByRole('switch')).toHaveLength(0);
     expect(screen.getByText(/no supplements in your list yet/i)).toBeInTheDocument();
   });
+
+  it('wraps an 80-character unbroken supplement name in rows and item error alerts', () => {
+    const longName = 'L'.repeat(80);
+    listState.supplements = [
+      makeSupplement({ id: 'supp-long', slug: 'custom-long', name: longName }),
+    ];
+    dayState.errors = new Map([['supp-long', { taken: true, message: 'network down' }]]);
+    renderPage();
+
+    const rowLabel = screen.getByText(longName);
+    expect(rowLabel).toHaveClass('break-words', '[overflow-wrap:anywhere]');
+    expect(rowLabel.parentElement).toHaveClass('min-w-0');
+
+    const alertText = screen.getByText(new RegExp(`${longName} not saved`));
+    expect(alertText).toHaveClass('break-words', '[overflow-wrap:anywhere]');
+  });
 });
