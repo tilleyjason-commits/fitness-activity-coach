@@ -7,8 +7,9 @@ import {
   resolveMealTiming,
   resolveTargets,
 } from './constants';
-import type { DailyLog, ExerciseLog, Profile, Severity } from './types';
+import type { DailyLog, ExerciseLog, Profile, Recommendation, Severity } from './types';
 import { SEVERITY_ORDER } from './types';
+import { isSupplementRuleApplicable } from './supplements';
 
 /**
  * Rule evaluation engine.
@@ -43,10 +44,21 @@ export interface Rule {
 
 export type RuleStatus = 'pass' | 'fail' | 'skipped';
 
+/**
+ * Why a rule was skipped. Only `not_opted_in` and `missing_input` for a field
+ * the user can clear on their log mean the rule genuinely no longer applies;
+ * everything else (trigger off, evaluation error, missing weekly context) is
+ * "unknown", never "passed".
+ */
+export type SkipReason = 'not_opted_in' | 'trigger' | 'missing_input' | 'error';
+
 export interface RuleResult {
   rule: Rule;
   status: RuleStatus;
   message: string;
+  skipReason?: SkipReason;
+  /** Context fields that were null/undefined when skipReason is 'missing_input'. */
+  missingFields?: string[];
 }
 
 export type EvalValue = string | number | boolean | null | ((n: number) => number);
@@ -553,6 +565,7 @@ export function buildContext(
     creatine_taken: log.creatine_taken,
     vitamin_d_taken: log.vitamin_d_taken,
     magnesium_taken: log.magnesium_taken,
+    caffeine_mg: log.caffeine_mg,
     last_caffeine_time: toHHMM(log.last_caffeine_time),
     caffeine_cutoff_respected: log.caffeine_cutoff_respected,
     bedtime: toHHMM(log.bedtime),
@@ -634,16 +647,56 @@ export function ruleAppliesToProfile(rule: Rule, profile: Profile | null | undef
   return (profile?.coaching_flags ?? []).includes(rule.requires_flag);
 }
 
+/** Context identifiers that come from weekly-derived data, not today's log. */
+export const WEEKLY_CONTEXT_FIELDS: ReadonlySet<string> = new Set([
+  ...Object.keys(EMPTY_WEEKLY),
+  'weekly_weight_change',
+]);
+
+function mentionsWeeklyField(text: string): boolean {
+  for (const field of WEEKLY_CONTEXT_FIELDS) {
+    if (new RegExp(`\\b${field}\\b`).test(text)) return true;
+  }
+  return false;
+}
+
+/** True when a rule reads weekly-derived context in its trigger, test or messages. */
+export function isWeeklyDependentRule(rule: Rule): boolean {
+  return [rule.trigger, rule.evaluate, rule.pass, rule.fail].some(mentionsWeeklyField);
+}
+
+/**
+ * A skipped result that means the rule genuinely no longer applies to this
+ * day: the user is not opted in to its coaching flag, or a log input it reads
+ * was cleared. A skip caused by missing weekly context, a trigger, or an
+ * evaluation error is unknown and must never dismiss a stored recommendation.
+ */
+export function isInapplicableSkip(result: RuleResult): boolean {
+  if (result.status !== 'skipped') return false;
+  if (result.skipReason === 'not_opted_in') return true;
+  if (result.skipReason === 'missing_input') {
+    const missing = result.missingFields ?? [];
+    return missing.length > 0 && missing.every((field) => !WEEKLY_CONTEXT_FIELDS.has(field));
+  }
+  return false;
+}
+
 /* ------------------------------------------------------------------ */
 /* Rule evaluation                                                     */
 /* ------------------------------------------------------------------ */
 
 export function evaluateRule(rule: Rule, context: EvalContext): RuleResult {
-  const missing = referencedFields(rule.evaluate).some(
+  const missingFields = referencedFields(rule.evaluate).filter(
     (field) => context[field] === null || context[field] === undefined,
   );
-  if (missing) {
-    return { rule, status: 'skipped', message: rule.description };
+  if (missingFields.length > 0) {
+    return {
+      rule,
+      status: 'skipped',
+      message: rule.description,
+      skipReason: 'missing_input',
+      missingFields,
+    };
   }
   try {
     const passed = Boolean(runExpression(rule.evaluate, context));
@@ -655,7 +708,7 @@ export function evaluateRule(rule: Rule, context: EvalContext): RuleResult {
     };
   } catch (error) {
     console.error(`Rule ${rule.id} evaluation failed:`, error);
-    return { rule, status: 'skipped', message: rule.description };
+    return { rule, status: 'skipped', message: rule.description, skipReason: 'error' };
   }
 }
 
@@ -667,9 +720,12 @@ export function evaluateDay(
   today: string = localToday(),
 ): RuleResult[] {
   const context = buildContext(log, weekly, profile, today);
-  return getAllRules().map((rule) => {
-    if (!ruleAppliesToProfile(rule, profile) || !checkTrigger(rule.trigger, context)) {
-      return { rule, status: 'skipped' as const, message: rule.description };
+  return getAllRules().map((rule): RuleResult => {
+    if (!ruleAppliesToProfile(rule, profile)) {
+      return { rule, status: 'skipped', message: rule.description, skipReason: 'not_opted_in' };
+    }
+    if (!checkTrigger(rule.trigger, context)) {
+      return { rule, status: 'skipped', message: rule.description, skipReason: 'trigger' };
     }
     return evaluateRule(rule, context);
   });
@@ -698,7 +754,14 @@ function scoreArea(key: string, label: string, passed: number, total: number): A
 }
 
 /** Per-domain compliance across one week of logs (drives the weekly bar chart). */
-export function computeAreaScores(weekLogs: DailyLog[]): AreaScore[] {
+export function computeAreaScores(
+  weekLogs: DailyLog[],
+  profile: Profile | null = null,
+): AreaScore[] {
+  const targets = resolveTargets(profile);
+  const timing = resolveMealTiming(profile);
+  const flags = new Set(profile?.coaching_flags ?? []);
+
   let trainingPass = 0;
   let trainingTotal = 0;
   let proteinPass = 0;
@@ -719,14 +782,14 @@ export function computeAreaScores(weekLogs: DailyLog[]): AreaScore[] {
     }
     if (log.daily_protein_g !== null) {
       proteinTotal += 1;
-      if (log.daily_protein_g >= 195) proteinPass += 1;
+      if (log.daily_protein_g >= targets.proteinMinG) proteinPass += 1;
     }
     if (log.casein_taken) caseinPass += 1;
     if (log.snack_3pm_logged) snackPass += 1;
     const caffeine = toHHMM(log.last_caffeine_time);
     if (caffeine !== null) {
       caffeineTotal += 1;
-      if (isCaffeineBeforeCutoff(caffeine)) caffeinePass += 1;
+      if (isCaffeineBeforeCutoff(caffeine, timing.caffeineCutoff)) caffeinePass += 1;
     }
     if (log.sleep_quality !== null) {
       sleepTotal += 1;
@@ -735,15 +798,24 @@ export function computeAreaScores(weekLogs: DailyLog[]): AreaScore[] {
     if (log.creatine_taken) creatinePass += 1;
   }
 
-  return [
+  const areas: AreaScore[] = [
     scoreArea('training', 'Training', trainingPass, trainingTotal),
     scoreArea('protein', 'Protein', proteinPass, proteinTotal),
-    scoreArea('casein', 'Casein', caseinPass, loggedDays),
-    scoreArea('3pm_snack', '3pm snack', snackPass, loggedDays),
-    scoreArea('caffeine', 'Caffeine cutoff', caffeinePass, caffeineTotal),
+  ];
+  if (flags.has('habit_casein')) {
+    areas.push(scoreArea('casein', 'Casein', caseinPass, loggedDays));
+  }
+  if (flags.has('habit_snack_3pm')) {
+    areas.push(scoreArea('3pm_snack', '3pm snack', snackPass, loggedDays));
+  }
+  if (flags.has('habit_caffeine_cutoff')) {
+    areas.push(scoreArea('caffeine', 'Caffeine cutoff', caffeinePass, caffeineTotal));
+  }
+  areas.push(
     scoreArea('sleep', 'Sleep quality', sleepPass, sleepTotal),
     scoreArea('creatine', 'Creatine', creatinePass, loggedDays),
-  ];
+  );
+  return areas;
 }
 
 const WEAKEST_AREA_CANDIDATES = ['casein', '3pm_snack', 'caffeine', 'training', 'protein'];
@@ -785,6 +857,7 @@ export function computeWeeklyDerived(
   weekExercises: ExerciseLog[],
   prevWeekLogs: DailyLog[] = [],
   prevWeekExercises: ExerciseLog[] = [],
+  profile: Profile | null = null,
 ): WeeklyDerived {
   const sorted = [...weekLogs].sort((a, b) => a.log_date.localeCompare(b.log_date));
   const prevSorted = [...prevWeekLogs].sort((a, b) => a.log_date.localeCompare(b.log_date));
@@ -829,7 +902,7 @@ export function computeWeeklyDerived(
       : null;
 
   // Overall compliance across all scored areas
-  const areas = computeAreaScores(sorted);
+  const areas = computeAreaScores(sorted, profile);
   const totalChecks = areas.reduce((sum, a) => sum + a.total, 0);
   const totalPassed = areas.reduce((sum, a) => sum + a.passed, 0);
   const weekly_compliance_pct =
@@ -877,13 +950,80 @@ export function computeWeeklyDerived(
 }
 
 /** Interpolated "top priority" coaching message for the weekly summary view. */
-export function weeklyPriorityMessage(weekly: WeeklyDerived): string | null {
+export function weeklyPriorityMessage(
+  weekly: WeeklyDerived,
+  profile: Profile | null = null,
+): string | null {
   if (weekly.weakest_area === null) return null;
   const rule = getRuleById('weekly_priority');
   if (!rule) return null;
+  const targets = resolveTargets(profile);
+  const timing = resolveMealTiming(profile);
   const context: EvalContext = {
     ...weekly,
+    target_protein: targets.proteinG,
+    target_protein_min: targets.proteinMinG,
+    target_protein_max: targets.proteinMaxG,
+    casein_target: timing.casein,
+    snack_target: timing.snack3pm,
+    caffeine_cutoff: timing.caffeineCutoff,
     abs: (n: number) => Math.abs(n),
   };
   return interpolate(rule.fail, context);
+}
+
+/**
+ * Re-evaluate a week's daily logs against current profile/targets and reconcile
+ * with stored recommendations (preserving manual dismissals and stored row ids).
+ * Stale stored recommendations whose underlying daily log changed or now passes
+ * are replaced with the fresh evaluation or omitted.
+ */
+export function reconcileWeekRecommendations(
+  weekLogs: DailyLog[],
+  storedRecs: Recommendation[],
+  weekly: WeeklyDerived,
+  profile: Profile | null,
+  options: {
+    today?: string;
+    activeSupplementSlugs?: ReadonlySet<string> | null;
+  } = {},
+): Recommendation[] {
+  const today = options.today ?? localToday();
+  const activeSlugs = options.activeSupplementSlugs ?? null;
+  const storedByKey = new Map<string, Recommendation>();
+  for (const rec of storedRecs) {
+    storedByKey.set(`${rec.log_date}:${rec.rule_id}`, rec);
+  }
+
+  const byRule = new Map<string, Recommendation>();
+  for (const log of weekLogs) {
+    const results = evaluateDay(log, weekly, profile, today);
+    for (const result of results) {
+      if (result.status !== 'fail') continue;
+      if (activeSlugs && !isSupplementRuleApplicable(result.rule.id, activeSlugs)) continue;
+      const stored = storedByKey.get(`${log.log_date}:${result.rule.id}`);
+      if (stored && !stored.passed && stored.dismissed) continue;
+      const candidate: Recommendation = stored
+        ? { ...stored, message: result.message, severity: result.rule.severity, passed: false }
+        : {
+            id: `live:${log.log_date}:${result.rule.id}`,
+            user_id: log.user_id,
+            log_date: log.log_date,
+            rule_id: result.rule.id,
+            message: result.message,
+            severity: result.rule.severity,
+            passed: false,
+            dismissed: false,
+            created_at: log.created_at,
+          };
+      const existing = byRule.get(result.rule.id);
+      if (!existing || candidate.log_date > existing.log_date) {
+        byRule.set(result.rule.id, candidate);
+      }
+    }
+  }
+
+  return [...byRule.values()].sort(
+    (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity],
+  );
 }

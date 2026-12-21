@@ -3,6 +3,7 @@ import { Navigate, useNavigate } from 'react-router-dom';
 import { Check, Dumbbell, Loader2 } from 'lucide-react';
 import { useAuth } from '~/context/AuthContext';
 import { getProfile, savePreferredUnits, upsertProfile } from '~/lib/db';
+import { validateBodyMetric } from '~/lib/body-metrics';
 import { isProfileComplete } from '~/lib/profile-gate';
 import {
   convertTyped,
@@ -194,30 +195,32 @@ export default function SetupWizard() {
 
   function validateStep1(): boolean {
     const next: Partial<Record<keyof SetupData, string>> = {};
-    const age = toNum(data.age);
-    if (age === null) next.age = 'This field is required';
-    else if (Number.isNaN(age) || age < 10) next.age = 'Enter an age of 10 or older';
-    const height = toProfileHeightCm(data.height_cm, units);
-    if (height === null) next.height_cm = 'This field is required';
-    else if (Number.isNaN(height) || height <= 100) {
-      next.height_cm =
-        units === 'us' ? 'Enter a height above 39 inches' : 'Enter a height above 100 cm';
-    }
+    const ageErr = validateBodyMetric('age', data.age, units, { required: true });
+    if (ageErr) next.age = ageErr;
+    const heightErr = validateBodyMetric('height', data.height_cm, units, { required: true });
+    if (heightErr) next.height_cm = heightErr;
+    const yearsErr = validateBodyMetric('trainingYears', data.training_years, units);
+    if (yearsErr) next.training_years = yearsErr;
     setErrors(next);
     return Object.values(next).every((v) => !v);
   }
 
   function validateStep2(): boolean {
     const next: Partial<Record<keyof SetupData, string>> = {};
-    const weight = toProfileWeightLb(data.weight_lb, units);
-    if (weight === null) next.weight_lb = 'This field is required';
-    else if (Number.isNaN(weight) || weight <= 50) {
-      next.weight_lb = units === 'us' ? 'Enter a weight above 50 lb' : 'Enter a weight above 23 kg';
-    }
-    const bodyfat = toNum(data.bodyfat_pct);
-    if (bodyfat === null) next.bodyfat_pct = 'This field is required';
-    else if (Number.isNaN(bodyfat) || bodyfat < 0 || bodyfat > 60)
-      next.bodyfat_pct = 'Enter a body fat % between 0 and 60';
+    const weightErr = validateBodyMetric('weight', data.weight_lb, units, { required: true });
+    if (weightErr) next.weight_lb = weightErr;
+    const bfErr = validateBodyMetric('bodyfat', data.bodyfat_pct, units, { required: true });
+    if (bfErr) next.bodyfat_pct = bfErr;
+    setErrors(next);
+    return Object.values(next).every((v) => !v);
+  }
+
+  function validateStep3(): boolean {
+    const next: Partial<Record<keyof SetupData, string>> = {};
+    const goalWeightErr = validateBodyMetric('goalWeight', data.goal_weight_lb, units);
+    if (goalWeightErr) next.goal_weight_lb = goalWeightErr;
+    const goalBfErr = validateBodyMetric('goalBodyfat', data.goal_bodyfat_pct, units);
+    if (goalBfErr) next.goal_bodyfat_pct = goalBfErr;
     setErrors(next);
     return Object.values(next).every((v) => !v);
   }
@@ -242,6 +245,7 @@ export default function SetupWizard() {
 
   async function handleFinish() {
     if (!user) return;
+    if (!validateStep3()) return;
     setSaving(true);
     setSaveError(null);
     try {
@@ -370,12 +374,14 @@ export default function SetupWizard() {
                 type="number"
                 inputMode="decimal"
                 min={0}
+                max={80}
                 step="0.5"
                 value={data.training_years}
                 onChange={(e) => set('training_years', e.target.value)}
                 placeholder="e.g. 2.5"
                 className={fieldClass('training_years')}
               />
+              {fieldError('training_years')}
             </div>
             <div>
               <label htmlFor="setup-training-time" className="label">
@@ -431,8 +437,8 @@ export default function SetupWizard() {
                 id="setup-bodyfat"
                 type="number"
                 inputMode="decimal"
-                min={0}
-                max={60}
+                min={3}
+                max={70}
                 step="0.1"
                 value={data.bodyfat_pct}
                 onChange={(e) => set('bodyfat_pct', e.target.value)}
@@ -470,6 +476,7 @@ export default function SetupWizard() {
                 placeholder={units === 'us' ? 'e.g. 190' : 'e.g. 86'}
                 className={fieldClass('goal_weight_lb')}
               />
+              {fieldError('goal_weight_lb')}
             </div>
             <div>
               <label htmlFor="setup-goal-bodyfat" className="label">
@@ -479,13 +486,14 @@ export default function SetupWizard() {
                 id="setup-goal-bodyfat"
                 type="number"
                 inputMode="decimal"
-                min={0}
-                max={60}
+                min={3}
+                max={70}
                 value={data.goal_bodyfat_pct}
                 onChange={(e) => set('goal_bodyfat_pct', e.target.value)}
                 placeholder="e.g. 15"
                 className={fieldClass('goal_bodyfat_pct')}
               />
+              {fieldError('goal_bodyfat_pct')}
             </div>
 
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-900/50">

@@ -3,6 +3,7 @@ import { describeFunctionsInvokeError } from './macro-errors';
 import { encodeMealPhoto } from './meal-photo';
 import { storedFromUnits, unitsFromStored, type UnitSystem } from './units';
 import type { RuleResult } from './evaluate';
+import { isInapplicableSkip } from './evaluate';
 import type {
   DailyLog,
   DailyLogInsert,
@@ -16,6 +17,7 @@ import type {
   Profile,
   Recommendation,
   RecommendationInsert,
+  Severity,
   SupplementLogRow,
   UserSupplement,
   UserSupplementInsert,
@@ -169,20 +171,88 @@ export async function getRecommendationsBetween(
   return (data ?? []) as Recommendation[];
 }
 
+/**
+ * Manual dismissal. Always stored as passed=false, dismissed=true: a row the
+ * system auto-dismissed earlier (passed=true) would otherwise resurface on the
+ * next re-evaluation, because only passed=false + dismissed=true means "the
+ * user hid this failure".
+ */
 export async function dismissRecommendation(id: string): Promise<void> {
   const { error } = await supabase
     .from('recommendations')
-    .update({ dismissed: true })
+    .update({ passed: false, dismissed: true })
     .eq('id', id);
   if (error) throw new Error(error.message);
 }
 
+export interface LiveRecommendationDismissal {
+  userId: string;
+  logDate: string;
+  ruleId: string;
+  message: string;
+  severity: Severity;
+}
+
+/**
+ * Persist a dismissal for a recommendation that exists only as a live
+ * re-evaluation (no stored row yet). recommendations has no unique key on
+ * (user_id, log_date, rule_id), so update any matching rows first and insert
+ * only when none exist.
+ */
+export async function dismissLiveRecommendation(input: LiveRecommendationDismissal): Promise<void> {
+  const { data, error } = await supabase
+    .from('recommendations')
+    .update({ passed: false, dismissed: true, message: input.message })
+    .eq('user_id', input.userId)
+    .eq('log_date', input.logDate)
+    .eq('rule_id', input.ruleId)
+    .select('id');
+  if (error) throw new Error(error.message);
+  if ((data ?? []).length > 0) return;
+  const row: RecommendationInsert = {
+    user_id: input.userId,
+    log_date: input.logDate,
+    rule_id: input.ruleId,
+    message: input.message,
+    severity: input.severity,
+    passed: false,
+    dismissed: true,
+  };
+  const { error: insertError } = await supabase.from('recommendations').insert(row);
+  if (insertError) throw new Error(insertError.message);
+}
+
+/**
+ * One sync in flight per user/date: concurrent runs read the table, decide,
+ * then write, so two interleaved runs can each act on a stale read. Each call
+ * chains on the previous call for the same key.
+ */
+const syncChains = new Map<string, Promise<unknown>>();
+
 /**
  * Reconcile the recommendations table with fresh evaluation results:
  * failed rules get a row (once), rules that now pass are marked passed+dismissed.
+ * A skipped rule is unknown unless it genuinely no longer applies
+ * (isInapplicableSkip: coaching flag off, or a log input the user cleared).
  * Returns the active (failed, undismissed) recommendations for the date.
  */
-export async function syncRecommendations(
+export function syncRecommendations(
+  userId: string,
+  logDate: string,
+  results: RuleResult[],
+): Promise<Recommendation[]> {
+  const key = `${userId}:${logDate}`;
+  const previous = syncChains.get(key) ?? Promise.resolve();
+  const run = previous.catch(() => undefined).then(() => runSyncRecommendations(userId, logDate, results));
+  syncChains.set(key, run);
+  void run.then(
+    () => { if (syncChains.get(key) === run) syncChains.delete(key); },
+    () => { if (syncChains.get(key) === run) syncChains.delete(key); },
+  );
+  return run;
+}
+
+async function runSyncRecommendations(
   userId: string,
   logDate: string,
   results: RuleResult[],
@@ -221,6 +291,22 @@ export async function syncRecommendations(
       const { error } = await supabase
         .from('recommendations')
         .update({ passed: true, dismissed: true, message: result.message })
+        .eq('id', current.id);
+      if (error) throw new Error(error.message);
+    } else if (
+      result.status === 'skipped' &&
+      current &&
+      !current.passed &&
+      !current.dismissed &&
+      isInapplicableSkip(result)
+    ) {
+      // Stale active failure whose rule genuinely no longer applies (a log
+      // input the user cleared, or the coaching flag turned off): auto-dismiss
+      // as passed so it stops showing, preserving manual dismissals. Never for
+      // missing weekly context, a trigger, or an evaluation error.
+      const { error } = await supabase
+        .from('recommendations')
+        .update({ passed: true, dismissed: true })
         .eq('id', current.id);
       if (error) throw new Error(error.message);
     }

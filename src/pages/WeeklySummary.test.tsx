@@ -31,8 +31,10 @@ const db = {
   getRecommendationsBetween: vi.fn(),
   getRecentWeighIns: vi.fn(),
   getProfile: vi.fn(),
+  listSupplements: vi.fn(),
   upsertWeeklySummary: vi.fn(),
   dismissRecommendation: vi.fn(),
+  dismissLiveRecommendation: vi.fn(),
 };
 vi.mock('~/lib/db', () => ({
   getLogsBetween: (...a: unknown[]) => db.getLogsBetween(...a),
@@ -40,8 +42,10 @@ vi.mock('~/lib/db', () => ({
   getRecommendationsBetween: (...a: unknown[]) => db.getRecommendationsBetween(...a),
   getRecentWeighIns: (...a: unknown[]) => db.getRecentWeighIns(...a),
   getProfile: (...a: unknown[]) => db.getProfile(...a),
+  listSupplements: (...a: unknown[]) => db.listSupplements(...a),
   upsertWeeklySummary: (...a: unknown[]) => db.upsertWeeklySummary(...a),
   dismissRecommendation: (...a: unknown[]) => db.dismissRecommendation(...a),
+  dismissLiveRecommendation: (...a: unknown[]) => db.dismissLiveRecommendation(...a),
 }));
 
 function renderProgress() {
@@ -63,6 +67,7 @@ beforeEach(() => {
   db.getRecommendationsBetween.mockResolvedValue([]);
   db.getRecentWeighIns.mockResolvedValue([]);
   db.getProfile.mockResolvedValue(null);
+  db.listSupplements.mockResolvedValue([]);
   db.upsertWeeklySummary.mockResolvedValue(undefined);
 });
 
@@ -124,5 +129,535 @@ describe('week pager', () => {
       'href',
       '/training',
     );
+  });
+});
+
+function makeLog(date: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id: `dl-${date}`,
+    user_id: 'user-1',
+    log_date: date,
+    day_of_week: format(new Date(`${date}T00:00:00`), 'EEEE'),
+    training_done: false,
+    training_session_type: null,
+    compound_rir: null,
+    isolation_rir: null,
+    double_progression_followed: null,
+    barbell_squat_done: false,
+    barbell_ohp_done: false,
+    daily_calories: null,
+    daily_protein_g: null,
+    daily_carbs_g: null,
+    daily_fat_g: null,
+    pre_gym_snack_time: null,
+    post_gym_meal_time: null,
+    snack_3pm_logged: false,
+    casein_taken: false,
+    dinner_logged: false,
+    dinner_plates: 1,
+    dinner_protein_first: false,
+    candy_cravings_today: 0,
+    creatine_taken: false,
+    beta_alanine_taken: false,
+    omega3_taken: false,
+    caffeine_mg: null,
+    vitamin_d_taken: false,
+    magnesium_taken: false,
+    last_caffeine_time: null,
+    caffeine_cutoff_respected: null,
+    bedtime: null,
+    waketime: null,
+    last_screen_time: null,
+    early_wake: false,
+    sleep_quality: null,
+    energy_score: null,
+    stress_score: null,
+    hunger_score: null,
+    meals_count: null,
+    compound_rest_sec: null,
+    isolation_rest_sec: null,
+    session_minutes: null,
+    full_rom_followed: true,
+    last_deload_date: null,
+    weekly_weight_lb: null,
+    weekly_waist_inches: null,
+    notes: null,
+    created_at: `${date}T00:00:00Z`,
+    ...overrides,
+  };
+}
+
+describe('weekly summary upsert while paging (blocker: wrong-week upsert)', () => {
+  const curStart = format(currentWeekStart, 'yyyy-MM-dd');
+  const prevStart = format(subDays(currentWeekStart, 7), 'yyyy-MM-dd');
+
+  function mockWeeks(prevBehavior: 'ok' | 'fail') {
+    db.getLogsBetween.mockImplementation(async (_uid: string, start: string) => {
+      if (start === curStart) {
+        return [makeLog(curStart, { daily_protein_g: 100, candy_cravings_today: 1 })];
+      }
+      if (start === prevStart) {
+        if (prevBehavior === 'fail' && db.getLogsBetween.mock.calls.filter((c) => c[1] === prevStart).length > 1) {
+          throw new Error('offline');
+        }
+        return [makeLog(prevStart, { daily_protein_g: 200, candy_cravings_today: 5 })];
+      }
+      return [];
+    });
+  }
+
+  function assertUpsertsMatchTheirWeek() {
+    for (const [payload] of db.upsertWeeklySummary.mock.calls as Array<[Record<string, unknown>]>) {
+      if (payload.week_start === curStart) {
+        expect(payload.protein_avg_g).toBe(100);
+        expect(payload.candy_cravings_total).toBe(1);
+      } else if (payload.week_start === prevStart) {
+        expect(payload.protein_avg_g).toBe(200);
+        expect(payload.candy_cravings_total).toBe(5);
+      } else {
+        throw new Error(`unexpected week_start ${String(payload.week_start)}`);
+      }
+    }
+  }
+
+  it('never upserts one week\'s stats under another week\'s date when paging back', async () => {
+    mockWeeks('ok');
+    const user = userEvent.setup();
+    renderProgress();
+    await waitFor(() =>
+      expect(db.upsertWeeklySummary).toHaveBeenCalledWith(expect.objectContaining({ week_start: curStart })),
+    );
+
+    await user.click(screen.getByRole('button', { name: /previous week/i }));
+    await waitFor(() =>
+      expect(db.upsertWeeklySummary).toHaveBeenCalledWith(expect.objectContaining({ week_start: prevStart })),
+    );
+    assertUpsertsMatchTheirWeek();
+  });
+
+  it('does not upsert the previously shown week under the new date when the new week fails to load', async () => {
+    mockWeeks('fail');
+    const user = userEvent.setup();
+    renderProgress();
+    await waitFor(() =>
+      expect(db.upsertWeeklySummary).toHaveBeenCalledWith(expect.objectContaining({ week_start: curStart })),
+    );
+
+    await user.click(screen.getByRole('button', { name: /previous week/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/offline/i);
+    expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+    expect(screen.queryByText(/nothing logged/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/no open recommendations/i)).not.toBeInTheDocument();
+    assertUpsertsMatchTheirWeek();
+    expect(
+      db.upsertWeeklySummary.mock.calls.some(([p]) => (p as { week_start: string }).week_start === prevStart),
+    ).toBe(false);
+  });
+});
+
+describe('dismissing on Progress persists across reloads (blocker: dismiss does not stick)', () => {
+  const todayIso = format(new Date(), 'yyyy-MM-dd');
+
+  interface Row {
+    id: string;
+    user_id: string;
+    log_date: string;
+    rule_id: string;
+    message: string;
+    severity: string;
+    passed: boolean;
+    dismissed: boolean;
+    created_at: string;
+  }
+
+  function fakeRecommendationsTable(initial: Row[]) {
+    const rows: Row[] = initial.map((r) => ({ ...r }));
+    db.getRecommendationsBetween.mockImplementation(async () => rows.map((r) => ({ ...r })));
+    // Mirrors the db.ts contract (covered in db.recommendations.test.ts):
+    // a dismissal is stored as passed=false, dismissed=true.
+    db.dismissRecommendation.mockImplementation(async (id: string) => {
+      const row = rows.find((r) => r.id === id);
+      if (row) Object.assign(row, { passed: false, dismissed: true });
+    });
+    db.dismissLiveRecommendation.mockImplementation(
+      async (input: { userId: string; logDate: string; ruleId: string; message: string; severity: string }) => {
+        rows.push({
+          id: `row-${rows.length + 1}`,
+          user_id: input.userId,
+          log_date: input.logDate,
+          rule_id: input.ruleId,
+          message: input.message,
+          severity: input.severity,
+          passed: false,
+          dismissed: true,
+          created_at: `${input.logDate}T12:00:00Z`,
+        });
+      },
+    );
+    return rows;
+  }
+
+  // Dismiss every visible card (the protein one included), one at a time.
+  async function dismissAll(user: ReturnType<typeof userEvent.setup>) {
+    for (let i = 0; i < 20; i += 1) {
+      const next = screen.queryAllByRole('button', { name: /dismiss recommendation/i })[0];
+      if (!next) return;
+      await user.click(next);
+    }
+  }
+
+  it('a live (re-derived) recommendation stays hidden after dismiss + reload', async () => {
+    db.getLogsBetween.mockImplementation(async (_uid: string, start: string) =>
+      start === format(currentWeekStart, 'yyyy-MM-dd')
+        ? [makeLog(todayIso, { daily_protein_g: 62, daily_calories: 600 })]
+        : [],
+    );
+    const rows = fakeRecommendationsTable([]);
+    const user = userEvent.setup();
+    const first = renderProgress();
+
+    const message = await screen.findByText(/Protein at 62g/i);
+    expect(message).toBeInTheDocument();
+    await dismissAll(user);
+    await waitFor(() => expect(screen.queryByText(/Protein at 62g/i)).not.toBeInTheDocument());
+
+    await waitFor(() =>
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            user_id: 'user-1',
+            log_date: todayIso,
+            rule_id: 'protein_daily_target',
+            passed: false,
+            dismissed: true,
+          }),
+        ]),
+      ),
+    );
+
+    first.unmount();
+    renderProgress();
+    await screen.findByRole('region', { name: /this week's recommendations/i });
+    expect(screen.queryByText(/Protein at 62g/i)).not.toBeInTheDocument();
+  });
+
+  it('a stored row that was auto-dismissed earlier and fails again stays hidden after dismiss + reload', async () => {
+    db.getLogsBetween.mockImplementation(async (_uid: string, start: string) =>
+      start === format(currentWeekStart, 'yyyy-MM-dd')
+        ? [makeLog(todayIso, { daily_protein_g: 62, daily_calories: 600 })]
+        : [],
+    );
+    fakeRecommendationsTable([
+      {
+        id: 'rec-auto',
+        user_id: 'user-1',
+        log_date: todayIso,
+        rule_id: 'protein_daily_target',
+        message: 'Protein OK earlier',
+        severity: 'high',
+        passed: true,
+        dismissed: true,
+        created_at: `${todayIso}T08:00:00Z`,
+      },
+    ]);
+    const user = userEvent.setup();
+    const first = renderProgress();
+    await screen.findByText(/Protein at 62g/i);
+    await dismissAll(user);
+    await waitFor(() => expect(db.dismissRecommendation).toHaveBeenCalledWith('rec-auto'));
+
+    first.unmount();
+    renderProgress();
+    await screen.findByRole('region', { name: /this week's recommendations/i });
+    expect(screen.queryByText(/Protein at 62g/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('Progress waits for the profile before evaluating recommendations (#12)', () => {
+  it('shows no recommendation (and no empty state) computed from DEFAULT_TARGETS while the profile loads', async () => {
+    const todayIso = format(new Date(), 'yyyy-MM-dd');
+    let resolveProfile!: (p: unknown) => void;
+    db.getProfile.mockReturnValue(new Promise((resolve) => { resolveProfile = resolve; }));
+    db.getLogsBetween.mockImplementation(async (_uid: string, start: string) =>
+      start === format(currentWeekStart, 'yyyy-MM-dd')
+        ? [makeLog(todayIso, { daily_protein_g: 62, daily_calories: 600 })]
+        : [],
+    );
+    renderProgress();
+
+    await screen.findByRole('region', { name: /this week's recommendations/i });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(screen.queryByText(/Protein at 62g/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/no open recommendations/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: /this week's priority/i })).not.toBeInTheDocument();
+
+    resolveProfile({
+      id: 'user-1',
+      user_id: 'user-1',
+      age: 32,
+      height_cm: 175,
+      weight_lb: 170,
+      bodyfat_pct: 18,
+      goal_bodyfat_pct: 14,
+      goal_weight_lb: 165,
+      training_years: 2,
+      training_time: '09:00',
+      coaching_flags: [],
+    });
+    expect(await screen.findByText(/Protein at 62g/i)).toBeInTheDocument();
+  });
+});
+
+describe('live re-evaluation and profile personalization on Progress (#12, #13)', () => {
+  const todayIso = format(new Date(), 'yyyy-MM-dd');
+  const todayWeekday = format(new Date(), 'EEEE');
+
+  it('re-evaluates from current daily log instead of showing a stale stored protein recommendation', async () => {
+    db.getProfile.mockResolvedValue({
+      id: 'user-1',
+      user_id: 'user-1',
+      age: 32,
+      height_cm: 175,
+      weight_lb: 170,
+      bodyfat_pct: 18,
+      goal_bodyfat_pct: 14,
+      goal_weight_lb: 165,
+      training_years: 2,
+      training_time: '09:00',
+      coaching_flags: [],
+    });
+    // Current daily log was recalculated to 62g by logging a meal.
+    db.getLogsBetween.mockResolvedValue([
+      {
+        id: 'dl-1',
+        user_id: 'user-1',
+        log_date: todayIso,
+        day_of_week: todayWeekday,
+        training_done: true,
+        training_session_type: null,
+        compound_rir: null,
+        isolation_rir: null,
+        double_progression_followed: null,
+        barbell_squat_done: false,
+        barbell_ohp_done: false,
+        daily_calories: 600,
+        daily_protein_g: 62,
+        daily_carbs_g: 60,
+        daily_fat_g: 15,
+        pre_gym_snack_time: null,
+        post_gym_meal_time: null,
+        snack_3pm_logged: false,
+        casein_taken: false,
+        dinner_logged: false,
+        dinner_plates: 1,
+        dinner_protein_first: false,
+        candy_cravings_today: 0,
+        creatine_taken: false,
+        beta_alanine_taken: false,
+        omega3_taken: false,
+        caffeine_mg: null,
+        vitamin_d_taken: false,
+        magnesium_taken: false,
+        last_caffeine_time: null,
+        caffeine_cutoff_respected: null,
+        bedtime: null,
+        waketime: null,
+        last_screen_time: null,
+        early_wake: false,
+        sleep_quality: null,
+        energy_score: null,
+        stress_score: null,
+        hunger_score: null,
+        meals_count: null,
+        compound_rest_sec: null,
+        isolation_rest_sec: null,
+        session_minutes: null,
+        full_rom_followed: true,
+        last_deload_date: null,
+        weekly_weight_lb: null,
+        weekly_waist_inches: null,
+        notes: null,
+        created_at: `${todayIso}T00:00:00Z`,
+      },
+    ]);
+    // Stale stored row still says 150g from an earlier Daily Totals entry.
+    db.getRecommendationsBetween.mockResolvedValue([
+      {
+        id: 'rec-stale',
+        user_id: 'user-1',
+        log_date: todayIso,
+        rule_id: 'protein_daily_target',
+        message: 'Protein at 150g — below 165g target. Try adding an extra serving at post-gym meal or dinner.',
+        severity: 'high',
+        passed: false,
+        dismissed: false,
+        created_at: `${todayIso}T08:00:00Z`,
+      },
+    ]);
+
+    renderProgress();
+
+    expect(await screen.findByText(/Protein at 62g/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Protein at 150g/i)).not.toBeInTheDocument();
+    // Top priority uses the profile's 170g target, never hardcoded 200g/day.
+    const priority = await screen.findByRole('region', { name: /this week's priority/i });
+    expect(priority).toHaveTextContent(/170g\/day/i);
+    expect(priority).not.toHaveTextContent(/200g\/day/i);
+    // Opt-in habits are omitted from summary compliance when not enabled.
+    await waitFor(() => expect(db.upsertWeeklySummary).toHaveBeenCalled());
+    const savedSummary = db.upsertWeeklySummary.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(savedSummary.casein_compliance_pct).toBeNull();
+    expect(savedSummary.snack_3pm_compliance_pct).toBeNull();
+    expect(savedSummary.caffeine_cutoff_pct).toBeNull();
+  });
+
+  it('drops a stale stored recommendation when the current daily log now passes', async () => {
+    db.getProfile.mockResolvedValue({
+      id: 'user-1',
+      user_id: 'user-1',
+      age: 32,
+      height_cm: 175,
+      weight_lb: 170,
+      bodyfat_pct: 18,
+      goal_bodyfat_pct: 14,
+      goal_weight_lb: 165,
+      training_years: 2,
+      training_time: '09:00',
+      coaching_flags: [],
+    });
+    db.getLogsBetween.mockResolvedValue([
+      {
+        id: 'dl-1',
+        user_id: 'user-1',
+        log_date: todayIso,
+        day_of_week: todayWeekday,
+        training_done: false,
+        training_session_type: null,
+        compound_rir: null,
+        isolation_rir: null,
+        double_progression_followed: null,
+        barbell_squat_done: false,
+        barbell_ohp_done: false,
+        daily_calories: 2050,
+        daily_protein_g: 175,
+        daily_carbs_g: 200,
+        daily_fat_g: 60,
+        pre_gym_snack_time: null,
+        post_gym_meal_time: null,
+        snack_3pm_logged: false,
+        casein_taken: false,
+        dinner_logged: false,
+        dinner_plates: 1,
+        dinner_protein_first: false,
+        candy_cravings_today: 0,
+        creatine_taken: false,
+        beta_alanine_taken: false,
+        omega3_taken: false,
+        caffeine_mg: null,
+        vitamin_d_taken: false,
+        magnesium_taken: false,
+        last_caffeine_time: null,
+        caffeine_cutoff_respected: null,
+        bedtime: null,
+        waketime: null,
+        last_screen_time: null,
+        early_wake: false,
+        sleep_quality: null,
+        energy_score: null,
+        stress_score: null,
+        hunger_score: null,
+        meals_count: null,
+        compound_rest_sec: null,
+        isolation_rest_sec: null,
+        session_minutes: null,
+        full_rom_followed: true,
+        last_deload_date: null,
+        weekly_weight_lb: null,
+        weekly_waist_inches: null,
+        notes: null,
+        created_at: `${todayIso}T00:00:00Z`,
+      },
+    ]);
+    db.getRecommendationsBetween.mockResolvedValue([
+      {
+        id: 'rec-stale',
+        user_id: 'user-1',
+        log_date: todayIso,
+        rule_id: 'protein_daily_target',
+        message: 'Protein at 150g — below 165g target.',
+        severity: 'high',
+        passed: false,
+        dismissed: false,
+        created_at: `${todayIso}T08:00:00Z`,
+      },
+    ]);
+
+    renderProgress();
+
+    await screen.findByRole('region', { name: /this week's recommendations/i });
+    expect(screen.queryByText(/Protein at 150g/i)).not.toBeInTheDocument();
+  });
+
+  it('does not surface inactive supplement rules when re-evaluating past days', async () => {
+    const yesterday = format(subDays(new Date(), 1), 'yyyy-MM-dd');
+    db.listSupplements.mockResolvedValue([]);
+    db.getLogsBetween.mockResolvedValue([
+      {
+        id: 'dl-yest',
+        user_id: 'user-1',
+        log_date: yesterday,
+        day_of_week: format(subDays(new Date(), 1), 'EEEE'),
+        training_done: true,
+        training_session_type: null,
+        compound_rir: null,
+        isolation_rir: null,
+        double_progression_followed: null,
+        barbell_squat_done: false,
+        barbell_ohp_done: false,
+        daily_calories: 2400,
+        daily_protein_g: 200,
+        daily_carbs_g: 250,
+        daily_fat_g: 65,
+        pre_gym_snack_time: null,
+        post_gym_meal_time: null,
+        snack_3pm_logged: false,
+        casein_taken: false,
+        dinner_logged: false,
+        dinner_plates: 1,
+        dinner_protein_first: false,
+        candy_cravings_today: 0,
+        creatine_taken: false,
+        beta_alanine_taken: false,
+        omega3_taken: false,
+        caffeine_mg: null,
+        vitamin_d_taken: false,
+        magnesium_taken: false,
+        last_caffeine_time: null,
+        caffeine_cutoff_respected: null,
+        bedtime: null,
+        waketime: null,
+        last_screen_time: null,
+        early_wake: false,
+        sleep_quality: null,
+        energy_score: null,
+        stress_score: null,
+        hunger_score: null,
+        meals_count: null,
+        compound_rest_sec: null,
+        isolation_rest_sec: null,
+        session_minutes: null,
+        full_rom_followed: true,
+        last_deload_date: null,
+        weekly_weight_lb: null,
+        weekly_waist_inches: null,
+        notes: null,
+        created_at: `${yesterday}T00:00:00Z`,
+      },
+    ]);
+
+    renderProgress();
+
+    const section = await screen.findByRole('region', { name: /this week's recommendations/i });
+    expect(section).not.toHaveTextContent(/creatine|vitamin d|beta-alanine|omega-3|casein/i);
   });
 });

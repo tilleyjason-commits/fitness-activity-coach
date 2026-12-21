@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { addDays, format, startOfWeek, subDays } from 'date-fns';
 import { ChevronRight, CheckCircle2, Dumbbell, Play } from 'lucide-react';
@@ -21,6 +21,7 @@ import {
   EMPTY_WEEKLY,
   evaluateDay,
   getRuleById,
+  isWeeklyDependentRule,
   type WeeklyDerived,
 } from '~/lib/evaluate';
 import {
@@ -94,7 +95,9 @@ function complianceItems(
   log: DailyLog | null,
   includeCreatine: boolean,
   proteinMinG: number,
+  coachingFlags: readonly string[] = [],
 ): ComplianceItem[] {
+  const flags = new Set(coachingFlags);
   const items: ComplianceItem[] = [
     { label: 'Train', to: '/training', status: log?.training_done ? 'pass' : 'pending' },
     {
@@ -107,19 +110,23 @@ function complianceItems(
             ? 'pass'
             : 'fail',
     },
-    { label: 'PM Protein', to: '/log/nutrition', status: log?.casein_taken ? 'pass' : 'pending' },
-    { label: 'Snack', to: '/macros', status: log?.snack_3pm_logged ? 'pass' : 'pending' },
-    {
-      label: 'Sleep',
-      to: '/log/sleep',
-      status:
-        log == null || log.sleep_quality === null
-          ? 'pending'
-          : log.sleep_quality >= 3
-            ? 'pass'
-            : 'fail',
-    },
   ];
+  if (flags.has('habit_casein')) {
+    items.push({ label: 'PM Protein', to: '/log/nutrition', status: log?.casein_taken ? 'pass' : 'pending' });
+  }
+  if (flags.has('habit_snack_3pm')) {
+    items.push({ label: 'Snack', to: '/macros', status: log?.snack_3pm_logged ? 'pass' : 'pending' });
+  }
+  items.push({
+    label: 'Sleep',
+    to: '/log/sleep',
+    status:
+      log == null || log.sleep_quality === null
+        ? 'pending'
+        : log.sleep_quality >= 3
+          ? 'pass'
+          : 'fail',
+  });
   if (includeCreatine) {
     items.push({
       label: 'Creatine',
@@ -394,7 +401,19 @@ export default function Dashboard() {
   const { profile, loaded: profileLoaded } = useProfile();
   const [recs, setRecs] = useState<Recommendation[]>([]);
   const [weighIns, setWeighIns] = useState<DailyLog[]>([]);
-  const [weekly, setWeekly] = useState<WeeklyDerived>(EMPTY_WEEKLY);
+  const [weeklyRaw, setWeeklyRaw] = useState<{
+    logs: DailyLog[];
+    exercises: Awaited<ReturnType<typeof getExerciseLogs>>;
+    prevLogs: DailyLog[];
+    prevExercises: Awaited<ReturnType<typeof getExerciseLogs>>;
+  } | null>(null);
+  // Weekly-dependent rules must not be scored until the week's data settles:
+  // EMPTY_WEEKLY is a placeholder, not "nothing happened this week".
+  const [weeklyStatus, setWeeklyStatus] = useState<'loading' | 'loaded' | 'failed'>('loading');
+  // One recommendation sync in flight at a time; a newer run supersedes any
+  // queued one, and a superseded run's result is dropped.
+  const syncChainRef = useRef<Promise<void>>(Promise.resolve());
+  const syncGenRef = useRef(0);
   const [todayWorkout, setTodayWorkout] = useState<TodayWorkout>({ kind: 'loading' });
   const [workoutAttempt, setWorkoutAttempt] = useState(0);
   const [recsError, setRecsError] = useState(false);
@@ -469,6 +488,7 @@ export default function Dashboard() {
     if (!user) return;
     let cancelled = false;
     const userId = user.id;
+    setWeeklyStatus('loading');
 
     async function loadWeekly() {
       try {
@@ -487,10 +507,15 @@ export default function Dashboard() {
           getExerciseLogs(prevLogs.map((l) => l.id)),
         ]);
         if (cancelled) return;
-        setWeekly(computeWeeklyDerived(logs, exercises, prevLogs, prevExercises));
+        setWeeklyRaw({ logs, exercises, prevLogs, prevExercises });
+        setWeeklyStatus('loaded');
       } catch {
-        // Degrade to EMPTY_WEEKLY — Home must still render today's rules offline.
-        if (!cancelled) setWeekly(EMPTY_WEEKLY);
+        // Degrade to EMPTY_WEEKLY for display, but weekly-dependent rules are
+        // left out of the sync so a stored weekly recommendation stays as-is.
+        if (!cancelled) {
+          setWeeklyRaw(null);
+          setWeeklyStatus('failed');
+        }
       }
     }
 
@@ -500,6 +525,20 @@ export default function Dashboard() {
     };
   }, [user, today]);
 
+  const weekly = useMemo<WeeklyDerived>(
+    () =>
+      weeklyRaw
+        ? computeWeeklyDerived(
+            weeklyRaw.logs,
+            weeklyRaw.exercises,
+            weeklyRaw.prevLogs,
+            weeklyRaw.prevExercises,
+            profile,
+          )
+        : EMPTY_WEEKLY,
+    [weeklyRaw, profile],
+  );
+
   // Re-evaluate the rules and reconcile the recommendations table whenever
   // today's log changes (profile supplies training_time for timing rules).
   // Waits for the supplement list so built-in supplement rules sync only when
@@ -508,6 +547,7 @@ export default function Dashboard() {
   // everything (pre-013 behavior).
   useEffect(() => {
     if (!user || loading || !profileLoaded || supplementsLoading) return;
+    if (weeklyStatus === 'loading') return;
     if (!log) {
       // Functional update so an already-empty list does not trigger a re-render.
       setRecs((current) => (current.length === 0 ? current : []));
@@ -516,9 +556,16 @@ export default function Dashboard() {
 
     let cancelled = false;
     const userId = user.id;
-    const results = evaluateDay(log, weekly, profile);
+    const evaluated = evaluateDay(log, weekly, profile);
+    const results =
+      weeklyStatus === 'failed'
+        ? evaluated.filter((result) => !isWeeklyDependentRule(result.rule))
+        : evaluated;
+    const gen = ++syncGenRef.current;
 
     async function refreshRecommendations() {
+      // A newer run was scheduled while this one waited: skip it entirely.
+      if (cancelled || gen !== syncGenRef.current) return;
       try {
         let next: Recommendation[];
         if (supplementsError) {
@@ -536,19 +583,19 @@ export default function Dashboard() {
           await reconcileInapplicableRecommendations(userId, today, inapplicableIds);
           next = await syncRecommendations(userId, today, applicable);
         }
-        if (!cancelled) {
+        if (!cancelled && gen === syncGenRef.current) {
           setRecs(next);
           setRecsError(false);
         }
       } catch (error) {
-        if (!cancelled) {
+        if (!cancelled && gen === syncGenRef.current) {
           console.error('Failed to refresh recommendations:', error);
           setRecsError(true);
         }
       }
     }
 
-    void refreshRecommendations();
+    syncChainRef.current = syncChainRef.current.then(refreshRecommendations, refreshRecommendations);
     return () => {
       cancelled = true;
     };
@@ -563,6 +610,7 @@ export default function Dashboard() {
     supplementsLoading,
     supplementsError,
     weekly,
+    weeklyStatus,
     recsAttempt,
   ]);
 
@@ -620,7 +668,7 @@ export default function Dashboard() {
       {/* Secondary glance: status only, each dot still its own shortcut. */}
       <section className="card mb-4 py-3" aria-label="Today's compliance">
         <div className="flex flex-wrap items-center justify-between gap-y-2">
-          {complianceItems(log, showCreatine, targets.proteinMinG).map((item) => (
+          {complianceItems(log, showCreatine, targets.proteinMinG, profile?.coaching_flags).map((item) => (
             <Link
               key={item.label}
               to={item.to}

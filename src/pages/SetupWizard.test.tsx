@@ -210,3 +210,86 @@ describe('SetupWizard on an already-complete profile', () => {
     expect(await screen.findByText('home screen')).toBeInTheDocument();
   });
 });
+
+describe('SetupWizard shared range validation (#11)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getProfileMock.mockResolvedValue(null);
+    savePreferredUnitsMock.mockResolvedValue(undefined);
+    upsertProfileMock.mockResolvedValue({ id: 'user-abc', user_id: 'user-abc' });
+  });
+
+  it('rejects upper/lower out-of-range values across all three steps in US mode', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/setup']}>
+        <SetupWizard />
+      </MemoryRouter>,
+    );
+
+    // Step 1: out of bounds age (12), height (98.5 in), training years (81)
+    await user.type(screen.getByLabelText(/age/i), '12');
+    await user.type(screen.getByLabelText(/height/i), '98.5');
+    await user.type(screen.getByLabelText(/training experience/i), '81');
+    await user.click(screen.getByRole('button', { name: /continue/i }));
+    const step1Alerts = screen.getAllByRole('alert').map((a) => a.textContent).join(' | ');
+    expect(step1Alerts).toMatch(/13.*100/);
+    expect(step1Alerts).toMatch(/39\.4.*98\.4.*in/);
+    expect(step1Alerts).toMatch(/0.*80/);
+
+    // Fix Step 1 to valid lower/upper boundaries
+    await user.clear(screen.getByLabelText(/age/i));
+    await user.type(screen.getByLabelText(/age/i), '13');
+    await user.clear(screen.getByLabelText(/height/i));
+    await user.type(screen.getByLabelText(/height/i), '39.4');
+    await user.clear(screen.getByLabelText(/training experience/i));
+    await user.type(screen.getByLabelText(/training experience/i), '80');
+    await user.click(screen.getByRole('button', { name: /continue/i }));
+
+    // Step 2: out of bounds weight (701) and body fat (2)
+    await user.type(screen.getByLabelText(/current weight/i), '701');
+    await user.type(screen.getByLabelText(/body fat/i), '2');
+    await user.click(screen.getByRole('button', { name: /continue/i }));
+    const step2Alerts = screen.getAllByRole('alert').map((a) => a.textContent).join(' | ');
+    expect(step2Alerts).toMatch(/70.*700.*lb/);
+    expect(step2Alerts).toMatch(/3.*70%/);
+
+    // Fix Step 2 to valid boundaries
+    await user.clear(screen.getByLabelText(/current weight/i));
+    await user.type(screen.getByLabelText(/current weight/i), '70');
+    await user.clear(screen.getByLabelText(/body fat/i));
+    await user.type(screen.getByLabelText(/body fat/i), '70');
+    await user.click(screen.getByRole('button', { name: /continue/i }));
+
+    // Step 3: out of bounds goal weight (5000) and goal body fat (71)
+    await user.type(screen.getByLabelText(/goal weight/i), '5000');
+    await user.type(screen.getByLabelText(/goal body fat/i), '71');
+    await user.click(screen.getByRole('button', { name: /start first log/i }));
+    expect(upsertProfileMock).not.toHaveBeenCalled();
+    const step3Alerts = screen.getAllByRole('alert').map((a) => a.textContent).join(' | ');
+    expect(step3Alerts).toMatch(/70.*700.*lb/);
+    expect(step3Alerts).toMatch(/3.*70%/);
+
+    // Fix Step 3 and finish
+    await user.clear(screen.getByLabelText(/goal weight/i));
+    await user.type(screen.getByLabelText(/goal weight/i), '700');
+    await user.clear(screen.getByLabelText(/goal body fat/i));
+    await user.type(screen.getByLabelText(/goal body fat/i), '3');
+    await user.click(screen.getByRole('button', { name: /start first log/i }));
+    expect(upsertProfileMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates metric bounds in metric mode', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/setup']}>
+        <SetupWizard />
+      </MemoryRouter>,
+    );
+    await user.click(screen.getByRole('button', { name: /metric/i }));
+    await user.type(screen.getByLabelText(/age/i), '100');
+    await user.type(screen.getByLabelText(/height/i), '251');
+    await user.click(screen.getByRole('button', { name: /continue/i }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/100.*250.*cm/);
+  });
+});

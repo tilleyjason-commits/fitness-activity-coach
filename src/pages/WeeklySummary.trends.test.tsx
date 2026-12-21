@@ -30,6 +30,7 @@ const db = {
   getRecommendationsBetween: vi.fn(),
   getRecentWeighIns: vi.fn(),
   getProfile: vi.fn(),
+  listSupplements: vi.fn(),
   upsertWeeklySummary: vi.fn(),
   dismissRecommendation: vi.fn(),
 };
@@ -39,8 +40,10 @@ vi.mock('~/lib/db', () => ({
   getRecommendationsBetween: (...a: unknown[]) => db.getRecommendationsBetween(...a),
   getRecentWeighIns: (...a: unknown[]) => db.getRecentWeighIns(...a),
   getProfile: (...a: unknown[]) => db.getProfile(...a),
+  listSupplements: (...a: unknown[]) => db.listSupplements(...a),
   upsertWeeklySummary: (...a: unknown[]) => db.upsertWeeklySummary(...a),
   dismissRecommendation: (...a: unknown[]) => db.dismissRecommendation(...a),
+  dismissLiveRecommendation: vi.fn(),
 }));
 
 function iso(date: Date): string {
@@ -90,6 +93,7 @@ beforeEach(() => {
   db.getRecommendationsBetween.mockResolvedValue([]);
   db.getRecentWeighIns.mockResolvedValue([]);
   db.getProfile.mockResolvedValue(null);
+  db.listSupplements.mockResolvedValue([]);
   db.upsertWeeklySummary.mockResolvedValue(undefined);
 });
 
