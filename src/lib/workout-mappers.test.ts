@@ -11,7 +11,6 @@ import {
   exerciseSlotRebaseAfterRemoval,
   mapRoutineItems,
   mapRoutineRowsToWeeklyRoutines,
-  mapActiveWorkoutToState,
   getWorkoutTotals,
   replaceWorkoutWithRoutine,
   suggestNextSet,
@@ -707,46 +706,3 @@ describe('cardio completion totals', () => {
   });
 });
 
-describe('mapActiveWorkoutToState start time', () => {
-  it('derives startedAt from the earliest of workout.started_at, workout.created_at, and completed set timestamps', () => {
-    const state = mapActiveWorkoutToState({
-      workout: {
-        id: 'w-1',
-        user_id: 'u-1',
-        workout_date: '2026-12-21',
-        status: 'active',
-        started_at: null,
-        created_at: '2026-12-21T10:05:00.000Z',
-        updated_at: '2026-12-21T10:15:00.000Z',
-      },
-      exercises: [
-        {
-          id: 'we-1',
-          workout_id: 'w-1',
-          exercise_id: 'bench',
-          exercise_name: 'Bench Press',
-          muscle_group: 'Chest',
-          target_sets: 1,
-          target_reps: 8,
-          target_weight: 185,
-          sort_order: 0,
-        },
-      ],
-      sets: [
-        {
-          id: 'ws-1',
-          workout_exercise_id: 'we-1',
-          set_number: 1,
-          reps: 8,
-          weight: 185,
-          rir: 2,
-          completed: true,
-          completed_at: '2026-12-21T10:02:00.000Z',
-        },
-      ],
-      cardio: [],
-    });
-
-    expect(state.startedAt).toBe('2026-12-21T10:02:00.000Z');
-  });
-});

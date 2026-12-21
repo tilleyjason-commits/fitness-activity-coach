@@ -8,6 +8,7 @@ import TrainingPage from '~/pages/TrainingPage';
 import RoutinesPage from '~/pages/RoutinesPage';
 import { createEmptyWeeklyRoutines, getTodayWeekday, TRAINING_DAYS } from '~/lib/workout-mappers';
 import { getPendingWorkoutSaves } from '~/lib/workout-offline-queue';
+import { readWorkoutDraft } from '~/lib/workout-draft';
 import type { WeeklyRoutines, Weekday, WorkoutHistoryEntry, WorkoutState } from '~/lib/types';
 
 // Stable identity: TrainingPage keys effects on `user`, so the mock must not
@@ -1413,50 +1414,139 @@ describe('smoke-test workout fixes (#7, #8, #9, #10, #25)', () => {
     expect(screen.queryByTestId('rest-timer-spacer')).not.toBeInTheDocument();
   });
 
-  it('#9 preserves original started_at and duration across reload/remount and resets on new/reloaded workout', async () => {
+  it('#9 starts the clock at the first logged set, not when the routine auto-loads', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const startIso = '2026-12-21T10:00:00.000Z';
-      vi.setSystemTime(new Date(startIso));
+      // Local-time instants so every step stays on the same calendar day.
+      const at = (h: number, m: number) => new Date(2026, 11, 21, h, m);
+      vi.setSystemTime(at(8, 0));
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
       repo.getWeeklyRoutines.mockResolvedValue(routinesWithTodayPreset());
+      const today = format(new Date(), 'yyyy-MM-dd');
 
       const first = renderTraining();
       await screen.findByText('Bench Press');
+      // Seeding the routine at page open does not start the workout.
+      expect(readWorkoutDraft('user-abc', today)?.startedAt ?? null).toBeNull();
 
-      // Log set 1 at +1 min
-      vi.setSystemTime(new Date('2026-12-21T10:01:00.000Z'));
+      // 11 hours later the first set is logged: that is the start.
+      vi.setSystemTime(at(19, 0));
+      const firstSetIso = new Date().toISOString();
       await user.click(screen.getByRole('button', { name: /complete set 1/i }));
       expect(screen.getByText(/1\/3 sets/i)).toBeInTheDocument();
+      expect(readWorkoutDraft('user-abc', today)?.startedAt).toBe(firstSetIso);
 
-      // Simulate reload 10 minutes after original start
+      // Reload 10 minutes later keeps the stamped start.
       first.unmount();
-      vi.setSystemTime(new Date('2026-12-21T10:10:00.000Z'));
+      vi.setSystemTime(at(19, 10));
       const second = renderTraining();
       await screen.findByText('Bench Press');
 
       await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
       expect(screen.getByText(/Time 10:00/)).toBeInTheDocument();
+      expect(screen.queryByText(/Time 6\d\d:/)).not.toBeInTheDocument();
 
       await user.click(screen.getByRole('button', { name: 'Finish' }));
       await waitFor(() => expect(repo.completeWorkout).toHaveBeenCalledTimes(1));
       expect(repo.completeWorkout).toHaveBeenCalledWith(
         'user-abc',
         expect.any(String),
-        expect.objectContaining({ startedAt: startIso }),
+        expect.objectContaining({ startedAt: firstSetIso }),
       );
 
-      // Starting a fresh workout later starts a new clock, not the old startIso.
-      const freshIso = '2026-12-21T11:30:00.000Z';
-      vi.setSystemTime(new Date(freshIso));
+      // Repeating the day starts unstamped; the clock starts at its first set.
+      vi.setSystemTime(at(20, 30));
       await user.click(screen.getByRole('button', { name: 'Workout' }));
       await user.click(await screen.findByRole('button', { name: /repeat today/i }));
       await screen.findByText('Bench Press');
+      vi.setSystemTime(at(21, 0));
+      await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+      expect(screen.getByText(/Time 0:00/)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Keep going' }));
 
-      vi.setSystemTime(new Date('2026-12-21T11:32:00.000Z'));
+      await user.click(screen.getByRole('button', { name: /complete set 1/i }));
+      vi.setSystemTime(at(21, 2));
       await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
       expect(screen.getByText(/Time 2:00/)).toBeInTheDocument();
       second.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#9 a reloaded workout starts when a cardio item is checked off', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const at = (h: number, m: number) => new Date(2026, 11, 21, h, m);
+      vi.setSystemTime(at(7, 0));
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      repo.getWorkoutHistory.mockResolvedValue([
+        {
+          id: 'h-cardio-only',
+          date: '2026-12-19',
+          loggedAt: '2026-12-19T18:00:00.000Z',
+          totalSets: 0,
+          completedSets: 0,
+          totalCardioMinutes: 20,
+          totalCardioMiles: 1.5,
+          exercises: [],
+          cardioExercises: [
+            {
+              equipment: { id: 'treadmill', name: 'Treadmill', category: 'Running', description: '' },
+              durationMinutes: 20,
+              distanceMiles: 1.5,
+            },
+          ],
+        },
+      ]);
+      const today = format(new Date(), 'yyyy-MM-dd');
+
+      renderTraining('/training?tab=history');
+      await user.click(await screen.findByRole('button', { name: /dec 19, 2026/i }));
+      await user.click(screen.getByRole('button', { name: /reload workout from/i }));
+      const cardioBox = await screen.findByRole('checkbox', { name: /mark treadmill done/i });
+      expect(readWorkoutDraft('user-abc', today)?.startedAt ?? null).toBeNull();
+
+      vi.setSystemTime(at(10, 0));
+      const checkedIso = new Date().toISOString();
+      await user.click(cardioBox);
+      expect(readWorkoutDraft('user-abc', today)?.startedAt).toBe(checkedIso);
+
+      vi.setSystemTime(at(10, 25));
+      await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+      expect(screen.getByText(/Time 25:00/)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#9 a cloud workout with nothing completed shows no elapsed time hours later', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(new Date(2026, 11, 21, 6, 0));
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      repo.getActiveWorkout.mockResolvedValue({
+        date: format(new Date(), 'yyyy-MM-dd'),
+        exercises: [
+          {
+            exercise: { id: 'bench-press', name: 'Bench Press', muscleGroup: 'Chest' },
+            targetSets: 1,
+            targetReps: 8,
+            targetWeight: 185,
+            sets: [{ reps: 8, weight: 185, rir: null, completed: false }],
+          },
+        ],
+        cardioExercises: [],
+      });
+
+      renderTraining();
+      await screen.findByText('Bench Press');
+      vi.setSystemTime(new Date(2026, 11, 21, 9, 0));
+      await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+      expect(screen.getByText(/Time 0:00/)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Finish' }));
+      await waitFor(() => expect(repo.completeWorkout).toHaveBeenCalledTimes(1));
+      expect(repo.completeWorkout.mock.calls[0][2]?.startedAt ?? null).toBeNull();
     } finally {
       vi.useRealTimers();
     }

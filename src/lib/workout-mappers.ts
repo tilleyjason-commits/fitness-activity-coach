@@ -416,22 +416,6 @@ export function getWorkoutTotals(workout: WorkoutState) {
   };
 }
 
-/** Return the earliest valid ISO timestamp among candidates, or null when none parse. */
-export function earliestTimestamp(...candidates: Array<string | null | undefined>): string | null {
-  let bestMs = Number.POSITIVE_INFINITY;
-  let bestIso: string | null = null;
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    const ms = Date.parse(candidate);
-    if (!Number.isFinite(ms)) continue;
-    if (ms < bestMs) {
-      bestMs = ms;
-      bestIso = candidate;
-    }
-  }
-  return bestIso;
-}
-
 export interface LoggedSetDisplay {
   label: string;
   detail: string;
@@ -669,11 +653,13 @@ function mapCardioRows(data: LoadedWorkoutData, defaultCompleted?: boolean): Car
 }
 
 export function mapActiveWorkoutToState(data: LoadedWorkoutData): WorkoutState {
-  const startedAt = earliestTimestamp(
-    data.workout.started_at,
-    data.workout.created_at,
-    ...data.sets.filter((s) => s.completed).map((s) => s.completed_at),
-  );
+  // A workout starts at the first completed set. save_workout never writes
+  // workout_sets.completed_at and the active row's started_at stays NULL until
+  // completion, while the row itself is created when the routine auto-loads.
+  // So a cloud restore without a local draft can only fall back to the row's
+  // created_at, and only once something is completed.
+  const hasCompletedSet = data.sets.some((s) => s.completed);
+  const startedAt = hasCompletedSet ? data.workout.created_at : null;
   return {
     date: data.workout.workout_date,
     exercises: mapExerciseRows(data),

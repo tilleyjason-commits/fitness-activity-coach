@@ -53,7 +53,6 @@ import {
   createWorkoutExercise,
   createWorkoutFromHistoryEntry,
   applyPreviousSessionToWorkout,
-  earliestTimestamp,
   findLastPerformance,
   exerciseOccurrenceAt,
   exerciseSlotKey,
@@ -101,6 +100,16 @@ function routinesWithExercises(weekly: WeeklyRoutines | null, excludeDay?: strin
   return TRAINING_DAYS.map((day) => weekly[day]).filter(
     (routine) => routine.day !== excludeDay && routineHasItems(routine),
   );
+}
+
+function hasCompletedWork(workout: WorkoutState): boolean {
+  const totals = getWorkoutTotals(workout);
+  return totals.completedSets > 0 || totals.completedCardioCount > 0;
+}
+
+/** The workout starts at its first completed set or checked-off cardio item. */
+function stampStart(workout: WorkoutState, nowIso: string): WorkoutState {
+  return workout.startedAt ? workout : { ...workout, startedAt: nowIso };
 }
 
 function OtherDayButtons({
@@ -195,7 +204,6 @@ export default function TrainingPage() {
   const [focusIndex, setFocusIndex] = useState(0);
   const [exertion, setExertion] = useState(7);
   const [decisions, setDecisions] = useState<Record<string, 'accept' | 'skip'>>({});
-  const startedAtRef = useRef<string | null>(null);
   const restSecondsRef = useRef(0);
   const [finishing, setFinishing] = useState(false);
   const finishDialogRef = useRef<HTMLDivElement>(null);
@@ -351,12 +359,9 @@ export default function TrainingPage() {
       if (!restored && !alreadyCompleted && routinePreset) {
         // Auto-populate the workout from today's routine preset — but never
         // after a completed workout: repeating a day is an explicit action.
-        const nowIso = new Date().toISOString();
-        const seeded: WorkoutState = {
-          ...replaceWorkoutWithRoutine(routinePreset, today),
-          startedAt: nowIso,
-        };
-        startedAtRef.current = nowIso;
+        // The workout has not started yet: startedAt is stamped by the first
+        // completed set or checked-off cardio item.
+        const seeded: WorkoutState = replaceWorkoutWithRoutine(routinePreset, today);
         suppressRoutineLearningRef.current = false;
         setSourceDay(routinePreset.day);
         sourceRoutineRef.current = routinePreset;
@@ -383,15 +388,16 @@ export default function TrainingPage() {
               exerciseOccurrenceAt(restored.exercises, index),
             )));
         }
+        // Keep a stamped start from the draft. A legacy draft that has
+        // completed work but no stamp may borrow the cloud fallback (row
+        // created_at, only set when the cloud copy has completed sets).
+        // Nothing completed means the workout has not started.
         const resolvedStartedAt = restored
-          ? (fromDraft
-            ? (restored.startedAt ?? active?.startedAt ?? new Date().toISOString())
-            : (restored.startedAt ?? new Date().toISOString()))
+          ? (restored.startedAt ?? (fromDraft && hasCompletedWork(restored) ? active?.startedAt : null) ?? null)
           : null;
         const restoredWithStart = restored
-          ? (restored.startedAt === resolvedStartedAt ? restored : { ...restored, startedAt: resolvedStartedAt })
+          ? ((restored.startedAt ?? null) === resolvedStartedAt ? restored : { ...restored, startedAt: resolvedStartedAt })
           : null;
-        startedAtRef.current = resolvedStartedAt;
         if (restoredWithStart && restoredWithStart !== restored) {
           persistWorkoutDraft(user.id, restoredWithStart, pendingPrefillRef.current);
         }
@@ -478,14 +484,6 @@ export default function TrainingPage() {
     };
   }, [user, workout]);
 
-  useEffect(() => {
-    if (workout) {
-      startedAtRef.current = workout.startedAt ?? startedAtRef.current ?? new Date().toISOString();
-    } else {
-      startedAtRef.current = null;
-    }
-  }, [workout]);
-
   const mutateWorkout = useCallback((updater: (current: WorkoutState) => WorkoutState) => {
     setSaveError(null);
     dirtyRef.current = true;
@@ -513,12 +511,11 @@ export default function TrainingPage() {
     setDayPickerOpen(false);
     setPendingReplace(null);
     setFocusIndex(0);
-    const nowIso = new Date().toISOString();
-    startedAtRef.current = nowIso;
     restSecondsRef.current = 0;
+    // Not started until the first completed set or checked-off cardio.
     const next: WorkoutState = routine
-      ? { ...replaceWorkoutWithRoutine(routine, today), startedAt: nowIso }
-      : { exercises: [], cardioExercises: [], date: today, startedAt: nowIso };
+      ? replaceWorkoutWithRoutine(routine, today)
+      : { exercises: [], cardioExercises: [], date: today };
     pendingPrefillRef.current = new Map(
       exerciseSlotKeys(next.exercises).map((slot, index) => [slot, JSON.stringify(next.exercises[index])]),
     );
@@ -549,13 +546,9 @@ export default function TrainingPage() {
     setSourceDay(null);
     sourceRoutineRef.current = null;
     suppressRoutineLearningRef.current = true;
-    const nowIso = new Date().toISOString();
-    startedAtRef.current = nowIso;
     restSecondsRef.current = 0;
-    const next: WorkoutState = {
-      ...createWorkoutFromHistoryEntry(entry, today),
-      startedAt: nowIso,
-    };
+    // Not started until the first completed set or checked-off cardio.
+    const next: WorkoutState = createWorkoutFromHistoryEntry(entry, today);
     // Suppress newer-session auto-prefill for all reloaded slots so delayed
     // history or a remount never overwrites the chosen historical session.
     prefilledExerciseIdsRef.current.clear();
@@ -639,12 +632,9 @@ export default function TrainingPage() {
   const logSet = useCallback(
     (exIdx: number, setIdx: number, reps: number, weight: number, rir: number | null) => {
       const setNowIso = new Date().toISOString();
-      mutateWorkout((current) => {
-        const updated = updateSetRecord(current, exIdx, setIdx, { reps, weight, rir });
-        const effectiveStart = earliestTimestamp(current.startedAt, startedAtRef.current, setNowIso);
-        startedAtRef.current = effectiveStart;
-        return effectiveStart ? { ...updated, startedAt: effectiveStart } : updated;
-      });
+      mutateWorkout((current) =>
+        stampStart(updateSetRecord(current, exIdx, setIdx, { reps, weight, rir }), setNowIso),
+      );
       const exerciseId = workout?.exercises[exIdx]?.exercise.id;
       const currentRoutine = suppressRoutineLearningRef.current ? null : (sourceRoutineRef.current ?? todayRoutineRef.current);
       if (exerciseId && currentRoutine) {
@@ -786,12 +776,17 @@ export default function TrainingPage() {
 
   const toggleCardio = useCallback(
     (cardioIdx: number) => {
-      mutateWorkout((current) => ({
-        ...current,
-        cardioExercises: current.cardioExercises.map((ce, i) =>
-          i === cardioIdx ? { ...ce, completed: ce.completed !== true } : ce,
-        ),
-      }));
+      const nowIso = new Date().toISOString();
+      mutateWorkout((current) => {
+        const checking = current.cardioExercises[cardioIdx]?.completed !== true;
+        const next = {
+          ...current,
+          cardioExercises: current.cardioExercises.map((ce, i) =>
+            i === cardioIdx ? { ...ce, completed: ce.completed !== true } : ce,
+          ),
+        };
+        return checking ? stampStart(next, nowIso) : next;
+      });
     },
     [mutateWorkout],
   );
@@ -810,7 +805,7 @@ export default function TrainingPage() {
       ...fullWorkout,
       cardioExercises: fullWorkout.cardioExercises.filter((ce) => ce.completed === true),
     };
-    const effectiveStartedAt = fullWorkout.startedAt ?? startedAtRef.current;
+    const effectiveStartedAt = fullWorkout.startedAt ?? null;
     try {
       // Drain the FULL workout first; flush() rejects on failure so we can
       // never mark an unsaved workout as completed.
@@ -909,7 +904,7 @@ export default function TrainingPage() {
         Math.max(...sets.map((set) => set.weight * (1 + set.reps / 30))),
       ]),
     );
-    const effectiveStartedAt = workout.startedAt ?? startedAtRef.current;
+    const effectiveStartedAt = workout.startedAt ?? null;
     return buildScorecard(
       workout.exercises.map((exercise) => ({
         id: exercise.exercise.id,
@@ -1284,7 +1279,9 @@ export default function TrainingPage() {
             </p>
             <div className="mb-4 grid grid-cols-2 gap-2 text-left text-sm">
               <p className="tabular-nums">Volume {finishScorecard?.volumeLb ?? 0} lb</p>
-              <p className="tabular-nums">Time {formatClock(finishScorecard?.elapsedSeconds ?? null)}</p>
+              <p className="tabular-nums">
+                Time {workout.startedAt ? formatClock(finishScorecard?.elapsedSeconds ?? null) : formatClock(0)}
+              </p>
             </div>
             <label className="mb-3 block text-left text-sm font-semibold">
               <span>Exertion {exertion} / 10</span>
