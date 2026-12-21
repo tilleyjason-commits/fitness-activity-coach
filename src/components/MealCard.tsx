@@ -70,6 +70,11 @@ interface MealCardProps {
   isFavorited?: boolean;
   onToggleFavorite?: () => void;
   /**
+   * False while the day's meals are loading or after a failed read. A missing
+   * `mealLog` then means "unknown", not "deleted", so an open edit is kept.
+   */
+  serverStateKnown?: boolean;
+  /**
    * Present when this slot's latest edit is saved on-device awaiting sync.
    * `rejected` means the server refused it: show Retry and Discard, never
    * "will sync" copy.
@@ -222,7 +227,7 @@ function QuickAddChips({
 /** One meal slot: describe → AI calculate → edit → save into meal_logs. */
 export function MealCard({
   slot,
-  mealLog,
+  mealLog: currentMealLog,
   foods,
   slotTimes = MEAL_SLOT_TIMES,
   onCalculate,
@@ -233,10 +238,20 @@ export function MealCard({
   recents = [],
   isFavorited = false,
   onToggleFavorite,
+  serverStateKnown = true,
   pendingSync = null,
 }: MealCardProps) {
   const slotMeta = slotTimes[slot] ?? MEAL_SLOT_TIMES[slot];
-  const [state, setState] = useState<CardState>(mealLog ? 'saved' : 'idle');
+  const [state, setState] = useState<CardState>(currentMealLog ? 'saved' : 'idle');
+  // The meal an open edit belongs to. When a background read fails, the page
+  // drops its rows; hold on to this one until the server state is known again,
+  // or the edit would be thrown away. Never holds a meal that is only being
+  // viewed, and a successful clear lets go of it at once.
+  const heldMealLog = useRef<MealLog | null>(currentMealLog);
+  if (currentMealLog) heldMealLog.current = currentMealLog;
+  else if (serverStateKnown) heldMealLog.current = null;
+  const isEditing = state !== 'saved' && state !== 'idle';
+  const mealLog = currentMealLog ?? (isEditing ? heldMealLog.current : null);
   const [description, setDescription] = useState(mealLog?.raw_input ?? '');
   const [mealTime, setMealTime] = useState(
     toHHMM(mealLog?.meal_time ?? null) ?? slotMeta.start,
@@ -404,6 +419,7 @@ export function MealCard({
     setSaving(true);
     try {
       await onClear(slot);
+      heldMealLog.current = null;
       // Parent reload drops mealLog → the sync effect resets this card to idle
       // and collapses it; focus then moves to the slot's add button.
       focusAddAfterCollapse.current = true;

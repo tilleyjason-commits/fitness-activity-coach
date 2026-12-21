@@ -441,4 +441,58 @@ describe('MacroTrackerPage background reloads keep cards mounted', () => {
     });
     expect(await screen.findByText(/Chicken/)).toBeInTheDocument();
   });
+
+  describe('a failed background reload while a saved meal is being edited', () => {
+    async function editLunchThenFailReload() {
+      getMealLogsMock
+        .mockResolvedValueOnce([lunchLog()])
+        .mockRejectedValueOnce(new Error('Failed to fetch'));
+      getMealFoodsMock.mockResolvedValueOnce([chicken()]).mockResolvedValue([chicken()]);
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { user, lunchCard } = await renderWithLunch();
+      await user.click(within(lunchCard).getByRole('button', { name: /^edit$/i }));
+      const description = within(lunchCard).getByLabelText('Lunch description');
+      await user.clear(description);
+      await user.type(description, 'chicken bowl, extra rice');
+      // Saving another slot re-reads the day's meals, and that read fails.
+      await user.click(screen.getByRole('button', { name: /^Add Dinner/i }));
+      const dinner = screen.getByRole('region', { name: 'Dinner' });
+      await user.click(within(dinner).getByRole('button', { name: /add food manually/i }));
+      await user.type(within(dinner).getByLabelText('Food name'), 'Tofu');
+      await user.click(within(dinner).getByRole('button', { name: 'Save' }));
+      const retry = await screen.findByRole('button', { name: /^retry$/i });
+      return { user, lunchCard, retry };
+    }
+
+    it('keeps the edit, and still keeps it after Retry brings the meal back', async () => {
+      const { user, lunchCard, retry } = await editLunchThenFailReload();
+      expect(within(lunchCard).getByLabelText('Lunch description')).toHaveValue('chicken bowl, extra rice');
+
+      getMealLogsMock.mockResolvedValue([lunchLog()]);
+      await user.click(retry);
+      await waitFor(() => expect(screen.queryByRole('button', { name: /^retry$/i })).toBeNull());
+      expect(within(lunchCard).getByLabelText('Lunch description')).toHaveValue('chicken bowl, extra rice');
+      expect(within(lunchCard).getByLabelText('Food name')).toHaveValue('Chicken');
+    });
+
+    it('drops the edit once a successful read shows the meal is gone', async () => {
+      const { user, retry } = await editLunchThenFailReload();
+      getMealLogsMock.mockResolvedValue([]);
+      await user.click(retry);
+      expect(await screen.findByRole('button', { name: /^Add Lunch/i })).toBeInTheDocument();
+      expect(screen.queryByLabelText('Lunch description')).toBeNull();
+    });
+
+    it('Clear still asks first and deletes on the server while the meal is held', async () => {
+      const { user, lunchCard } = await editLunchThenFailReload();
+      getMealLogsMock.mockRejectedValue(new Error('Failed to fetch'));
+      await user.click(within(lunchCard).getByRole('button', { name: 'Clear Lunch' }));
+      expect(deleteMealMock).not.toHaveBeenCalled();
+      await user.click(within(lunchCard).getByRole('button', { name: /^clear meal$/i }));
+
+      await waitFor(() => expect(deleteMealMock).toHaveBeenCalledWith(`dl-${today}`, 'lunch'));
+      // The follow-up read failed too, but the cleared meal must not linger.
+      expect(await screen.findByRole('button', { name: /^Add Lunch/i })).toBeInTheDocument();
+    });
+  });
 });

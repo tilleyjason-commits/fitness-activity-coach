@@ -39,10 +39,12 @@ import { statusAfterOfflineFlush } from '~/lib/offline-flush-status';
 import {
   chooseWorkoutToRestore,
   clearWorkoutDraft,
+  isSessionInProgress,
   isWorkoutFromHistory,
   persistWorkoutDraft,
   persistWorkoutHistorySource,
   persistWorkoutSourceDay,
+  readInProgressDraftDate,
   readWorkoutDraft,
   readWorkoutSourceDay,
   readPendingWorkoutPrefill,
@@ -112,6 +114,31 @@ function stampStart(workout: WorkoutState, nowIso: string): WorkoutState {
   return workout.startedAt ? workout : { ...workout, startedAt: nowIso };
 }
 
+function calendarDay(): string {
+  return format(new Date(), 'yyyy-MM-dd');
+}
+
+/**
+ * The current calendar date, refreshed on a timer and when the app is resumed
+ * rather than on every render: a tap just after midnight must not swap the
+ * page to another day underneath the user.
+ */
+function useCalendarDay(): string {
+  const [day, setDay] = useState(calendarDay);
+  useEffect(() => {
+    const sync = () => setDay(calendarDay());
+    const timer = setInterval(sync, 60_000);
+    window.addEventListener('focus', sync);
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', sync);
+      document.removeEventListener('visibilitychange', sync);
+    };
+  }, []);
+  return day;
+}
+
 function OtherDayButtons({
   routines,
   onStart,
@@ -159,7 +186,7 @@ function LoadingSkeleton() {
 /** Training tab: live workout logging with history and routine kick-off. */
 export default function TrainingPage() {
   const { user } = useAuth();
-  const today = format(new Date(), 'yyyy-MM-dd');
+  const calendarToday = useCalendarDay();
 
   // Deep-linkable tab: /training?tab=history opens with History selected
   // (the Routines page "History" tab relies on this).
@@ -168,6 +195,14 @@ export default function TrainingPage() {
     searchParams.get('tab') === 'history' ? 'history' : 'workout',
   );
   const [workout, setWorkout] = useState<WorkoutState | null>(null);
+  // The day this page is working on. A started workout keeps its own date past
+  // midnight, including after a reload, so it is logged and finished on the
+  // day it began. Everything else follows the calendar.
+  const nowMs = Date.now();
+  const sessionDate = workout
+    ? (isSessionInProgress(workout, nowMs) ? workout.date : null)
+    : (user ? readInProgressDraftDate(user.id, nowMs) : null);
+  const today = sessionDate ?? calendarToday;
   const displayedWorkoutDateRef = useRef(today);
   displayedWorkoutDateRef.current = workout?.date ?? today;
   const [completedToday, setCompletedToday] = useState(false);
@@ -457,12 +492,15 @@ export default function TrainingPage() {
 
   // Every mutation marks the state dirty; the controller debounces, coalesces
   // and serializes the actual saves.
+  // While Finish runs, nothing new is scheduled: a save landing after the
+  // workout is completed would create another active one. A failed Finish
+  // clears `finishing`, and anything still dirty is saved then.
   useEffect(() => {
-    if (!user || !workout || !dirtyRef.current) return;
+    if (!user || !workout || finishing || !dirtyRef.current) return;
     persistWorkoutDraft(user.id, workout, pendingPrefillRef.current);
     dirtyRef.current = false;
     autosaveRef.current?.schedule(workout);
-  }, [user, workout]);
+  }, [user, workout, finishing]);
 
   // Mobile window-switch / PWA backgrounding often remounts before the
   // 1.2s autosave debounce fires. Snapshot immediately and flush cloud save.
@@ -496,6 +534,9 @@ export default function TrainingPage() {
   }, [user]);
 
   function startWorkout(routine?: DailyRoutine) {
+    // A new workout belongs to the current day, even when it replaces one
+    // that was carried past midnight.
+    const startDate = calendarDay();
     loadWorkoutRequestRef.current += 1;
     setSaveError(null);
     setShowSelector(false);
@@ -503,19 +544,19 @@ export default function TrainingPage() {
     // A brand-new workout is eligible for the previous-session prefill again.
     prefilledExerciseIdsRef.current.clear();
     setDecisions({});
-    if (user) clearPrefilledExercises(user.id, today);
+    if (user) clearPrefilledExercises(user.id, startDate);
     suppressRoutineLearningRef.current = false;
     setSourceDay(routine?.day ?? null);
     sourceRoutineRef.current = routine ?? null;
-    if (user) persistWorkoutSourceDay(user.id, today, routine?.day ?? null);
+    if (user) persistWorkoutSourceDay(user.id, startDate, routine?.day ?? null);
     setDayPickerOpen(false);
     setPendingReplace(null);
     setFocusIndex(0);
     restSecondsRef.current = 0;
     // Not started until the first completed set or checked-off cardio.
     const next: WorkoutState = routine
-      ? replaceWorkoutWithRoutine(routine, today)
-      : { exercises: [], cardioExercises: [], date: today };
+      ? replaceWorkoutWithRoutine(routine, startDate)
+      : { exercises: [], cardioExercises: [], date: startDate };
     pendingPrefillRef.current = new Map(
       exerciseSlotKeys(next.exercises).map((slot, index) => [slot, JSON.stringify(next.exercises[index])]),
     );
@@ -534,6 +575,7 @@ export default function TrainingPage() {
   }
 
   function reloadFromHistory(entry: WorkoutHistoryEntry) {
+    const startDate = calendarDay();
     loadWorkoutRequestRef.current += 1;
     setLoading(false);
     setLoadError(null);
@@ -548,16 +590,16 @@ export default function TrainingPage() {
     suppressRoutineLearningRef.current = true;
     restSecondsRef.current = 0;
     // Not started until the first completed set or checked-off cardio.
-    const next: WorkoutState = createWorkoutFromHistoryEntry(entry, today);
+    const next: WorkoutState = createWorkoutFromHistoryEntry(entry, startDate);
     // Suppress newer-session auto-prefill for all reloaded slots so delayed
     // history or a remount never overwrites the chosen historical session.
     prefilledExerciseIdsRef.current.clear();
     pendingPrefillRef.current = new Map();
     if (user) {
-      clearPrefilledExercises(user.id, today);
-      persistWorkoutHistorySource(user.id, today);
+      clearPrefilledExercises(user.id, startDate);
+      persistWorkoutHistorySource(user.id, startDate);
     }
-    markPrefilled(today, exerciseSlotKeys(next.exercises));
+    markPrefilled(startDate, exerciseSlotKeys(next.exercises));
     dirtyRef.current = true;
     if (user) persistWorkoutDraft(user.id, next, pendingPrefillRef.current);
     setWorkout(next);
@@ -710,7 +752,8 @@ export default function TrainingPage() {
   // Restored snapshots and exercises the user has edited are authoritative;
   // neither persistent nor in-memory guards depend on a completed set.
   useEffect(() => {
-    if (!user || !workout || loading || historyLoading || historyError) return;
+    // Not while Finish runs: the workout being completed is final.
+    if (!user || !workout || loading || finishing || historyLoading || historyError) return;
     const done = readPrefilledExerciseIds(user.id, workout.date);
     const slots = exerciseSlotKeys(workout.exercises);
     const pending = new Set(slots.filter((slot, index) => {
@@ -723,7 +766,7 @@ export default function TrainingPage() {
     markPrefilled(workout.date, pending);
     const next = applyPreviousSessionToWorkout(workout, history, pending);
     if (next !== workout) mutateWorkout((current) => applyPreviousSessionToWorkout(current, history, pending));
-  }, [user, workout, history, loading, historyLoading, historyError, mutateWorkout, markPrefilled]);
+  }, [user, workout, history, loading, finishing, historyLoading, historyError, mutateWorkout, markPrefilled]);
 
   const removeExercise = useCallback(
     (exIdx: number) => {
@@ -801,6 +844,8 @@ export default function TrainingPage() {
     // every cardio row, so a later replay would delete unchecked cardio from
     // a workout that is still active.
     const fullWorkout = workout;
+    // The row being completed is the workout's own date, not the clock's.
+    const workoutDate = fullWorkout.date;
     const workoutToComplete: WorkoutState = {
       ...fullWorkout,
       cardioExercises: fullWorkout.cardioExercises.filter((ce) => ce.completed === true),
@@ -820,20 +865,22 @@ export default function TrainingPage() {
       return;
     }
     try {
-      await runExclusiveWorkoutDate(user.id, today, async () => {
+      await runExclusiveWorkoutDate(user.id, workoutDate, async () => {
         await saveWorkoutState(user.id, workoutToComplete);
-        await completeWorkout(user.id, today, {
+        await completeWorkout(user.id, workoutDate, {
           startedAt: effectiveStartedAt,
           restSeconds: restSecondsRef.current,
           exertion,
         });
         // The workout is final. Dequeue only after in-flight saves for this
         // date have settled, so a stale flush cannot recreate an active row.
-        dequeueWorkoutSave(user.id, today);
+        dequeueWorkoutSave(user.id, workoutDate);
       });
     } catch (e) {
       // The session stays active. The cloud copy may have lost unchecked
       // cardio, so re-save the full workout through the normal autosaver.
+      // Schedule now in case the page closes; the autosave effect follows up
+      // with anything that changed once `finishing` clears.
       dirtyRef.current = true;
       autosaveRef.current?.schedule(fullWorkout);
       setSaveError(e instanceof Error ? e.message : 'Failed to finish workout');
@@ -859,7 +906,7 @@ export default function TrainingPage() {
           return recordOverloadDecision({
             userId: user.id,
             exerciseId,
-            workoutDate: today,
+            workoutDate,
             decision,
             suggestedReps: suggestion?.reps ?? null,
             suggestedWeight: suggestion?.weight ?? null,
@@ -867,7 +914,7 @@ export default function TrainingPage() {
         }),
       ).catch(() => undefined);
       clearWorkoutDraft(user.id);
-      clearPrefilledExercises(user.id, today);
+      clearPrefilledExercises(user.id, workoutDate);
       clearPersistedTimer();
       suppressRoutineLearningRef.current = false;
       setSourceDay(null);
@@ -879,10 +926,11 @@ export default function TrainingPage() {
       setShowRestTimer(false);
       setShowSelector(false);
       setMode('history');
+      // Done: a workout started while history refreshes must autosave normally.
+      setFinishing(false);
       await loadHistory();
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : 'Failed to finish workout');
-    } finally {
       setFinishing(false);
     }
   }
