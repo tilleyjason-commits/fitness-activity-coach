@@ -998,7 +998,10 @@ export function reconcileWeekRecommendations(
   // shows. Auto-resolved rows (passed=true) suppress nothing.
   const dismissedThrough = new Map<string, string>();
   for (const rec of storedRecs) {
-    storedByKey.set(`${rec.log_date}:${rec.rule_id}`, rec);
+    const key = `${rec.log_date}:${rec.rule_id}`;
+    // Several rows can exist for one day and rule: a manual dismissal wins.
+    const prior = storedByKey.get(key);
+    if (!prior || !(!prior.passed && prior.dismissed)) storedByKey.set(key, rec);
     if (!rec.passed && rec.dismissed) {
       const through = dismissedThrough.get(rec.rule_id);
       if (!through || rec.log_date > through) dismissedThrough.set(rec.rule_id, rec.log_date);

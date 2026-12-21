@@ -258,11 +258,22 @@ async function runSyncRecommendations(
   results: RuleResult[],
 ): Promise<Recommendation[]> {
   const existing = await getRecommendations(userId, logDate);
-  const byRuleId = new Map(existing.map((rec) => [rec.rule_id, rec]));
+  // Several rows can exist for one rule and date (no unique constraint). A
+  // manual dismissal (passed=false, dismissed=true) decides for the rule;
+  // otherwise the last row read does, as before.
+  const rowsByRuleId = new Map<string, Recommendation[]>();
+  for (const rec of existing) {
+    rowsByRuleId.set(rec.rule_id, [...(rowsByRuleId.get(rec.rule_id) ?? []), rec]);
+  }
+  const byRuleId = new Map<string, Recommendation>();
+  for (const [ruleId, rows] of rowsByRuleId) {
+    byRuleId.set(ruleId, rows.find(isManualDismissal) ?? rows[rows.length - 1]);
+  }
 
   const inserts: RecommendationInsert[] = [];
   for (const result of results) {
     const current = byRuleId.get(result.rule.id);
+    const ruleRows = rowsByRuleId.get(result.rule.id) ?? [];
     if (result.status === 'fail') {
       if (!current) {
         inserts.push({
@@ -287,28 +298,29 @@ async function runSyncRecommendations(
           .eq('id', current.id);
         if (error) throw new Error(error.message);
       }
-    } else if (result.status === 'pass' && current && !current.passed) {
-      const { error } = await supabase
-        .from('recommendations')
-        .update({ passed: true, dismissed: true, message: result.message })
-        .eq('id', current.id);
-      if (error) throw new Error(error.message);
-    } else if (
-      result.status === 'skipped' &&
-      current &&
-      !current.passed &&
-      !current.dismissed &&
-      isInapplicableSkip(result)
-    ) {
+    } else if (result.status === 'pass') {
+      // Resolve every unresolved row of the rule, duplicates included.
+      for (const row of ruleRows) {
+        if (row.passed) continue;
+        const { error } = await supabase
+          .from('recommendations')
+          .update({ passed: true, dismissed: true, message: result.message })
+          .eq('id', row.id);
+        if (error) throw new Error(error.message);
+      }
+    } else if (result.status === 'skipped' && isInapplicableSkip(result)) {
       // Stale active failure whose rule genuinely no longer applies (a log
       // input the user cleared, or the coaching flag turned off): auto-dismiss
       // as passed so it stops showing, preserving manual dismissals. Never for
       // missing weekly context, a trigger, or an evaluation error.
-      const { error } = await supabase
-        .from('recommendations')
-        .update({ passed: true, dismissed: true })
-        .eq('id', current.id);
-      if (error) throw new Error(error.message);
+      for (const row of ruleRows) {
+        if (row.passed || row.dismissed) continue;
+        const { error } = await supabase
+          .from('recommendations')
+          .update({ passed: true, dismissed: true })
+          .eq('id', row.id);
+        if (error) throw new Error(error.message);
+      }
     }
   }
 
@@ -318,7 +330,13 @@ async function runSyncRecommendations(
   }
 
   const refreshed = await getRecommendations(userId, logDate);
-  return refreshed.filter((rec) => !rec.passed && !rec.dismissed);
+  // A rule the user dismissed stays hidden even if a duplicate row is active.
+  const dismissedRules = new Set(refreshed.filter(isManualDismissal).map((rec) => rec.rule_id));
+  return refreshed.filter((rec) => !rec.passed && !rec.dismissed && !dismissedRules.has(rec.rule_id));
+}
+
+function isManualDismissal(rec: Recommendation): boolean {
+  return !rec.passed && rec.dismissed;
 }
 
 /**

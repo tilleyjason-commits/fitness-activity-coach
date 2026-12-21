@@ -523,4 +523,14 @@ describe('reconcileWeekRecommendations: a dismissal covers the rule up to its da
     expect(earlier).toHaveLength(1);
     expect(earlier[0].log_date).toBe(dayA.log_date);
   });
+
+  it.each([
+    ['dismissed row first', true],
+    ['dismissed row last', false],
+  ])('several stored rows for one day and rule: the manual dismissal wins (%s)', (_label, dismissedFirst) => {
+    const manual = stored(dayB.log_date, false, true, 'rec-dismissed');
+    const active = stored(dayB.log_date, false, false, 'rec-active');
+    const recs = dismissedFirst ? [manual, active] : [active, manual];
+    expect(proteinCards([dayB], recs)).toEqual([]);
+  });
 });

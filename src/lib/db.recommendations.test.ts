@@ -366,3 +366,52 @@ describe('syncRecommendations reactivation behavior', () => {
     ]);
   });
 });
+
+describe('syncRecommendations with several stored rows for one rule and date', () => {
+  const manual = makeRec({ id: 'rec-dismissed', passed: false, dismissed: true });
+  const active = makeRec({ id: 'rec-active', passed: false, dismissed: false, message: 'old message' });
+
+  it.each([
+    ['dismissed row first', [manual, active]],
+    ['dismissed row last', [active, manual]],
+  ])('keeps the manual dismissal in charge (%s)', async (_label, rows) => {
+    // One builder serves the read, any update and the re-read.
+    const table = createBuilder({ data: rows });
+    fromMock.mockReturnValue(table);
+    const { syncRecommendations } = await import('~/lib/db');
+
+    const activeRecs = await syncRecommendations('user-1', '2026-07-20', [
+      { rule: makeRule('creatine_daily'), status: 'fail', message: 'Creatine MISSED.' },
+    ]);
+
+    expect(table.update).not.toHaveBeenCalled();
+    expect(activeRecs).toEqual([]);
+  });
+
+  it('resolves every unresolved row of the rule when it now passes', async () => {
+    const updates: Array<{ patch: unknown; id: unknown }> = [];
+    const selectExisting = createBuilder({ data: [manual, active] });
+    const updateBuilder = createBuilder();
+    let lastPatch: unknown = null;
+    updateBuilder.update = vi.fn((patch: unknown) => {
+      lastPatch = patch;
+      return updateBuilder;
+    });
+    updateBuilder.eq = vi.fn((column: string, value: unknown) => {
+      if (column === 'id') updates.push({ patch: lastPatch, id: value });
+      return updateBuilder;
+    });
+    const selectRefreshed = createBuilder({ data: [] });
+    queueBuilders(selectExisting, updateBuilder, updateBuilder, selectRefreshed);
+    const { syncRecommendations } = await import('~/lib/db');
+
+    await syncRecommendations('user-1', '2026-07-20', [
+      { rule: makeRule('creatine_daily'), status: 'pass', message: 'Creatine taken.' },
+    ]);
+
+    expect(updates.map((u) => u.id).sort()).toEqual(['rec-active', 'rec-dismissed']);
+    for (const u of updates) {
+      expect(u.patch).toEqual({ passed: true, dismissed: true, message: 'Creatine taken.' });
+    }
+  });
+});
