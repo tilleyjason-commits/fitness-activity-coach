@@ -46,7 +46,7 @@ export default function ResetPassword() {
         <Logo size={64} />
         <h1 className="text-display font-bold">Choose a new password</h1>
       </div>
-      <form onSubmit={handleSubmit} className="card space-y-4">
+      <form onSubmit={handleSubmit} noValidate className="card space-y-4">
         <div>
           <label htmlFor="new-password" className="label">
             New password
@@ -56,11 +56,15 @@ export default function ResetPassword() {
             type="password"
             required
             minLength={MIN_LENGTH}
+            aria-describedby="reset-password-hint"
             autoComplete="new-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             className="field"
           />
+          <p id="reset-password-hint" className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            At least {MIN_LENGTH} characters
+          </p>
         </div>
         <div>
           <label htmlFor="confirm-password" className="label">

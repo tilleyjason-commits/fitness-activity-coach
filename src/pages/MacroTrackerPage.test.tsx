@@ -119,9 +119,41 @@ describe('MacroTrackerPage slot rendering', () => {
     render(<MemoryRouter><MacroTrackerPage /></MemoryRouter>);
     await user.click(await screen.findByRole('button', { name: 'Save as favorite' }));
     expect(screen.getByRole('button', { name: 'Remove from favorites' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText(/saved on this device only/i)).toBeVisible();
     expect(localStorage.getItem('fac-meal-favorites-v1:user-1')).toContain('Chicken + Rice');
     await user.click(screen.getByRole('button', { name: 'Remove from favorites' }));
     expect(screen.getByRole('button', { name: 'Save as favorite' })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('notes that quick-add meal favorites are saved on this device only', async () => {
+    localStorage.setItem(
+      'fac-meal-favorites-v1:user-1',
+      JSON.stringify([
+        {
+          id: 'fav-1',
+          slot: 'lunch',
+          label: 'Chicken + Rice',
+          mealTime: '12:30',
+          foods: [
+            {
+              food_name: 'Chicken',
+              quantity: 1,
+              unit: null,
+              calories: 200,
+              protein_g: 30,
+              carbs_g: 0,
+              fat_g: 5,
+              confidence: 'high',
+            },
+          ],
+          createdAt: '2026-12-20T00:00:00Z',
+        },
+      ]),
+    );
+    render(<MemoryRouter><MacroTrackerPage /></MemoryRouter>);
+    const lunch = await screen.findByRole('region', { name: 'Lunch' });
+    expect(within(lunch).getByRole('button', { name: 'Chicken + Rice' })).toBeVisible();
+    expect(within(lunch).getByText(/saved on this device only/i)).toBeVisible();
   });
 
   it('shows a recent meal with no description using its saved food names', async () => {

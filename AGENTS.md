@@ -51,7 +51,15 @@ needs no flag. `npm run verify` runs lint + typecheck + test + build.
 
 Migrations go to the **live project first** (migration file + connector SQL + a `schema_migrations`
 row), then to the PR. Code must tolerate both states. Migrations 015–019 do not exist; the next
-number follows the highest applied. Newest applied is **024**.
+number follows the highest applied. Newest applied is **027**.
+
+- `profiles.coaching_flags` (`text[]`, default `'{}'`) is opt-in; the check constraint allows only
+  `knee_limited`, `shoulder_limited`, `habit_casein`, `habit_snack_3pm`, `habit_caffeine_cutoff`.
+  A new flag needs a migration that extends `profiles_coaching_flags_allowed`.
+- The personal profile columns (`age`, `height_cm`, `weight_lb`, `bodyfat_pct`, `goal_bodyfat_pct`,
+  `goal_weight_lb`, `training_years`, `training_time`) have **no defaults**: new users go through
+  `/setup`. Do not reintroduce defaults (they leaked one person's values into every new account).
+  The `profiles_touch` trigger keeps `profiles.updated_at` current on every UPDATE.
 
 ## Architecture invariants
 
@@ -73,8 +81,15 @@ number follows the highest applied. Newest applied is **024**.
   context field is **skipped, not failed**. End-of-day triggers (`log.day.complete`) apply only to
   days before today. Do not map supplement booleans (beta-alanine, omega-3) into context with
   `false` defaults — that fails for users who do not take them; gate on the user's supplement list.
-  The knee/shoulder rules and the protein/caffeine numbers are **one person's**; make them
-  per-profile before treating them as universal.
+  Knee/shoulder rules and the habit rules (casein, 3pm snack, caffeine cutoff) carry
+  `requires_flag` and run only when that value is in `profiles.coaching_flags`; a missing column
+  means not opted in. Protein thresholds come from `resolveTargets(profile)`. Keep new personal
+  rules behind a flag or a profile value.
+- Recommendations are re-evaluated from the current `daily_logs` on view, so a stored row can be
+  stale. Sync only after the weekly data settles. A dismissal is stored as `passed=false,
+  dismissed=true`; live-only items get a row when dismissed.
+- Settings → Export CSV is a full, sectioned export. Every dataset is read in 1000-row pages
+  (PostgREST truncates silently past that) and text cells are formula-safe. Add new user data there.
 - `daily_logs.barbell_squat_done` / `barbell_ohp_done` are set by the
   `summarize_completed_workout` trigger from the live workout. `double_progression_followed` is set
   **only** by the backfill form.
@@ -84,6 +99,21 @@ number follows the highest applied. Newest applied is **024**.
   **not** by routing on the URL. `src/lib/profile-gate.ts` decides ready / needs-setup / error; a
   lookup error lets in only users previously seen complete (offline use) and otherwise shows a
   retry screen.
+- Sign-out: **Log out** is `signOut({ scope: 'local' })` (this device only); **Log out everywhere**
+  is `scope: 'global'` (other devices drop off when their access token expires, within the hour).
+  auth-js clears this device and emits `SIGNED_OUT` before returning most global-logout errors, so
+  that failure is reported on `/login` through the post-logout notice, not on Settings.
+- Passwords: minimum **8** characters on sign-up and reset only. Sign-in accepts older, shorter
+  passwords, so never validate length on the sign-in form.
+- Account deletion order: remove the user's `progress-photos/<uid>/` objects through the Storage
+  API, then call the `delete_own_account` RPC. The RPC refuses with `photos_remaining` while any
+  object is left and never runs DML on `storage.objects` (Supabase's `protect_delete` trigger
+  blocks it). Then clear the deleted user's per-user localStorage keys
+  (`clearDeletedAccountDeviceData`; add any new per-user key or queue there). A lost RPC response is
+  confirmed with `auth.getUser()` (`user_not_found`) before reporting failure, and a
+  `fac-pending-account-deletion-v1:<uid>` marker lets app start / `SIGNED_OUT` finish the cleanup.
+- Progress photos are re-encoded in the browser to JPEG (longest side 2048 px, metadata dropped)
+  and stored as `<uid>/<uuid>.jpg`; the original filename never leaves the device.
 
 ## UI conventions
 

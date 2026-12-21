@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import Dashboard from '~/pages/Dashboard';
 import type { DailyLog, Recommendation, UserSupplement } from '~/lib/types';
 import type { RuleResult } from '~/lib/evaluate';
+import { isInapplicableSkip } from '~/lib/evaluate';
 
 const AUTH_VALUE = {
   user: { id: 'user-1' },
@@ -246,7 +247,8 @@ describe('conditional Creatine compliance dot', () => {
     renderDashboard();
 
     expect(screen.getByRole('img', { name: /^Train:/ })).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: /^PM Protein:/ })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: /^Protein:/ })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: /^Sleep:/ })).toBeInTheDocument();
     expect(screen.queryByRole('img', { name: /^Creatine:/ })).not.toBeInTheDocument();
   });
 
@@ -326,7 +328,7 @@ describe('recommendation applicability reconciliation', () => {
     );
   });
 
-  it('ignores a stale recommendation sync after supplement applicability changes', async () => {
+  it('serializes syncs and drops a stale run after supplement applicability changes', async () => {
     let resolveFirst!: (rows: Recommendation[]) => void;
     const firstSync = new Promise<Recommendation[]>((resolve) => { resolveFirst = resolve; });
     const oldRecommendation: Recommendation = {
@@ -357,14 +359,18 @@ describe('recommendation applicability reconciliation', () => {
         <Dashboard />
       </MemoryRouter>,
     );
-    expect(await screen.findByText('Fresh protein recommendation')).toBeInTheDocument();
+    // One sync in flight per user/date: the newer run waits for the first.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(db.syncRecommendations).toHaveBeenCalledTimes(1);
+    expect(db.reconcileInapplicableRecommendations).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       resolveFirst([oldRecommendation]);
       await firstSync;
     });
 
-    expect(screen.getByText('Fresh protein recommendation')).toBeInTheDocument();
+    expect(await screen.findByText('Fresh protein recommendation')).toBeInTheDocument();
+    expect(db.syncRecommendations).toHaveBeenCalledTimes(2);
     expect(screen.queryByText('Stale creatine recommendation')).not.toBeInTheDocument();
   });
 
@@ -406,7 +412,7 @@ describe('weekly context on Home', () => {
     await waitFor(() => expect(db.getExerciseLogs).toHaveBeenCalledTimes(2));
   });
 
-  it('re-syncs recommendations once the fetched weekly context resolves', async () => {
+  it('waits for the weekly context before syncing, then syncs once with it', async () => {
     let resolveWeek: (logs: DailyLog[]) => void = () => {};
     db.getLogsBetween.mockReturnValueOnce(
       new Promise((resolve) => {
@@ -415,19 +421,65 @@ describe('weekly context on Home', () => {
     );
     renderDashboard();
 
-    // Sync runs once with EMPTY_WEEKLY while the week fetch is in flight...
-    await waitFor(() => expect(db.syncRecommendations).toHaveBeenCalled());
-    const callsBeforeWeekly = db.syncRecommendations.mock.calls.length;
+    // No sync with placeholder EMPTY_WEEKLY while the week fetch is in flight.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(db.syncRecommendations).not.toHaveBeenCalled();
 
-    // ...then re-runs once the real weekly context lands, proving Home's
-    // rule evaluation is now wired to live weekly data instead of a
-    // fire-and-forget EMPTY_WEEKLY default.
     await act(async () => {
       resolveWeek([makeLog({ id: 'w1', log_date: '2026-07-14', weekly_weight_lb: 180 })]);
       await Promise.resolve();
     });
-    await waitFor(() =>
-      expect(db.syncRecommendations.mock.calls.length).toBeGreaterThan(callsBeforeWeekly),
+    await waitFor(() => expect(db.syncRecommendations).toHaveBeenCalledTimes(1));
+  });
+
+  it('weekly data resolving after the log never sends a dismissable skip for weekly rules (Sunday)', async () => {
+    dailyLogState.log = makeLog({ day_of_week: 'Sunday' });
+    let resolveWeek: (logs: DailyLog[]) => void = () => {};
+    db.getLogsBetween.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveWeek = resolve;
+      }),
     );
+    renderDashboard();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(db.syncRecommendations).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveWeek([makeLog({ id: 'w1', log_date: '2026-07-14' })]);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(db.syncRecommendations).toHaveBeenCalled());
+
+    for (const call of db.syncRecommendations.mock.calls) {
+      const results = call[2] as RuleResult[];
+      for (const result of results.filter(
+        (r) => WEEKLY_RULE_IDS.includes(r.rule.id) && r.skipReason !== 'not_opted_in',
+      )) {
+        expect(isInapplicableSkip(result)).toBe(false);
+      }
+    }
+  });
+
+  it('when the weekly load fails, syncs today without weekly-dependent rules', async () => {
+    dailyLogState.log = makeLog({ day_of_week: 'Sunday' });
+    db.getLogsBetween.mockRejectedValue(new Error('offline'));
+    renderDashboard();
+
+    await waitFor(() => expect(db.syncRecommendations).toHaveBeenCalled());
+    const ids = syncedRuleIds();
+    expect(ids).toContain('protein_daily_target');
+    for (const weeklyRuleId of WEEKLY_RULE_IDS) {
+      expect(ids).not.toContain(weeklyRuleId);
+    }
   });
 });
+
+const WEEKLY_RULE_IDS = [
+  'weekly_volume_check',
+  'face_pulls_twice_weekly',
+  'weekly_weight_change',
+  'waist_trend_down',
+  'performance_trend_weekly',
+  'weekly_compliance_summary',
+  'weekly_priority',
+];

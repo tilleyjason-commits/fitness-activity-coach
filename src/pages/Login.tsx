@@ -1,11 +1,36 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { Navigate } from 'react-router-dom';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { useAuth } from '~/context/AuthContext';
 import { Logo } from '~/components/Logo';
+import {
+  clearPostLogoutNotice,
+  peekPostLogoutNotice,
+  subscribePostLogoutNotice,
+  type PostLogoutNotice,
+} from '~/lib/account-device-data';
 import { isSupabaseConfigured } from '~/lib/supabase';
 
 type Mode = 'signin' | 'signup' | 'forgot';
+
+const SIGNUP_MIN_PASSWORD_LENGTH = 8;
+
+/**
+ * Shows the one-shot post-logout notice. Reads it without side effects during
+ * render (StrictMode renders twice) and clears the handoff in an effect. It
+ * subscribes because the notice can be set after /login mounted: auth-js emits
+ * SIGNED_OUT before a failed global sign-out returns.
+ */
+function usePostLogoutNotice(): PostLogoutNotice | null {
+  const pending = useSyncExternalStore(subscribePostLogoutNotice, peekPostLogoutNotice, peekPostLogoutNotice);
+  const [shown, setShown] = useState<PostLogoutNotice | null>(pending);
+  useEffect(() => {
+    if (!pending) return;
+    setShown(pending);
+    clearPostLogoutNotice(pending);
+  }, [pending]);
+  return pending ?? shown;
+}
 
 export default function Login() {
   const { user, loading, signIn, signUp, resetPassword } = useAuth();
@@ -14,6 +39,7 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const postLogout = usePostLogoutNotice();
   const [submitting, setSubmitting] = useState(false);
 
   if (!loading && user) return <Navigate to="/" replace />;
@@ -22,6 +48,18 @@ export default function Login() {
     event.preventDefault();
     setError(null);
     setNotice(null);
+    if (!email.trim()) {
+      setError('Enter your email address.');
+      return;
+    }
+    if (mode === 'signin' && !password) {
+      setError('Enter your password.');
+      return;
+    }
+    if (mode === 'signup' && password.length < SIGNUP_MIN_PASSWORD_LENGTH) {
+      setError(`Password must be at least ${SIGNUP_MIN_PASSWORD_LENGTH} characters.`);
+      return;
+    }
     setSubmitting(true);
     try {
       if (mode === 'forgot') {
@@ -61,6 +99,19 @@ export default function Login() {
         </div>
       </div>
 
+      {postLogout && (
+        <div
+          role="status"
+          className={`card mb-4 border-l-4 text-sm ${
+            postLogout.tone === 'warning'
+              ? 'border-l-amber-500 text-amber-800 dark:text-amber-200'
+              : 'border-l-emerald-500 text-slate-700 dark:text-slate-200'
+          }`}
+        >
+          {postLogout.text}
+        </div>
+      )}
+
       {!isSupabaseConfigured && (
         <div className="card mb-4 flex items-start gap-3 border-l-4 border-l-amber-500">
           <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-500" aria-hidden />
@@ -72,7 +123,7 @@ export default function Login() {
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="card space-y-4">
+      <form onSubmit={handleSubmit} noValidate className="card space-y-4">
         <div>
           <label htmlFor="email" className="label">
             Email
@@ -97,13 +148,19 @@ export default function Login() {
             id="password"
             type="password"
             required
-            minLength={6}
+            minLength={mode === 'signup' ? SIGNUP_MIN_PASSWORD_LENGTH : undefined}
+            aria-describedby={mode === 'signup' ? 'signup-password-hint' : undefined}
             autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             className="field"
             placeholder="••••••••"
           />
+          {mode === 'signup' && (
+            <p id="signup-password-hint" className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              At least {SIGNUP_MIN_PASSWORD_LENGTH} characters
+            </p>
+          )}
         </div>
         )}
 

@@ -2,7 +2,14 @@ import { useCallback, useRef, useState } from 'react';
 import { Check, ChevronDown, Dumbbell, History, Minus, Plus, TrendingUp, Trash2, X } from 'lucide-react';
 import { useFocusTrap } from '~/hooks/useFocusTrap';
 import type { CardioWorkoutExercise, WorkoutExercise } from '~/lib/types';
-import { exerciseSlotKeys, pastSetForSlot, suggestNextSet, type PastSet } from '~/lib/workout-mappers';
+import type { UnitSystem } from '~/lib/units';
+import {
+  exerciseSlotKeys,
+  pastSetForSlot,
+  suggestNextSet,
+  summarizeLoggedExercise,
+  type PastSet,
+} from '~/lib/workout-mappers';
 
 interface WorkoutTrackerProps {
   exercises: WorkoutExercise[];
@@ -12,8 +19,12 @@ interface WorkoutTrackerProps {
   onSetRir?: (exIdx: number, setIdx: number, rir: number | null) => void;
   onRemoveExercise: (exIdx: number) => void;
   onRemoveCardioExercise: (cardioIdx: number) => void;
+  /** Toggle completion for one cardio item. */
+  onToggleCardio?: (cardioIdx: number) => void;
   /** Completed working sets from the last session, keyed by exercise copy (`exerciseSlotKey`). */
   pastBySlot?: Record<string, PastSet[]>;
+  /** Preferred display unit system for collapsed summaries. Defaults to 'us'. */
+  units?: UnitSystem;
 }
 
 interface ActiveSet {
@@ -50,7 +61,9 @@ export function WorkoutTracker({
   onSetRir,
   onRemoveExercise,
   onRemoveCardioExercise,
+  onToggleCardio,
   pastBySlot,
+  units = 'us',
 }: WorkoutTrackerProps) {
   const slotKeys = exerciseSlotKeys(exercises);
   const [activeSet, setActiveSet] = useState<ActiveSet | null>(null);
@@ -136,7 +149,7 @@ export function WorkoutTracker({
                 <span className="truncate text-sm font-medium">{we.exercise.name}</span>
               </span>
               <span className="flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-slate-500 dark:text-slate-400">
-                {we.sets.length} × {we.sets[0]?.reps ?? we.targetReps} · {we.sets[0]?.weight ?? we.targetWeight} lb
+                {summarizeLoggedExercise(we, units)}
                 <ChevronDown className="h-4 w-4" aria-hidden />
               </span>
             </button>
@@ -271,35 +284,50 @@ export function WorkoutTracker({
         );
       })}
 
-      {cardioExercises.map((cardioExercise, cardioIdx) => (
-        <div key={`${cardioExercise.equipment.id}-${cardioIdx}`} className="card">
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-start gap-2.5">
-              <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-sky-500/15 text-xs font-bold text-sky-600 dark:text-sky-400">
-                {exercises.length + cardioIdx + 1}
-              </span>
-              <div>
-                <p className="text-sm font-semibold">{cardioExercise.equipment.name}</p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {cardioExercise.equipment.category} · {cardioExercise.durationMinutes} min
-                  {(cardioExercise.distanceMiles ?? 0) > 0 && ` · ${cardioExercise.distanceMiles} mi`}
-                </p>
+      {cardioExercises.map((cardioExercise, cardioIdx) => {
+        const cardioDone = cardioExercise.completed === true;
+        return (
+          <div
+            key={`${cardioExercise.equipment.id}-${cardioIdx}`}
+            className={`card ${cardioDone ? 'border-emerald-500/60 bg-emerald-50/40 dark:border-emerald-500/50 dark:bg-emerald-500/5' : ''}`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-start gap-2.5">
+                <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-sky-500/15 text-xs font-bold text-sky-600 dark:text-sky-400">
+                  {exercises.length + cardioIdx + 1}
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">{cardioExercise.equipment.name}</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {cardioExercise.equipment.category} · {cardioExercise.durationMinutes} min
+                    {(cardioExercise.distanceMiles ?? 0) > 0 && ` · ${cardioExercise.distanceMiles} mi`}
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={cardioDone}
+                    onChange={() => onToggleCardio?.(cardioIdx)}
+                    aria-label={`Mark ${cardioExercise.equipment.name} done`}
+                    className="h-5 w-5 rounded border-slate-300 accent-emerald-600 dark:border-slate-600"
+                  />
+                  <span>Done</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => onRemoveCardioExercise(cardioIdx)}
+                  aria-label={`Remove ${cardioExercise.equipment.name}`}
+                  className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-red-500/10 hover:text-red-500 dark:text-slate-400"
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden />
+                </button>
               </div>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <span className="text-xs font-semibold text-sky-600 dark:text-sky-400">Cardio</span>
-              <button
-                type="button"
-                onClick={() => onRemoveCardioExercise(cardioIdx)}
-                aria-label={`Remove ${cardioExercise.equipment.name}`}
-                className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-red-500/10 hover:text-red-500 dark:text-slate-400"
-              >
-                <Trash2 className="h-4 w-4" aria-hidden />
-              </button>
-            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
 
       {activeSet && activeExercise && (
         <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/50 px-4 pb-24">
