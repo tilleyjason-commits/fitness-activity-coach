@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { format } from 'date-fns';
 import LogSupplements from '~/pages/LogSupplements';
+import { enqueueSupplementToggle } from '~/lib/supplement-offline-queue';
 import type { UserSupplement } from '~/lib/types';
 
 /**
@@ -172,6 +173,30 @@ describe('LogSupplements offline queue & friendly errors (Issue #14)', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).not.toMatch(/TypeError|Failed to fetch|relation/i);
     expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+  });
+});
+
+describe('LogSupplements pending notices after a live save drains the queue', () => {
+  it('clears another toggle\'s "will sync" notice when the post-save flush syncs it', async () => {
+    enqueueSupplementToggle(USER, TODAY, 'supp-1', true, 'TypeError: Failed to fetch');
+    let creatineAttempts = 0;
+    db.setSupplementTaken.mockImplementation(async (id: string) => {
+      if (id === 'supp-1') {
+        creatineAttempts += 1;
+        if (creatineAttempts === 1) throw new TypeError('Failed to fetch');
+      }
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await waitFor(() => expect(creatineAttempts).toBe(1));
+    expect(await screen.findByText(/saved on this device/i)).toBeInTheDocument();
+
+    // A live Fish Oil toggle succeeds; the drain after it syncs Creatine.
+    await user.click(screen.getByRole('switch', { name: /Fish Oil/ }));
+
+    await waitFor(() => expect(localStorage.getItem(`fac-supplement-offline-queue-v1:${USER}`)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/saved on this device/i)).toBeNull());
   });
 });
 

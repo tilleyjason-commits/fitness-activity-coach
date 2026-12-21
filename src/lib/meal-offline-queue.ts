@@ -377,9 +377,8 @@ export async function saveMealWithOfflineQueue(
       throw error;
     }
   });
-  if (hasPendingMealSaves(userId)) {
-    void flushMealSaveQueue(userId, ensureDailyLogId, save);
-  }
+  // Other queued items are drained by the caller's flush (page/hook), which
+  // also refreshes their pending notices when it finishes.
 }
 
 function roundMacro(value: number): number {

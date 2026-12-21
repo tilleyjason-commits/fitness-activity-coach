@@ -11,15 +11,22 @@ interface SaveStatusProps {
   onRetry: () => void;
 }
 
-function formatSaveError(error: string | null): string {
-  if (!error) return 'Couldn’t sync right now — saved on this device.';
+/**
+ * The alert text, and whether it already says the workout is kept on this
+ * device (then a "Workout not saved:" prefix would contradict it).
+ */
+function formatSaveError(error: string | null): { text: string; keptOnDevice: boolean } {
+  if (!error) return { text: 'Couldn’t sync right now — saved on this device.', keptOnDevice: true };
   if (isOfflineOrNetworkError(error)) {
-    return 'Saved on this device — offline, will sync when you’re back online.';
+    return {
+      text: 'Saved on this device — offline, will sync when you’re back online.',
+      keptOnDevice: true,
+    };
   }
   if (looksTechnicalError(error)) {
-    return friendlyErrorMessage(error, 'save-queued');
+    return { text: friendlyErrorMessage(error, 'save-queued'), keptOnDevice: true };
   }
-  return error;
+  return { text: error, keptOnDevice: false };
 }
 
 /**
@@ -31,6 +38,7 @@ export function SaveStatus({ state, onRetry }: SaveStatusProps) {
   if (state.status === 'idle') return null;
 
   if (state.status === 'error') {
+    const message = formatSaveError(state.error);
     return (
       <div
         role="alert"
@@ -38,7 +46,7 @@ export function SaveStatus({ state, onRetry }: SaveStatusProps) {
       >
         <span className="flex items-center gap-1.5 text-sm text-red-600 dark:text-red-400">
           <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden />
-          Workout not saved: {formatSaveError(state.error)}
+          {message.keptOnDevice ? message.text : `Workout not saved: ${message.text}`}
         </span>
         <button
           type="button"

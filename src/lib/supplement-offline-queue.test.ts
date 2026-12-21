@@ -135,7 +135,7 @@ describe('supplement offline queue', () => {
     expect(getPendingSupplementToggles(USER_B)).toHaveLength(0);
   });
 
-  it('dequeues matching (date, supplementId) when a live save succeeds and drains other keys', async () => {
+  it('dequeues matching (date, supplementId) when a live save succeeds and leaves other keys to the caller\'s flush', async () => {
     enqueueSupplementToggle(USER_A, DATE, SUPP, false, 'offline');
     enqueueSupplementToggle(USER_A, DATE, 'supp-other', true, 'offline');
     const calls: Array<[string, string, boolean]> = [];
@@ -146,6 +146,14 @@ describe('supplement offline queue', () => {
     await saveSupplementToggleWithOfflineQueue(USER_A, DATE, SUPP, true, save);
     await new Promise((r) => setTimeout(r, 0));
 
+    // The live save never drains other keys behind the caller's back (the
+    // hook's flush does, so it can refresh their pending notices).
+    expect(calls).toEqual([[SUPP, DATE, true]]);
+    expect(getPendingSupplementToggles(USER_A).map((item) => item.supplementId)).toEqual([
+      'supp-other',
+    ]);
+
+    await flushSupplementToggleQueue(USER_A, save);
     expect(calls).toEqual([
       [SUPP, DATE, true],
       ['supp-other', DATE, true],

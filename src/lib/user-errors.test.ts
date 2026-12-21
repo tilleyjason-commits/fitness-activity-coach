@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  classifySaveError,
   friendlyErrorMessage,
   isOfflineOrNetworkError,
   logTechnicalError,
@@ -54,5 +55,76 @@ describe('user-errors friendly copy helper (Issue #14)', () => {
     const err = new Error('Meal save failed (save_meal): TypeError: Failed to fetch');
     logTechnicalError('meal-save', err);
     expect(spy).toHaveBeenCalledWith('[meal-save]', err);
+  });
+});
+
+describe('network classification is narrow (real fetch failures only)', () => {
+  function setOnline(value: boolean) {
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, get: () => value });
+  }
+
+  afterEach(() => {
+    delete (window.navigator as unknown as { onLine?: boolean }).onLine;
+  });
+
+  it.each([
+    'TypeError: Failed to fetch',
+    'Meal save failed (save_meal): TypeError: Failed to fetch',
+    'NetworkError when attempting to fetch resource.',
+    'Load failed',
+    'Network request failed',
+    'fetch failed',
+    'AbortError: Offline',
+    'AbortError: The user aborted a request.',
+    'The user aborted a request.',
+    'net::ERR_INTERNET_DISCONNECTED',
+  ])('counts %j as a network failure', (message) => {
+    setOnline(true);
+    expect(isOfflineOrNetworkError(new Error(message))).toBe(true);
+    expect(classifySaveError(new Error(message))).toBe('network');
+  });
+
+  it('counts an error named AbortError as network regardless of its message', () => {
+    setOnline(true);
+    const abort = new Error('Offline');
+    abort.name = 'AbortError';
+    expect(isOfflineOrNetworkError(abort)).toBe(true);
+  });
+
+  it.each([
+    'Meal save failed (save_meal): current transaction is aborted, commands ignored until end of transaction block',
+    'Supplement save failed (set_supplement_taken): supplement "offline-only" not owned by caller',
+    'offline',
+  ])('does not count server text %j as a network failure', (message) => {
+    setOnline(true);
+    expect(isOfflineOrNetworkError(new Error(message))).toBe(false);
+    expect(classifySaveError(new Error(message))).toBe('rejected');
+  });
+
+  it('keeps Postgres "transaction is aborted" text out of the UI', () => {
+    setOnline(true);
+    const err = new Error('current transaction is aborted, commands ignored until end of transaction block');
+    expect(looksTechnicalError(err)).toBe(true);
+    expect(friendlyErrorMessage(err, 'save')).not.toMatch(/transaction/i);
+  });
+
+  it('treats an empty-message TypeError as network only when the browser is offline', () => {
+    setOnline(true);
+    expect(isOfflineOrNetworkError(new TypeError(''))).toBe(false);
+    setOnline(false);
+    expect(isOfflineOrNetworkError(new TypeError(''))).toBe(true);
+  });
+
+  it('shows offline copy, not sign-in copy, when offline and the session cannot refresh', () => {
+    const err = new Error('Meal save refused: no active session');
+    setOnline(false);
+    expect(classifySaveError(err)).toBe('network');
+    expect(friendlyErrorMessage(err, 'save-queued')).toMatch(/offline/i);
+    expect(friendlyErrorMessage(err, 'save-queued')).not.toMatch(/sign in/i);
+    expect(friendlyErrorMessage(err, 'save')).not.toMatch(/sign in/i);
+
+    setOnline(true);
+    expect(classifySaveError(err)).toBe('session');
+    expect(friendlyErrorMessage(err, 'save-queued')).toMatch(/sign in again to sync/i);
   });
 });

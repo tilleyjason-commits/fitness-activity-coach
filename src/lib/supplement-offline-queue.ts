@@ -345,9 +345,8 @@ export async function saveSupplementToggleWithOfflineQueue(
       throw error;
     }
   });
-  if (hasPendingSupplementToggles(userId)) {
-    void flushSupplementToggleQueue(userId, save);
-  }
+  // Other queued toggles are drained by the caller's flush (the hook), which
+  // also refreshes their pending notices when it finishes.
 }
 
 /** Overlay pending queued toggles for `date` onto a server taken-id set. */

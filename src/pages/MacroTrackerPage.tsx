@@ -108,7 +108,6 @@ export default function MacroTrackerPage() {
   const {
     log,
     loading,
-    error: dailyLogError,
     loadError: dailyLogLoadError,
     reload,
   } = useDailyLog(date);
@@ -359,6 +358,9 @@ export default function MacroTrackerPage() {
       if (activeUserRef.current !== scopeUser) return;
       const pendingNow = getPendingMealSaves(scopeUser);
       setPendingMeals(pendingNow);
+      // The save got through, so drain anything else still queued through the
+      // page's flush: it refreshes every slot's pending notice when it ends.
+      if (pendingNow.length > 0) void triggerFlush(false);
       const stillPendingThisSlot = pendingNow.some(
         (item) => item.date === scopeDate && item.slot === slot,
       );
@@ -531,7 +533,9 @@ export default function MacroTrackerPage() {
     foodsByMealId.set(food.meal_log_id, list);
   }
 
-  const loadError = pageError ?? dailyLogLoadError ?? dailyLogError;
+  // Only real read failures count; useDailyLog's `error` also carries the
+  // status of queued daily-log saves, which is not a reason to show Retry here.
+  const loadError = pageError ?? dailyLogLoadError;
   const today = format(new Date(), 'yyyy-MM-dd');
   const isToday = date === today;
   const selectedDate = new Date(`${date}T00:00:00`);

@@ -39,11 +39,14 @@ beforeEach(() => {
 describe('meal offline queue', () => {
   it('queues a failed save and flushes it later, ensuring the daily log first', async () => {
     const ensureDailyLogId = vi.fn().mockResolvedValue('dl-1');
-    const save = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(undefined);
+    const save = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(undefined);
 
     await expect(
       saveMealWithOfflineQueue(USER_A, '2026-07-22', 'lunch', sampleInput, ensureDailyLogId, save),
-    ).rejects.toThrow(/offline/);
+    ).rejects.toThrow(/failed to fetch/i);
     expect(getPendingMealSaves(USER_A)).toHaveLength(1);
 
     const result = await flushMealSaveQueue(USER_A, ensureDailyLogId, save);
@@ -70,10 +73,10 @@ describe('meal offline queue', () => {
 
   it('regression: A queues offline, signs out, B signs in — B never flushes A\'s meal', async () => {
     const ensureDailyLogId = vi.fn().mockResolvedValue('dl-a');
-    const saveA = vi.fn().mockRejectedValueOnce(new Error('offline'));
+    const saveA = vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await expect(
       saveMealWithOfflineQueue(USER_A, '2026-07-22', 'lunch', sampleInput, ensureDailyLogId, saveA),
-    ).rejects.toThrow(/offline/);
+    ).rejects.toThrow(/failed to fetch/i);
     expect(getPendingMealSaves(USER_A)).toHaveLength(1);
 
     quarantineMealSaveQueue(USER_A);

@@ -29,6 +29,23 @@ import type {
  * rest of the app works with the types in types.ts.
  */
 
+/**
+ * Pin the owner's captured access token on this request builder, the way
+ * workout-repo does, so a later session change on the shared client can't
+ * replace it. A builder that can't take the header fails closed instead of
+ * silently sending under whatever session the shared client holds.
+ */
+function pinOwnerToken<B extends { setHeader(name: string, value: string): B }>(
+  builder: B,
+  accessToken: string,
+  operationLabel: string,
+): B {
+  if (typeof (builder as { setHeader?: unknown }).setHeader !== 'function') {
+    throw new Error(`${operationLabel} refused: request cannot be bound to the owner's session`);
+  }
+  return builder.setHeader('Authorization', `Bearer ${accessToken}`);
+}
+
 export async function getProfile(userId: string): Promise<Profile | null> {
   const { data, error } = await supabase
     .from('profiles')
@@ -89,10 +106,9 @@ export async function upsertDailyLog(
     .upsert(log, { onConflict: 'user_id,log_date' })
     .select()
     .single();
-  const { data, error } =
-    accessToken && typeof builder.setHeader === 'function'
-      ? await builder.setHeader('Authorization', `Bearer ${accessToken}`)
-      : await builder;
+  const { data, error } = accessToken
+    ? await pinOwnerToken(builder, accessToken, 'Daily log save')
+    : await builder;
   if (error) throw new Error(error.message);
   return data as DailyLog;
 }
@@ -353,10 +369,9 @@ export async function saveMeal(
     p_raw_input: input.rawInput || null,
     p_foods: input.foods,
   });
-  const { error } =
-    accessToken && typeof builder.setHeader === 'function'
-      ? await builder.setHeader('Authorization', `Bearer ${accessToken}`)
-      : await builder;
+  const { error } = accessToken
+    ? await pinOwnerToken(builder, accessToken, 'Meal save')
+    : await builder;
   if (error) throw new Error(`Meal save failed (save_meal): ${error.message}`);
 }
 
@@ -501,10 +516,9 @@ export async function setSupplementTaken(
     p_log_date: logDate,
     p_taken: taken,
   });
-  const { error } =
-    accessToken && typeof builder.setHeader === 'function'
-      ? await builder.setHeader('Authorization', `Bearer ${accessToken}`)
-      : await builder;
+  const { error } = accessToken
+    ? await pinOwnerToken(builder, accessToken, 'Supplement save')
+    : await builder;
   if (error) throw new Error(`Supplement save failed (set_supplement_taken): ${error.message}`);
 }
 

@@ -307,6 +307,9 @@ export function useSupplementDay(date: string): UseSupplementDayResult {
           if (toggleGenRef.current.get(key) === myGen) {
             setTakenIds(applyQueuedSupplementToggles(serverTakenRef.current, pendingNow, requestedDate));
           }
+          // The save got through, so drain other queued toggles through the
+          // hook's flush: it refreshes their pending notices when it ends.
+          if (pendingNow.length > 0) void flushPending(false);
           // Do not report synced if a newer queued toggle for this supplement is still pending.
           return !itemStillPending;
         }
@@ -344,7 +347,7 @@ export function useSupplementDay(date: string): UseSupplementDayResult {
         }
       }
     },
-    [date, userId, setTaken, publishErrors, syncPendingStateForCurrent],
+    [date, userId, setTaken, publishErrors, syncPendingStateForCurrent, flushPending],
   );
 
   const retrySync = useCallback(async () => {

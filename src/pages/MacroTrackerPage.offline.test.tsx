@@ -10,6 +10,7 @@ import {
   getPendingMealSaves,
   type QueuedMealInput,
 } from '~/lib/meal-offline-queue';
+import { clearDailyLogSaveQueue, enqueueDailyLogSave } from '~/lib/daily-log-offline-queue';
 import type { DailyLog, MealFood, MealLog } from '~/lib/types';
 
 /**
@@ -129,6 +130,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   clearMealSaveQueue(USER);
+  clearDailyLogSaveQueue(USER);
   authState.user = { id: USER, email: 'offline@example.com' };
   db.getDailyLog.mockResolvedValue(DAILY_LOG);
   db.upsertDailyLog.mockResolvedValue(DAILY_LOG);
@@ -590,6 +592,64 @@ describe('MacroTrackerPage date change after a failed read (wrong-day writes)', 
       expect(db.saveMeal).toHaveBeenCalledWith(DAILY_LOG.id, 'snack', SAMPLE_SNACK, USER),
     );
     await waitFor(() => expect(getPendingMealSaves(USER)).toHaveLength(0));
+  });
+});
+
+describe('MacroTrackerPage pending notices after a live save drains the queue', () => {
+  it('clears another slot\'s "will sync" notice when the post-save flush syncs it', async () => {
+    enqueueMealSave(USER, TODAY, 'snack', SAMPLE_SNACK, 'TypeError: Failed to fetch');
+    let snackAttempts = 0;
+    db.saveMeal.mockImplementation(async (_id: string, slot: string) => {
+      if (slot === 'snack') {
+        snackAttempts += 1;
+        if (snackAttempts === 1) throw new TypeError('Failed to fetch');
+      }
+    });
+
+    const user = userEvent.setup();
+    renderMacros();
+    await waitFor(() => expect(snackAttempts).toBe(1));
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole('region', { name: 'Snack' })).getByRole('status'),
+      ).toHaveTextContent(/saved on this device/i),
+    );
+
+    // A live lunch save succeeds; the drain after it syncs the queued snack.
+    const lunch = screen.getByRole('region', { name: 'Lunch' });
+    await user.click(within(lunch).getByRole('button', { name: 'Add Lunch' }));
+    await user.click(within(lunch).getByRole('button', { name: /add food manually/i }));
+    await user.type(within(lunch).getByLabelText('Food name'), 'Turkey wrap');
+    await user.type(within(lunch).getByLabelText(/^Cal$/), '450');
+    await user.click(within(lunch).getByRole('button', { name: /^Save$/ }));
+
+    await waitFor(() => expect(getPendingMealSaves(USER)).toHaveLength(0));
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole('region', { name: 'Snack' })).queryByText(/saved on this device/i),
+      ).toBeNull(),
+    );
+  });
+});
+
+describe('MacroTrackerPage load error vs queued daily-log status', () => {
+  it('does not show a queued daily-log sync notice as a load error with Retry', async () => {
+    // A daily-totals correction for today is queued and still can't sync.
+    enqueueDailyLogSave(USER, TODAY, { weekly_weight_lb: 200 }, 'TypeError: Failed to fetch');
+    db.upsertDailyLog.mockRejectedValue(new TypeError('Failed to fetch'));
+
+    renderMacros();
+    await waitFor(() => expect(db.getMealLogs).toHaveBeenCalledWith(DAILY_LOG.id));
+    await waitFor(() =>
+      expect(screen.getByRole('region', { name: 'Snack' })).toBeInTheDocument(),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // The meals page loaded fine: no load-error alert or page-level Retry.
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Retry$/ })).toBeNull();
   });
 });
 

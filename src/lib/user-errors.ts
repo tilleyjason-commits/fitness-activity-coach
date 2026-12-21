@@ -8,14 +8,19 @@
 
 export type UserErrorContext = 'load' | 'save' | 'save-queued' | 'clear';
 
+/**
+ * Real fetch-layer failures only. Bare words like "offline" or "aborted" also
+ * appear in server/Postgres text ("current transaction is aborted"), so they
+ * must not on their own make an error look like a connectivity problem.
+ */
 const NETWORK_ERROR_PATTERN =
-  /failed to fetch|network\s?error|network request failed|load failed|err_internet_disconnected|err_network|fetch failed|econnrefused|enotfound|etimedout|offline|aborted|aborterror/i;
+  /failed to fetch|networkerror when attempting to fetch|network\s?error|network request failed|load failed|err_internet_disconnected|err_network|fetch failed|econnrefused|enotfound|etimedout|\baborterror\b|the user aborted a request/i;
 
 const SESSION_ERROR_PATTERN =
   /no active session|does not match the expected owner|expected owner is required|session has expired|jwt expired|not signed in|sign in again/i;
 
 const TECHNICAL_ERROR_PATTERN =
-  /\((?:save_meal|delete_meal|set_supplement_taken|save_workout|save_routine|replace_exercise_logs|delete_own_account)\)|typeerror:|aborterror:|pgrst\d*|relation\s+"|permission denied|row-level security|storage tables|duplicate key|violates\s+|not owned by caller|syntax error|failed to fetch|network\s?error|load failed|err_internet/i;
+  /\((?:save_meal|delete_meal|set_supplement_taken|save_workout|save_routine|replace_exercise_logs|delete_own_account)\)|typeerror:|aborterror:|pgrst\d*|relation\s+"|permission denied|row-level security|storage tables|duplicate key|violates\s+|not owned by caller|syntax error|current transaction is aborted|failed to fetch|network\s?error|load failed|err_internet/i;
 
 function extractRawMessage(error: unknown): string {
   if (typeof error === 'string') return error;
@@ -32,11 +37,11 @@ export function isBrowserOffline(): boolean {
 
 export function isOfflineOrNetworkError(error: unknown): boolean {
   if (isBrowserOffline()) return true;
-  const raw = extractRawMessage(error);
-  if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TypeError')) {
-    if (!raw || NETWORK_ERROR_PATTERN.test(raw)) return true;
-  }
-  return NETWORK_ERROR_PATTERN.test(raw);
+  // An abort is how the offline fetch wrapper (and a cancelled request) fails.
+  if (error instanceof Error && error.name === 'AbortError') return true;
+  // A TypeError only counts when its message is a known fetch failure; an
+  // empty TypeError is a code bug unless the browser is offline (above).
+  return NETWORK_ERROR_PATTERN.test(extractRawMessage(error));
 }
 
 export function isSessionAuthError(error: unknown): boolean {
@@ -98,7 +103,9 @@ export function friendlyErrorMessage(
   error: unknown,
   context: UserErrorContext,
 ): string {
-  if (isSessionAuthError(error)) {
+  // Offline first: a session that can't refresh while offline is a
+  // connectivity problem, not a reason to ask the user to sign in again.
+  if (isSessionAuthError(error) && !isBrowserOffline()) {
     if (context === 'save-queued') {
       return 'Saved on this device. Sign in again to sync.';
     }
