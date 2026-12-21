@@ -235,6 +235,41 @@ describe('MealCard clear confirmation focus', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Add Lunch/i }));
   });
 
+  it('does not pull focus to the add button on a later collapse once focus has moved on', async () => {
+    const user = userEvent.setup();
+    onClear.mockResolvedValue(undefined);
+    const page = (mealLog: MealLog | null) => (
+      <>
+        <MealCard
+          slot="lunch"
+          mealLog={mealLog}
+          foods={mealLog ? savedFoods() : []}
+          onCalculate={onCalculate}
+          onSave={onSave}
+          onClear={onClear}
+        />
+        <input aria-label="Dinner description" />
+      </>
+    );
+    const { rerender } = render(page(savedLunch()));
+
+    await user.click(screen.getByRole('button', { name: /^clear$/i }));
+    await user.click(screen.getByRole('button', { name: /^clear meal$/i }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Lunch' }));
+
+    // The reload keeps the row (e.g. a copy still queued), so the card stays
+    // expanded, and the user moves on to another slot.
+    rerender(page(savedLunch()));
+    const elsewhere = screen.getByLabelText('Dinner description');
+    await user.click(elsewhere);
+    await user.type(elsewhere, 'pasta');
+
+    // A later reload drops the row: the collapse must not steal focus.
+    rerender(page(null));
+    expect(screen.getByRole('button', { name: /^Add Lunch/i })).toBeInTheDocument();
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
   it('in edit view, locks Save and the draft inputs while confirming and restores focus on Cancel, Escape, and failure', async () => {
     const user = userEvent.setup();
     onClear.mockRejectedValue(new Error('Clear failed'));

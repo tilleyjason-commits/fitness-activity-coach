@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FocusEvent } from 'react';
 import { ConfirmInline, useInlineConfirm } from '~/components/ConfirmInline';
 import { AlertTriangle, Camera, Clock, CloudOff, ImagePlus, Loader2, Pencil, Plus, RefreshCw, Sparkles, Star, Trash2, X } from 'lucide-react';
 import { MEAL_SLOT_ICONS, MEAL_SLOT_LABELS, MEAL_SLOT_TIMES } from '~/lib/constants';
@@ -493,8 +493,24 @@ export function MealCard({
   useEffect(() => {
     if (!collapsed || !focusAddAfterCollapse.current) return;
     focusAddAfterCollapse.current = false;
-    addButtonRef.current?.focus();
+    // Only take focus back if it is still where the clear left it (on this
+    // card, or dropped to <body> when the focused heading unmounted).
+    const active = document.activeElement;
+    const focusIsOurs =
+      !active || active === document.body || Boolean(addButtonRef.current?.closest('section')?.contains(active));
+    if (focusIsOurs) addButtonRef.current?.focus();
   }, [collapsed]);
+
+  /**
+   * Focus left this card for another element after a clear that has not
+   * collapsed it yet: a later collapse must not pull focus back.
+   */
+  function handleCardBlur(event: FocusEvent<HTMLElement>) {
+    const next = event.relatedTarget;
+    if (next instanceof Node && !event.currentTarget.contains(next)) {
+      focusAddAfterCollapse.current = false;
+    }
+  }
 
   // Favorites first, then recents not already favorited — one-tap re-log,
   // capped so the row never crowds out the rest of the slot.
@@ -564,7 +580,7 @@ export function MealCard({
   ) : null;
 
   return (
-    <section className="card mb-4 min-w-0" aria-label={MEAL_SLOT_LABELS[slot]}>
+    <section className="card mb-4 min-w-0" aria-label={MEAL_SLOT_LABELS[slot]} onBlur={handleCardBlur}>
       <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <SlotIcon className="h-5 w-5 shrink-0 text-emerald-500" aria-hidden />
