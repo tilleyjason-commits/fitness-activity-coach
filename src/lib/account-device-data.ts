@@ -11,6 +11,7 @@ const EXACT_USER_PREFIXES = [
   'fac-workout-offline-queue-v1:',
   'fac-meal-offline-queue-v1:',
   'fac-daily-log-offline-queue-v1:',
+  'fac-supplement-offline-queue-v1:',
   'fac-meal-favorites-v1:',
   'fac-workout-draft-v1:',
   'fac-reminder-prefs-v1:',
@@ -35,6 +36,7 @@ const MIXED_QUEUE_KEYS = [
   'fac-workout-offline-queue-quarantine-v1',
   'fac-meal-offline-queue-quarantine-v1',
   'fac-daily-log-offline-queue-quarantine-v1',
+  'fac-supplement-offline-queue-quarantine-v1',
 ] as const;
 
 export interface DeviceCleanupResult {
