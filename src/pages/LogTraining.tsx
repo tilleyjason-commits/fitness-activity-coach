@@ -238,7 +238,7 @@ export default function LogTraining() {
               <div className="mb-2 flex items-baseline justify-between gap-2">
                 <span className="text-sm font-semibold">{exercise.name}</span>
                 <span className="shrink-0 text-xs text-slate-500 dark:text-slate-400">
-                  target {exercise.sets} Ã— {exercise.reps}
+                  target {exercise.sets} × {exercise.reps}
                 </span>
               </div>
               <div className="grid grid-cols-4 gap-2">
@@ -297,7 +297,7 @@ export default function LogTraining() {
                     onChange={(e) => updateEntry(index, 'rir', e.target.value)}
                     className="field px-2 py-2 text-sm"
                   >
-                    <option value="">â€”</option>
+                    <option value="">—</option>
                     {RIR_OPTIONS.map((v) => (
                       <option key={v} value={v}>
                         {v}
@@ -360,13 +360,13 @@ export default function LogTraining() {
           />
           <ToggleRow
             label="Barbell squat done"
-            description="Not in the program â€” flagged as knee risk"
+            description="Not in the program — flagged as knee risk"
             checked={squatDone}
             onChange={setSquatDone}
           />
           <ToggleRow
             label="Barbell OHP done"
-            description="Not in the program â€” flagged as shoulder risk"
+            description="Not in the program — flagged as shoulder risk"
             checked={ohpDone}
             onChange={setOhpDone}
           />

@@ -271,8 +271,8 @@ export default function PlansPage() {
             )}
           </div>
 
-          <div className="grid gap-4 md:grid-cols-[16rem_minmax(0,1fr)]">
-            <div className="space-y-2">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-[16rem_minmax(0,1fr)]">
+            <div className="min-w-0 space-y-2">
               {WEEKDAYS.map((weekday, index) => {
                 const item = plan.days.find((candidate) => candidate.weekIndex === week && candidate.dayIndex === index);
                 return (
@@ -287,13 +287,18 @@ export default function PlansPage() {
                 );
               })}
             </div>
-            <section className="card" aria-label="Day builder">
+            <section className="card min-w-0" aria-label="Day builder">
               {day && (
                 <>
                   <div className="mb-3 flex flex-wrap items-center gap-2">
-                    <input className="field" value={day.name} onChange={(e) => updateDay({ ...day, name: e.target.value })} aria-label="Day name" />
-                    <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
-                      <input type="checkbox" checked={day.restDay} onChange={(e) => updateDay({ ...day, restDay: e.target.checked, exercises: e.target.checked ? [] : day.exercises })} />
+                    <input className="field min-w-0" value={day.name} onChange={(e) => updateDay({ ...day, name: e.target.value })} aria-label="Day name" />
+                    <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl px-2 text-sm font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={day.restDay}
+                        onChange={(e) => updateDay({ ...day, restDay: e.target.checked, exercises: e.target.checked ? [] : day.exercises })}
+                        className="h-6 w-6 shrink-0 cursor-pointer rounded accent-emerald-600"
+                      />
                       Rest day
                     </label>
                     <button

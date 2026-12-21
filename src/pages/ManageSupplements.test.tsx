@@ -259,4 +259,18 @@ describe('page states', () => {
     }
     expect(screen.getByText(/add your first supplement/i)).toBeInTheDocument();
   });
+
+  it('wraps an 80-character unbroken supplement name instead of overflowing horizontally', () => {
+    const longName = 'L'.repeat(80);
+    listState.supplements = [
+      makeSupplement({ id: 'supp-long', slug: 'custom-long', name: longName, instructions: 'X'.repeat(80) }),
+    ];
+    renderPage();
+
+    const nameEl = screen.getByText(longName);
+    expect(nameEl).toHaveClass('break-words', '[overflow-wrap:anywhere]');
+    expect(nameEl.parentElement).toHaveClass('min-w-0');
+    const summaryEl = screen.getByText('X'.repeat(80));
+    expect(summaryEl).toHaveClass('break-words', '[overflow-wrap:anywhere]');
+  });
 });

@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
+import { format } from 'date-fns';
 import MacroTrackerPage from '~/pages/MacroTrackerPage';
+import { enqueueMealSave, getPendingMealSaves } from '~/lib/meal-offline-queue';
 import type { DailyLog, MealFood, MealLog } from '~/lib/types';
 
 /**
@@ -14,6 +16,7 @@ import type { DailyLog, MealFood, MealLog } from '~/lib/types';
 const getMealLogsMock = vi.fn();
 const getMealFoodsMock = vi.fn();
 const getRecentMealsMock = vi.fn();
+const deleteMealMock = vi.fn();
 
 vi.mock('~/context/AuthContext', () => ({
   useAuth: () => ({ user: { id: 'user-1', email: 't@t.com' }, loading: false }),
@@ -25,7 +28,7 @@ vi.mock('~/lib/db', () => ({
   getProfile: () => Promise.resolve(null),
   getRecentMeals: () => getRecentMealsMock(),
   saveMeal: vi.fn(),
-  deleteMeal: vi.fn(),
+  deleteMeal: (...args: unknown[]) => deleteMealMock(...args),
   calculateMacros: vi.fn(),
   calculatePhotoMacros: vi.fn(),
 }));
@@ -212,9 +215,50 @@ describe('MacroTrackerPage slot rendering', () => {
     for (const name of ['Pre-Workout Snack', 'Bedtime Snack']) {
       const card = screen.getByRole('region', { name });
       expect(
-        within(card).getByRole('button', { name: `Add ${name}` }),
+        within(card).getByRole('button', { name: new RegExp(`^Add ${name}\\b`) }),
       ).toBeInTheDocument();
     }
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('asks for confirmation before clearing a saved meal and dequeues any queued offline save only after confirm', async () => {
+    const today = format(new Date(), 'yyyy-MM-dd');
+    getMealLogsMock.mockResolvedValue([mealLog('lunch-id', 'lunch', 300, 30, 20, 10)]);
+    getMealFoodsMock.mockResolvedValue([mealFood('f-1', 'lunch-id', 'Chicken', 300)]);
+    deleteMealMock.mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/macros']}>
+        <MacroTrackerPage />
+      </MemoryRouter>,
+    );
+
+    const lunchCard = await screen.findByRole('region', { name: 'Lunch' });
+    // Queue a pending offline edit after initial mount (simulates dropping offline mid-session).
+    enqueueMealSave('user-1', today, 'lunch', {
+      rawInput: 'queued lunch',
+      mealTime: '12:30',
+      foods: [],
+    });
+
+    await user.click(within(lunchCard).getByRole('button', { name: /^clear$/i }));
+
+    expect(deleteMealMock).not.toHaveBeenCalled();
+    expect(getPendingMealSaves('user-1')).toHaveLength(1);
+
+    // Cancel keeps both the saved meal and the queued offline entry intact.
+    const confirm = within(lunchCard).getByRole('alertdialog', { name: /clear lunch\?/i });
+    await user.click(within(confirm).getByRole('button', { name: /^cancel$/i }));
+    expect(deleteMealMock).not.toHaveBeenCalled();
+    expect(getPendingMealSaves('user-1')).toHaveLength(1);
+
+    // Confirming clears the meal and dequeues the offline save for that slot.
+    await user.click(within(lunchCard).getByRole('button', { name: /^clear$/i }));
+    const confirmAgain = within(lunchCard).getByRole('alertdialog', { name: /clear lunch\?/i });
+    await user.click(within(confirmAgain).getByRole('button', { name: /^clear meal$/i }));
+
+    expect(deleteMealMock).toHaveBeenCalledWith('dl-1', 'lunch');
+    expect(getPendingMealSaves('user-1')).toHaveLength(0);
   });
 });

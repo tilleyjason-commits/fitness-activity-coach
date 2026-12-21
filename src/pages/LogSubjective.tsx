@@ -79,7 +79,7 @@ export default function LogSubjective() {
           rows={4}
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
-          placeholder="Anything worth remembering about todayâ€¦"
+          placeholder="Anything worth remembering about today…"
           className="field resize-none"
         />
       </div>

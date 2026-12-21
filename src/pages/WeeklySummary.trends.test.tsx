@@ -218,4 +218,30 @@ describe('trend sections', () => {
     expect(within(card).getByText(/current streak/i)).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Week detail' })).toBeInTheDocument();
   });
+
+  it('holds Week detail until the initial trend range settles so charts do not shift Compliance downward', async () => {
+    let resolveRange!: (logs: DailyLog[]) => void;
+    const rangePromise = new Promise<DailyLog[]>((resolve) => {
+      resolveRange = resolve;
+    });
+    const rangeStartIso = iso(addDays(thisMonday, -21));
+    const currentWeekLogs = streakLogs(2);
+
+    db.getLogsBetween.mockImplementation((_uid: string, start: string) => {
+      if (start === rangeStartIso) return rangePromise;
+      return Promise.resolve(currentWeekLogs);
+    });
+
+    renderProgress();
+
+    // Wait for the week query to finish while the trend range query is still pending.
+    await waitFor(() => expect(db.getLogsBetween).toHaveBeenCalledTimes(3));
+    expect(screen.queryByRole('region', { name: 'Compliance by domain' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Week detail' })).not.toBeInTheDocument();
+
+    // Once the trend range resolves, charts and Compliance mount together in one paint.
+    resolveRange(currentWeekLogs);
+    expect(await screen.findByRole('region', { name: 'Macro adherence trend' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Compliance by domain' })).toBeInTheDocument();
+  });
 });

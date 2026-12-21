@@ -60,14 +60,14 @@ describe('compact empty slots', () => {
     renderSlot('breakfast');
 
     expect(screen.queryByLabelText('Breakfast description')).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Add Breakfast' }));
+    await user.click(screen.getByRole('button', { name: /^Add Breakfast/i }));
     expect(screen.getByLabelText('Breakfast description')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /add food manually/i })).toBeInTheDocument();
   });
 
   it('keeps saved slots expanded with their summary', () => {
     renderSlot('breakfast', savedBreakfast());
-    expect(screen.queryByRole('button', { name: 'Add Breakfast' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Add Breakfast/i })).not.toBeInTheDocument();
     expect(screen.getByText(/400 cal · P 30g · C 40g · F 10g/)).toBeInTheDocument();
   });
 });
@@ -97,7 +97,7 @@ describe('provider fallback disclosure', () => {
     onCalculate.mockResolvedValue(result);
 
     renderSlot('lunch');
-    await user.click(screen.getByRole('button', { name: 'Add Lunch' }));
+    await user.click(screen.getByRole('button', { name: /^Add Lunch/i }));
     await user.type(screen.getByLabelText('Lunch description'), 'chicken bowl');
     await user.click(screen.getByRole('button', { name: /calculate with ai/i }));
 
@@ -135,7 +135,7 @@ describe('provider fallback disclosure', () => {
     } satisfies MacrosFromAI);
 
     renderSlot('lunch');
-    await user.click(screen.getByRole('button', { name: 'Add Lunch' }));
+    await user.click(screen.getByRole('button', { name: /^Add Lunch/i }));
     await user.type(screen.getByLabelText('Lunch description'), 'two eggs');
     await user.click(screen.getByRole('button', { name: /calculate with ai/i }));
 

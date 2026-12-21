@@ -132,9 +132,11 @@ export default function LogSupplements() {
                     role="alert"
                     className="mt-1 flex items-center justify-between gap-2 rounded-xl border border-red-300 bg-red-50 px-3 py-2 dark:border-red-500/40 dark:bg-red-900/20"
                   >
-                    <span className="flex items-center gap-1.5 text-sm text-red-600 dark:text-red-400">
+                    <span className="flex min-w-0 flex-1 items-center gap-1.5 text-sm text-red-600 dark:text-red-400">
                       <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden />
-                      {supplement.name} not saved: {itemError.message}
+                      <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+                        {supplement.name} not saved: {itemError.message}
+                      </span>
                     </span>
                     <button
                       type="button"

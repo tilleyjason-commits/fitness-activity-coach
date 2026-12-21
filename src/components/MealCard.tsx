@@ -221,6 +221,7 @@ export function MealCard({
   );
   const [drafts, setDrafts] = useState<FoodDraft[]>([]);
   const [saving, setSaving] = useState(false);
+  const [confirmingClear, setConfirmingClear] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [photo, setPhoto] = useState<File | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
@@ -242,6 +243,7 @@ export function MealCard({
     setPhotoError(null);
     setPhotoEstimates(false);
     setPhotoBusy(false);
+    setConfirmingClear(false);
     if (mealLog) {
       setDescription(mealLog.raw_input ?? '');
       setMealTime(toHHMM(mealLog.meal_time) ?? slotMeta.start);
@@ -354,6 +356,7 @@ export function MealCard({
     setPhotoEstimates(false);
     setError(null);
     if (!mealLog) {
+      setConfirmingClear(false);
       setDescription('');
       setDrafts([]);
       setState('idle');
@@ -369,7 +372,16 @@ export function MealCard({
       setState('error');
     } finally {
       setSaving(false);
+      setConfirmingClear(false);
     }
+  }
+
+  function requestClear() {
+    if (!mealLog) {
+      void handleClear();
+      return;
+    }
+    setConfirmingClear(true);
   }
 
   /** One-tap re-log a favorited or recent meal — skips AI and manual entry entirely. */
@@ -394,6 +406,7 @@ export function MealCard({
   }
 
   function startEdit() {
+    setConfirmingClear(false);
     setDrafts(foods.map(toDraft));
     setState('results');
   }
@@ -434,12 +447,14 @@ export function MealCard({
         <button
           type="button"
           onClick={() => setExpanded(true)}
-          aria-label={`Add ${MEAL_SLOT_LABELS[slot]}`}
           className="flex min-h-11 w-full items-center gap-2.5 text-left"
         >
           <SlotIcon className="h-5 w-5 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden />
           <span className="min-w-0 flex-1">
-            <span className="block text-sm font-semibold">{MEAL_SLOT_LABELS[slot]}</span>
+            <span className="block text-sm font-semibold">
+              <span className="sr-only">Add </span>
+              {MEAL_SLOT_LABELS[slot]}
+            </span>
             <span className="block text-xs text-slate-500 dark:text-slate-400">
               {slotMeta.hint}
             </span>
@@ -460,12 +475,43 @@ export function MealCard({
     );
   }
 
+  const clearConfirm = confirmingClear && mealLog ? (
+    <div
+      role="alertdialog"
+      aria-label={`Clear ${MEAL_SLOT_LABELS[slot]}?`}
+      className="rounded-xl border border-red-300 bg-red-50 p-3 dark:border-red-500/40 dark:bg-red-900/20"
+    >
+      <p className="mb-2.5 text-sm font-medium text-red-700 dark:text-red-300">
+        Clear this meal?
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => setConfirmingClear(false)}
+          disabled={busy}
+          className="min-h-11 flex-1 rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={() => void handleClear()}
+          disabled={busy}
+          className="flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-red-600 px-3 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50"
+        >
+          {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />}
+          Clear meal
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   return (
-    <section className="card mb-4" aria-label={MEAL_SLOT_LABELS[slot]}>
-      <header className="mb-3 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+    <section className="card mb-4 min-w-0" aria-label={MEAL_SLOT_LABELS[slot]}>
+      <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <SlotIcon className="h-5 w-5 shrink-0 text-emerald-500" aria-hidden />
-                <div>
+                <div className="min-w-0">
                   <h2 className="text-sm font-semibold">{MEAL_SLOT_LABELS[slot]}</h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     {slotMeta.hint}
@@ -530,6 +576,7 @@ export function MealCard({
                 <span className="flex items-center gap-2 truncate">
                   {food.confidence && (
                     <span
+                      role="img"
                       aria-label={`${food.confidence} confidence`}
                       className={`h-1.5 w-1.5 shrink-0 rounded-full ${CONFIDENCE_DOT[food.confidence]}`}
                     />
@@ -550,29 +597,31 @@ export function MealCard({
             {mealLog.total_calories} cal · P {mealLog.total_protein_g}g · C {mealLog.total_carbs_g}g
             · F {mealLog.total_fat_g}g
           </p>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={startEdit}
-              disabled={busy}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-200 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-300 disabled:opacity-50 dark:bg-slate-700 dark:text-slate-200 dark:hover:bg-slate-600"
-            >
-              <Pencil className="h-3.5 w-3.5" /> Edit
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleClear()}
-              disabled={busy}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-red-50 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-100 disabled:opacity-50 dark:bg-red-900/30 dark:text-red-400 dark:hover:bg-red-900/50"
-            >
-              {saving ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
-              ) : (
-                <Trash2 className="h-3.5 w-3.5" />
-              )}
-              Clear
-            </button>
-          </div>
+          {clearConfirm ?? (
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={startEdit}
+                disabled={busy}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-200 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-300 disabled:opacity-50 dark:bg-slate-700 dark:text-slate-200 dark:hover:bg-slate-600"
+              >
+                <Pencil className="h-3.5 w-3.5" aria-hidden /> Edit
+              </button>
+              <button
+                type="button"
+                onClick={requestClear}
+                disabled={busy}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-red-50 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-100 disabled:opacity-50 dark:bg-red-900/30 dark:text-red-400 dark:hover:bg-red-900/50"
+              >
+                {saving ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                )}
+                Clear
+              </button>
+            </div>
+          )}
         </>
       ) : state === 'error' ? (
         <>
@@ -689,6 +738,7 @@ export function MealCard({
                   <div className="mb-2 flex items-center gap-2">
                     {draft.confidence && (
                       <span
+                        role="img"
                         aria-label={`${draft.confidence} confidence`}
                         className={`h-1.5 w-1.5 shrink-0 rounded-full ${CONFIDENCE_DOT[draft.confidence]}`}
                       />
@@ -703,10 +753,10 @@ export function MealCard({
                     <button
                       type="button"
                       onClick={() => removeDraft(i)}
-                      aria-label={`Remove ${draft.food_name}`}
+                      aria-label={draft.food_name.trim() ? `Remove ${draft.food_name.trim()}` : `Remove food ${i + 1}`}
                       className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors dark:text-slate-400 hover:bg-slate-100 hover:text-red-500 dark:hover:bg-slate-700"
                     >
-                      <X className="h-4 w-4" />
+                      <X className="h-4 w-4" aria-hidden />
                     </button>
                   </div>
                   {photoEstimates && draft.confidence === 'low' && (
@@ -812,15 +862,17 @@ export function MealCard({
             {(state === 'results' || mealLog) && (
               <button
                 type="button"
-                onClick={() => void handleClear()}
+                onClick={requestClear}
                 disabled={busy}
                 aria-label={`Clear ${MEAL_SLOT_LABELS[slot]}`}
                 className="flex min-h-11 min-w-11 items-center justify-center rounded-xl bg-slate-200 px-3 text-slate-600 transition-colors hover:bg-slate-300 disabled:opacity-50 dark:bg-slate-700 dark:text-slate-300 dark:hover:bg-slate-600"
               >
-                <Trash2 className="h-4 w-4" />
+                <Trash2 className="h-4 w-4" aria-hidden />
               </button>
             )}
           </div>
+
+          {clearConfirm && <div className="mt-2">{clearConfirm}</div>}
 
           <button
             type="button"

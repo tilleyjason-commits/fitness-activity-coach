@@ -174,9 +174,9 @@ function coachLine(today: TodayWorkout): string | null {
 function TodayWorkoutCard({ today, onRetry }: { today: TodayWorkout; onRetry: () => void }) {
   if (today.kind === 'loading') {
     return (
-      <section className="card" aria-label="Today's workout">
+      <section className="card min-w-0" aria-label="Today's workout">
         <h2 className="section-title">Today&apos;s workout</h2>
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="flex min-w-0 flex-1 items-center gap-2.5">
             <Skeleton className="h-6 w-6 shrink-0 rounded-full" />
             <span className="block w-full space-y-1.5">
@@ -192,10 +192,10 @@ function TodayWorkoutCard({ today, onRetry }: { today: TodayWorkout; onRetry: ()
 
   if (today.kind === 'error') {
     return (
-      <section className="card" aria-label="Today's workout">
+      <section className="card min-w-0" aria-label="Today's workout">
         <h2 className="section-title">Today&apos;s workout</h2>
-        <div className="flex items-center justify-between gap-3">
-          <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p role="alert" className="min-w-0 flex-1 text-sm text-red-600 dark:text-red-400">
             Couldn&apos;t load today&apos;s workout. Your saved data is safe.
           </p>
           <button
@@ -234,27 +234,27 @@ function TodayWorkoutCard({ today, onRetry }: { today: TodayWorkout; onRetry: ()
   }
 
   return (
-    <section className="card" aria-label="Today's workout">
+    <section className="card min-w-0" aria-label="Today's workout">
       <h2 className="section-title">Today&apos;s workout</h2>
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-1 basis-36 items-center gap-2.5">
           {today.kind === 'completed' ? (
             <CheckCircle2 className="h-6 w-6 shrink-0 text-emerald-500" aria-hidden />
           ) : (
             <Dumbbell className="h-6 w-6 shrink-0 text-emerald-500" aria-hidden />
           )}
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold">{body.title}</p>
+          <div className="min-w-0 flex-1">
+            <p className="break-words text-sm font-semibold">{body.title}</p>
             {body.detail && (
-              <p className="text-xs text-slate-500 dark:text-slate-400">{body.detail}</p>
+              <p className="break-words text-xs text-slate-500 dark:text-slate-400">{body.detail}</p>
             )}
           </div>
         </div>
         <Link
           to="/training"
-          className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-800"
+          className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-800"
         >
-          <Play className="h-4 w-4" aria-hidden />
+          <Play className="h-4 w-4 shrink-0" aria-hidden />
           {body.cta}
         </Link>
       </div>
@@ -300,7 +300,7 @@ function MacroReading({
 }: MacroReadingProps) {
   const over = left < 0;
   return (
-    <div className={align === 'right' ? 'text-right' : ''}>
+    <div className={`min-w-0 ${align === 'right' ? 'text-right' : ''}`}>
       <p className="text-xs text-slate-500 dark:text-slate-400">
         {caption ?? (over ? `${label} over` : `${label} left`)}
       </p>
@@ -351,10 +351,10 @@ function MacroHero({ log, targets }: { log: DailyLog | null; targets: MacroTarge
   return (
     <Link
       to="/macros"
-      className="card block transition-colors hover:border-emerald-500/50"
-      aria-label="Today's macros — open the meal tracker"
+      className="card block min-w-0 transition-colors hover:border-emerald-500/50"
     >
-      <div className="mb-3 flex items-start justify-between gap-4">
+      <span className="sr-only">Today&apos;s macros — open the meal tracker. </span>
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <MacroReading
           label="Calories"
           caption={
@@ -605,7 +605,7 @@ export default function Dashboard() {
         )}
       </header>
 
-      <div className="mb-4 grid gap-4 md:grid-cols-2">
+      <div className="mb-4 grid grid-cols-1 gap-4 md:grid-cols-2">
         <MacroHero log={log} targets={targets} />
 
         <TodayWorkoutCard
@@ -618,13 +618,13 @@ export default function Dashboard() {
       </div>
 
       {/* Secondary glance: status only, each dot still its own shortcut. */}
-      <section className="card mb-4 py-3" aria-label="Today's compliance">
-        <div className="flex flex-wrap items-center justify-between gap-y-2">
+      <section className="card mb-4 py-2" aria-label="Today's compliance">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           {complianceItems(log, showCreatine, targets.proteinMinG).map((item) => (
             <Link
               key={item.label}
               to={item.to}
-              className="rounded-lg px-1 py-0.5 transition-colors hover:bg-slate-100 dark:hover:bg-slate-700/60"
+              className="inline-flex min-h-11 items-center rounded-lg px-1.5 py-2 transition-colors hover:bg-slate-100 dark:hover:bg-slate-700/60"
             >
               <StatusDot status={item.status} label={item.label} layout="inline" />
             </Link>
@@ -637,8 +637,8 @@ export default function Dashboard() {
         {loading || supplementsLoading ? (
           <SkeletonCard label="Evaluating today's rules" lines={['w-1/4', 'w-full', 'w-3/5']} />
         ) : sortedRecs.length === 0 && recsError ? (
-          <div className="card flex items-center justify-between gap-3">
-            <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+          <div className="card flex flex-wrap items-center justify-between gap-3">
+            <p role="alert" className="min-w-0 flex-1 text-sm text-red-600 dark:text-red-400">
               Couldn&apos;t refresh your coaching items, so this is not an all-clear.
             </p>
             <button
