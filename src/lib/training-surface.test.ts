@@ -170,4 +170,22 @@ describe('exercise detail, calendar, and csv', () => {
   it('quotes csv cells that contain commas', () => {
     expect(toCsv(['note'], [['hello, "gym"']])).toBe('note\n"hello, ""gym"""');
   });
+
+  it('neutralizes spreadsheet formula prefixes (= + - @ tab CR) and escapes per RFC 4180', () => {
+    const csv = toCsv(
+      ['a', 'b', 'c', 'd', 'e', 'f'],
+      [['=SUM(A1:A2)', '+1+1', '-cmd', '@SUM(1)', '\t=1', '\r=2']],
+    );
+    expect(csv).toBe(
+      `a,b,c,d,e,f\n'=SUM(A1:A2),'+1+1,'-cmd,'@SUM(1),'\t=1,"'\r=2"`,
+    );
+    expect(toCsv(['f'], [['=HYPERLINK("http://x","y")']])).toBe(
+      'f\n"\'=HYPERLINK(""http://x"",""y"")"',
+    );
+  });
+
+  it('keeps real numbers numeric (negatives are not neutralized) but still neutralizes numeric-looking strings', () => {
+    expect(toCsv(['delta', 'zero', 'pos'], [[-0.4, 0, 12.5]])).toBe('delta,zero,pos\n-0.4,0,12.5');
+    expect(toCsv(['typed'], [['-5']])).toBe("typed\n'-5");
+  });
 });

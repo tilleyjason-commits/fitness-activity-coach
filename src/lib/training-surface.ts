@@ -408,11 +408,20 @@ export function buildMonthGrid(year: number, monthIndex: number): { date: string
   return cells;
 }
 
+const FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
+
+/** Prefix cells that start with spreadsheet formula triggers so Excel/Sheets treat them as text. */
+export function neutralizeCsvCell(text: string): string {
+  return FORMULA_PREFIX_RE.test(text) ? `'${text}` : text;
+}
+
 function csvCell(value: unknown): string {
   if (value === null || value === undefined) return '';
-  const text = String(value);
-  if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
-  return text;
+  // Real numbers stay numeric (a negative is data, not a formula); every
+  // string starting with = + - @ tab or CR is still neutralized.
+  const safe = typeof value === 'number' ? String(value) : neutralizeCsvCell(String(value));
+  if (/[",\n\r]/.test(safe)) return `"${safe.replace(/"/g, '""')}"`;
+  return safe;
 }
 
 export function toCsv(headers: string[], rows: unknown[][]): string {

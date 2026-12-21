@@ -65,6 +65,7 @@
       },
       {
         "id": "snack_3pm_critical",
+        "requires_flag": "habit_snack_3pm",
         "domain": "nutrition",
         "description": "Afternoon protein-fiber snack presence",
         "trigger": "log.day.complete",
@@ -76,8 +77,9 @@
       },
       {
         "id": "evening_casein",
+        "requires_flag": "habit_casein",
         "domain": "nutrition",
-        "description": "Pre-bed casein (30-40g)",
+        "description": "Pre-bed casein protein",
         "trigger": "log.day.complete",
         "evaluate": "casein_taken == true",
         "pass": "Casein taken ✓ — overnight glucose stabilized",
@@ -113,8 +115,8 @@
         "description": "Afternoon candy craving episodes",
         "trigger": "log.day.complete",
         "evaluate": "candy_cravings_today == 0",
-        "pass": "No candy cravings ✓ — 3pm snack doing its job",
-        "fail": "{candy_cravings_today} candy craving episodes. 3pm snack should prevent these. Did you eat the 3pm snack? If yes, try increasing protein at lunch or adding 5g fiber to the 3pm snack.",
+        "pass": "No candy cravings ✓",
+        "fail": "{candy_cravings_today} candy craving episodes. Try increasing protein and fiber earlier in the day to stabilize appetite.",
         "severity": "medium",
         "evidence": "Kohanmoo et al. (2020, Physiol Behav): Short- and long-term protein consumption reduces appetite and appetite-regulating gastrointestinal hormones."
       },
@@ -136,7 +138,7 @@
         "trigger": "log.daily_protein_g > 100",
         "evaluate": "meals_count >= 4 AND meals_count <= 6",
         "pass": "Protein over {meals_count} meals ✓",
-        "fail": "Only {meals_count} meals. Target 4-6 at 32-45g protein each. Even distribution sustains MPS.",
+        "fail": "Only {meals_count} meals. Target 4-6 meals (~0.4 g/kg protein each). Even distribution sustains MPS.",
         "severity": "medium",
         "evidence": "Schoenfeld & Aragon (2018, JISSN): '0.4 g/kg/meal, 4+ meals.'"
       },
@@ -147,7 +149,7 @@
         "trigger": "log.daily_fat_g > 0",
         "evaluate": "daily_fat_g >= fat_floor",
         "pass": "Fat at {daily_fat_g}g - above floor ✓",
-        "fail": "Fat at {daily_fat_g}g - below 46g minimum. Inadequate fat impairs testosterone. Minimum 0.5 g/kg/day.",
+        "fail": "Fat at {daily_fat_g}g - below {fat_floor}g minimum. Inadequate fat impairs testosterone. Minimum 0.5 g/kg/day.",
         "severity": "high",
         "evidence": "Helms et al. (2014, JISSN): 'Fat floor of ~0.5 g/kg/day for hormone function.'"
       }
@@ -156,11 +158,11 @@
       {
         "id": "training_compliance",
         "domain": "training",
-        "description": "Training session adherence (M-F 11am)",
+        "description": "Training session adherence",
         "trigger": "log.day_of_week >= 'Monday' AND log.day_of_week <= 'Friday'",
         "evaluate": "training_done == true",
         "pass": "Training logged for {day} ✓",
-        "fail": "Training MISSED on {day}. Scheduled 11am at commercial gym. If recovering from illness or excessive fatigue, rest is OK — otherwise, progress requires consistency.",
+        "fail": "Training MISSED on {day}. If recovering from illness or excessive fatigue, rest is OK — otherwise, progress requires consistency.",
         "severity": "high",
         "evidence": "Schoenfeld (2010): Training consistency is the primary driver of long-term hypertrophy. Helms MASS V10I7: 'Body recomposition relies on a strong anabolic stimulus and shifting fuel use to body fat.'"
       },
@@ -281,6 +283,7 @@
     "sleep": [
       {
         "id": "caffeine_cutoff",
+        "requires_flag": "habit_caffeine_cutoff",
         "domain": "sleep",
         "description": "No caffeine after profile caffeine cutoff",
         "trigger": "log.last_caffeine_time.exists",
@@ -288,7 +291,7 @@
         "pass": "Last caffeine at {last_caffeine_time} — cutoff respected ✓",
         "fail": "Caffeine at {last_caffeine_time} — past the {caffeine_cutoff} cutoff. Caffeine half-life is ~5-6 hours; late doses still disrupt deep sleep even if you fall asleep. Cut off at {caffeine_cutoff}.",
         "severity": "high",
-        "evidence": "Drake et al. (2013, J Clin Sleep Med): Caffeine 6 hours before bed significantly disrupts sleep. At age 47, caffeine clearance is slower — half-life averages 6 hours vs 4.5 at 25."
+        "evidence": "Drake et al. (2013, J Clin Sleep Med): Caffeine 6 hours before bed significantly disrupts sleep. Caffeine half-life averages ~5-6 hours and varies with age."
       },
       {
         "id": "bedtime_consistency",
@@ -318,10 +321,10 @@
         "description": "3-4am wake frequency (target: 0)",
         "trigger": "log.day.complete",
         "evaluate": "early_wake == false",
-        "pass": "No early waking ✓ — casein working",
-        "fail": "Woke at {wake_time} early. Early wake = blood glucose dip → cortisol spike. Did you take casein at ~{casein_target}? If yes, try increasing casein to 40g or adding a small complex carb. If no: this is why. Start casein tonight.",
+        "pass": "No early waking ✓",
+        "fail": "Woke at {wake_time} early. Review evening routine, bedtime consistency, light exposure, and daily stress.",
         "severity": "critical",
-        "evidence": "Van Loon (2016): Pre-sleep casein attenuates overnight cortisol spikes by maintaining stable blood glucose. Consitt et al. (2022, J Int Soc Sports Nutr): Protein timing for glucose regulation."
+        "evidence": "Consistent sleep schedule, evening wind-down, and stable overnight energy support uninterrupted sleep (Buysse 2014)."
       },
       {
         "id": "screen_before_bed",
@@ -341,7 +344,7 @@
         "trigger": "log.sleep.quality.exists",
         "evaluate": "sleep_quality >= 3",
         "pass": "Sleep quality: {sleep_quality}/5 ✓",
-        "fail": "Sleep quality: {sleep_quality}/5. {sleep_quality <= 2 ? 'Poor sleep. Check: caffeine after cutoff? Casein taken? Screens before bed? Stress?' : 'Below target. Check the 3 pillars: caffeine cutoff, casein, screens.'}",
+        "fail": "Sleep quality: {sleep_quality}/5. {sleep_quality <= 2 ? 'Poor sleep. Review bedtime consistency, screens before bed, and daily stress.' : 'Below target. Review bedtime consistency, screens before bed, and recovery.'}",
         "severity": "medium",
         "evidence": "Sleep quality is the primary recovery marker in the program."
       }
@@ -361,13 +364,13 @@
       {
         "id": "vitamin_d_daily",
         "domain": "supplements",
-        "description": "3,000 IU vitamin D3 daily",
+        "description": "Vitamin D3 daily",
         "trigger": "log.day.complete",
         "evaluate": "vitamin_d_taken == true",
         "pass": "Vitamin D ✓",
-        "fail": "Vitamin D MISSED. 3,000 IU with breakfast. Deficiency risk higher at 28% BF (sequestered in adipose).",
+        "fail": "Vitamin D MISSED. Take daily with a meal containing fat for absorption.",
         "severity": "low",
-        "evidence": "Holick et al. (2011): Vitamin D deficiency common at higher body fat. 2,000-4,000 IU/day for adults."
+        "evidence": "Holick et al. (2011): Vitamin D deficiency is common in adults. 2,000-4,000 IU/day with food supports serum levels."
       },
       {
         "id": "magnesium_glycinate_bed",
@@ -405,11 +408,11 @@
       {
         "id": "caffeine_dose_monitor",
         "domain": "supplements",
-        "description": "Caffeine 3-6 mg/kg pre-workout, none after cutoff",
-        "trigger": "log.training_done == true",
-        "evaluate": "caffeine_mg_per_kg <= 6 AND last_caffeine_time < caffeine_cutoff",
-        "pass": "Caffeine {caffeine_mg_per_kg} mg/kg at {last_caffeine_time} ✓",
-        "fail": "Caffeine {caffeine_mg_per_kg} mg/kg {last_caffeine_time >= caffeine_cutoff ? 'after cutoff - disrupts sleep' : 'above 6 mg/kg - no additional benefit'}. Target 3-6 mg/kg, 60 min pre-workout, none after {caffeine_cutoff}.",
+        "description": "Caffeine dose at or below 6 mg/kg",
+        "trigger": "log.caffeine_mg.exists",
+        "evaluate": "caffeine_mg_per_kg <= 6",
+        "pass": "Caffeine {caffeine_mg_per_kg} mg/kg — within a useful dose ✓",
+        "fail": "Caffeine {caffeine_mg_per_kg} mg/kg is above 6 mg/kg, which adds side effects without extra performance benefit. 3-6 mg/kg about 60 min before training is enough.",
         "severity": "medium",
         "evidence": "Guest et al. (2021, JISSN): '3-6 mg/kg caffeine 60 min pre-exercise.' Grgic (2025): 'Min effective dose ~2-3 mg/kg.'"
       }
@@ -466,7 +469,7 @@
         "trigger": "log.day.complete",
         "evaluate": "hunger_score <= 3",
         "pass": "Hunger: {hunger_score}/5 ✓",
-        "fail": "Hunger: {hunger_score}/5. High hunger = deficit may be too aggressive. Add 100-200 cal (priority: protein or vegetables for volume). Check 3pm snack compliance.",
+        "fail": "Hunger: {hunger_score}/5. High hunger = deficit may be too aggressive. Add 100-200 cal (priority: protein or vegetables for volume).",
         "severity": "low",
         "evidence": "Helms et al. (2014): Hunger management is critical for diet adherence."
       },
@@ -523,7 +526,7 @@
         "trigger": "log.day_of_week == 'Sunday'",
         "evaluate": "true",
         "pass": "—",
-        "fail": "Your top priority this week: {weakest_area}. {weakest_area == 'casein' ? 'Missing casein correlates perfectly with 3am wake-ups. Set a phone alarm at 8pm saying CASEIN NOW.' : weakest_area == '3pm_snack' ? 'The 3pm snack is your candy craving intervention. Prep them on Sunday for the week.' : weakest_area == 'caffeine' ? 'No caffeine after 2pm. Switch to herbal tea or decaf.' : weakest_area == 'training' ? 'You missed {missed_sessions} sessions this week. Aim for 5/5 next week.' : weakest_area == 'protein' ? 'Aim for 200g/day. Start lunch with protein.' : 'Keep doing what you did this week.'}",
+        "fail": "Your top priority this week: {weakest_area}. {weakest_area == 'casein' ? 'Missing casein can disrupt overnight recovery. Set a phone alarm at {casein_target} saying CASEIN NOW.' : weakest_area == '3pm_snack' ? 'Your afternoon snack (~{snack_target}) helps curb cravings. Prep them ahead for the week.' : weakest_area == 'caffeine' ? 'No caffeine after {caffeine_cutoff}. Switch to herbal tea or decaf.' : weakest_area == 'training' ? 'You missed {missed_sessions} sessions this week. Aim for consistent sessions next week.' : weakest_area == 'protein' ? 'Aim for {target_protein}g/day ({target_protein_min}-{target_protein_max}g). Start meals with protein.' : 'Keep doing what you did this week.'}",
         "severity": "info"
       }
     ]

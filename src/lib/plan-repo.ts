@@ -103,15 +103,36 @@ export async function getPlan(planId: string): Promise<TrainingPlan> {
     : { data: [], error: null };
   if (setError) throw new Error(setError.message);
 
+  return mapPlanRows(
+    plan as Record<string, unknown>,
+    (days ?? []) as Record<string, unknown>[],
+    (exercises ?? []) as Record<string, unknown>[],
+    (sets ?? []) as Record<string, unknown>[],
+  );
+}
+
+/**
+ * Pure mapper from training_plans / plan_days / plan_exercises / plan_sets
+ * rows to one TrainingPlan. Rows for other plans are ignored, so callers can
+ * pass every row they read in bulk (the CSV export does).
+ */
+export function mapPlanRows(
+  plan: Record<string, unknown>,
+  days: Record<string, unknown>[],
+  exercises: Record<string, unknown>[],
+  sets: Record<string, unknown>[],
+): TrainingPlan {
   return {
-    ...asPlan(plan as Record<string, unknown>),
-    days: (days ?? []).map((day) => ({
+    ...asPlan(plan),
+    days: days
+      .filter((day) => day.plan_id === undefined || day.plan_id === plan.id)
+      .map((day) => ({
       weekIndex: day.week_index as number,
       dayIndex: day.day_index as number,
       weekday: (day.weekday as string | null) ?? null,
       name: String(day.name ?? ''),
       restDay: Boolean(day.rest_day),
-      exercises: (exercises ?? [])
+      exercises: exercises
         .filter((exercise) => exercise.plan_day_id === day.id)
         .map((exercise) => ({
           exerciseId: String(exercise.exercise_id),
@@ -122,7 +143,7 @@ export async function getPlan(planId: string): Promise<TrainingPlan> {
           restSeconds: Number(exercise.rest_seconds ?? 90),
           supersetGroup: (exercise.superset_group as number | null) ?? null,
           notes: String(exercise.notes ?? ''),
-          sets: (sets ?? [])
+          sets: sets
             .filter((set) => set.plan_exercise_id === exercise.id)
             .map((set) => ({
               setIndex: Number(set.set_index),
