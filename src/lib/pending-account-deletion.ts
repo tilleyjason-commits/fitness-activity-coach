@@ -19,29 +19,18 @@ export type AccountLookup =
   | { readonly status: 'exists'; readonly userId: string }
   | { readonly status: 'unknown' };
 
-// 401/403/404 with these codes describe the token or session, not the account,
-// so they do not prove the user was deleted.
-const TOKEN_PROBLEM_CODES = new Set([
-  'bad_jwt',
-  'no_authorization',
-  'session_not_found',
-  'session_expired',
-  'refresh_token_not_found',
-  'refresh_token_already_used',
-]);
-
 interface AuthErrorLike {
-  status?: unknown;
   code?: unknown;
 }
 
-/** True when an auth error says the user no longer exists. */
+/**
+ * True only when auth explicitly says the user no longer exists. A bare
+ * 401/403/404 can come from an expired token or the API gateway, and treating
+ * it as a deletion would wipe a live user's unsynced device data.
+ */
 export function isUserGoneError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
-  const { status, code } = error as AuthErrorLike;
-  if (code === 'user_not_found') return true;
-  if (typeof code === 'string' && TOKEN_PROBLEM_CODES.has(code)) return false;
-  return status === 401 || status === 403 || status === 404;
+  return (error as AuthErrorLike).code === 'user_not_found';
 }
 
 export async function lookupAccount(accessToken?: string): Promise<AccountLookup> {
