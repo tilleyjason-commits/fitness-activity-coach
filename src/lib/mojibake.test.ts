@@ -25,6 +25,9 @@ const MOJIBAKE_PATTERNS: { label: string; regex: RegExp }[] = [
   { label: 'UTF-8 emoji mojibake (F0 9F)', regex: /\u00f0\u0178/ },
   { label: 'UTF-8 variation selector mojibake (EF B8)', regex: /\u00ef\u00b8/ },
   { label: 'Unicode replacement character', regex: /\ufffd/ },
+  // A byte-order mark is invisible in editors and can break tooling that
+  // expects plain UTF-8; flag it anywhere, not only at the start of a file.
+  { label: 'UTF-8 byte-order mark (U+FEFF)', regex: /\ufeff/ },
 ];
 
 describe('UTF-8 source hygiene (no mojibake)', () => {

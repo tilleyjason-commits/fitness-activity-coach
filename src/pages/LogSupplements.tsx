@@ -1,4 +1,4 @@
-﻿import { useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { addDays, format, parseISO } from 'date-fns';
 import { AlertTriangle, Check, ChevronLeft, ChevronRight, Loader2, Pill, RefreshCw, SlidersHorizontal } from 'lucide-react';

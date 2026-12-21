@@ -1,4 +1,4 @@
-﻿interface EmojiScaleProps {
+interface EmojiScaleProps {
   label: string;
   /** One emoji per step, low → high (length defines the scale, normally 5). */
   emojis: string[];
