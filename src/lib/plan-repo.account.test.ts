@@ -107,6 +107,33 @@ describe('deleteOwnAccount', () => {
     await expect(p2).rejects.not.toThrow(/storage tables/i);
   });
 
+  it('descends into virtual subfolders and removes nested objects by full path', async () => {
+    storageList.mockImplementation(async (folder: string, opts: { limit: number }) => {
+      if (opts.limit === 1) return { data: [], error: null }; // confirm empty
+      if (folder === 'uid-1') {
+        return {
+          data: [
+            { id: null, name: 'sub', metadata: null },
+            { id: 'a', name: 'a.jpg', metadata: { size: 1 } },
+          ],
+          error: null,
+        };
+      }
+      if (folder === 'uid-1/sub') {
+        return { data: [{ id: 'x', name: 'x.jpg', metadata: { size: 1 } }], error: null };
+      }
+      return { data: [], error: null };
+    });
+
+    await deleteOwnAccount('uid-1');
+
+    expect(storageList).toHaveBeenCalledWith('uid-1/sub', { limit: 100, offset: 0 });
+    expect(storageRemove).toHaveBeenCalledTimes(1);
+    expect(storageRemove.mock.calls[0][0]).toEqual(['uid-1/a.jpg', 'uid-1/sub/x.jpg']);
+    expect(storageRemove.mock.calls[0][0]).not.toContain('uid-1/sub');
+    expect(rpcMock).toHaveBeenCalledExactlyOnceWith('delete_own_account');
+  });
+
   it('removes the pending-deletion marker when the RPC is refused with a database code', async () => {
     rpcMock.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'photos_remaining' } });
     await expect(deleteOwnAccount('uid-1')).rejects.toThrow(/photos/i);

@@ -264,6 +264,9 @@ export default function Settings() {
     } catch {
       // Account is already erased on the server; still leave the signed-in view.
     }
+    // A late autosave or offline flush can rewrite a per-user key while auth
+    // tears down; clean once more now that nothing signed in can write.
+    clearDeletedAccountDeviceData(user.id);
     setDeleting(false);
     navigate('/login', { replace: true });
   }
@@ -590,7 +593,7 @@ export default function Settings() {
           Log out everywhere
         </button>
         <p className="text-center text-xs text-slate-500 dark:text-slate-400">
-          Signs out of this device and all other browsers or devices.
+          Signs you out here now and on your other devices within the hour.
         </p>
       </div>
     </div>

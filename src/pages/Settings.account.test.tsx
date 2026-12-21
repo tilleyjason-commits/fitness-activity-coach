@@ -72,7 +72,11 @@ describe('Settings sign-out controls', () => {
     const user = userEvent.setup();
     renderSettingsWithLogin();
 
-    expect(screen.getByText(/all other browsers|other devices/i)).toBeInTheDocument();
+    // Other devices keep a valid access token until it expires (up to an hour).
+    expect(
+      screen.getByText('Signs you out here now and on your other devices within the hour.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/all other browsers or devices/i)).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /log out everywhere/i }));
 
     expect(signOutMock).toHaveBeenCalledExactlyOnceWith('global');
@@ -112,6 +116,25 @@ describe('Settings account deletion', () => {
     expect(localStorage.getItem('fac-profile-complete-v1:user-1')).toBeNull();
     expect(localStorage.getItem('fac-meal-favorites-v1:user-2')).not.toBeNull();
     expect(signOutMock).toHaveBeenCalledExactlyOnceWith('local');
+  });
+
+  it('cleans device data again after sign-out, catching a late autosave rewrite', async () => {
+    localStorage.setItem('fac-workout-draft-v1:user-1', '{"v":1}');
+    signOutMock.mockImplementationOnce(async () => {
+      // A pending autosave/flush lands while auth is tearing down.
+      localStorage.setItem('fac-workout-draft-v1:user-1', '{"v":2}');
+      localStorage.setItem('fac-meal-offline-queue-v1:user-1', '[{"userId":"user-1"}]');
+      authState.user = null;
+    });
+
+    const user = userEvent.setup();
+    renderSettingsWithLogin();
+    await user.type(screen.getByLabelText(/type delete/i), 'DELETE');
+    await user.click(screen.getByRole('button', { name: /delete account/i }));
+
+    await waitFor(() => expect(signOutMock).toHaveBeenCalledExactlyOnceWith('local'));
+    await waitFor(() => expect(localStorage.getItem('fac-workout-draft-v1:user-1')).toBeNull());
+    expect(localStorage.getItem('fac-meal-offline-queue-v1:user-1')).toBeNull();
   });
 
   it('prevents double submit while deletion is in flight', async () => {

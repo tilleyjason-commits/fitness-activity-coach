@@ -301,6 +301,51 @@ export function validatePhotoFile(file: Pick<File, 'type' | 'size'>): string | n
   return null;
 }
 
+interface StorageErrorLike {
+  message?: string;
+  statusCode?: string | number;
+  status?: number;
+  code?: string;
+}
+
+function isPermissionError(error: StorageErrorLike): boolean {
+  const message = (error.message ?? '').toLowerCase();
+  const status = String(error.statusCode ?? error.status ?? '');
+  return (
+    message.includes('row-level security') ||
+    message.includes('security policy') ||
+    message.includes('unauthorized') ||
+    message.includes('jwt') ||
+    error.code === '42501' ||
+    status === '401' ||
+    status === '403'
+  );
+}
+
+const PHOTO_SIGN_IN_AGAIN = 'Your session may have expired. Sign in again, then add the photo.';
+
+/** Plain copy for a Storage upload failure; the raw text goes to the console only. */
+function photoUploadErrorMessage(error: StorageErrorLike): string {
+  console.error('Progress photo upload failed', error);
+  const message = (error.message ?? '').toLowerCase();
+  const status = String(error.statusCode ?? error.status ?? '');
+  if (status === '413' || message.includes('maximum allowed size') || message.includes('too large')) {
+    return 'That photo is too large to upload. Choose a smaller photo.';
+  }
+  if (message.includes('mime type') || status === '415') {
+    return 'Choose a JPEG, PNG, or WebP image.';
+  }
+  if (isPermissionError(error)) return PHOTO_SIGN_IN_AGAIN;
+  return 'Could not upload this photo. Check your connection and try again.';
+}
+
+/** Plain copy for a progress_photos insert failure; the raw text goes to the console only. */
+function photoSaveErrorMessage(error: StorageErrorLike): string {
+  console.error('Progress photo save failed', error);
+  if (isPermissionError(error)) return PHOTO_SIGN_IN_AGAIN;
+  return 'Could not save this photo. Check your connection and try again.';
+}
+
 export async function uploadProgressPhoto(
   userId: string,
   file: File,
@@ -315,7 +360,7 @@ export async function uploadProgressPhoto(
     contentType: 'image/jpeg',
     upsert: false,
   });
-  if (uploadError) throw new Error(uploadError.message);
+  if (uploadError) throw new Error(photoUploadErrorMessage(uploadError as StorageErrorLike));
   const { error } = await supabase.from('progress_photos').insert({
     user_id: userId,
     taken_on: takenOn,
@@ -325,7 +370,7 @@ export async function uploadProgressPhoto(
   if (error) {
     // Do not leave an orphaned object behind when the row insert fails.
     await supabase.storage.from('progress-photos').remove([path]);
-    throw new Error(error.message);
+    throw new Error(photoSaveErrorMessage(error as StorageErrorLike));
   }
 }
 
