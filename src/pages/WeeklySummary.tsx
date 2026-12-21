@@ -106,6 +106,11 @@ export default function WeeklySummary() {
   const [prevExercises, setPrevExercises] = useState<ExerciseLog[]>([]);
   const [storedRecs, setStoredRecs] = useState<Recommendation[]>([]);
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
+  // The week the state above was loaded for. Paging changes weekStart in the
+  // same commit that still holds the previous week's data, and a failed load
+  // never refreshes it, so every write must check this matches weekStart.
+  const [loadedWeekStart, setLoadedWeekStart] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   // Trend zone: its own multi-week range, independent of the week pager below.
   const [rangeWeeks, setRangeWeeks] = useState<RangeWeeks>(4);
@@ -132,6 +137,7 @@ export default function WeeklySummary() {
     async function load(userId: string) {
       setLoading(true);
       setError(null);
+      setLoadedWeekStart(null);
       try {
         const prevStart = format(subDays(weekStartDate, 7), 'yyyy-MM-dd');
         const prevEnd = format(subDays(weekStartDate, 1), 'yyyy-MM-dd');
@@ -153,8 +159,16 @@ export default function WeeklySummary() {
         setPrevExercises(priorExercises);
         setStoredRecs(weekRecs);
         setDismissedIds(new Set());
+        setLoadedWeekStart(weekStart);
       } catch (e) {
-        if (active) setError(e instanceof Error ? e.message : 'Failed to load weekly summary');
+        if (!active) return;
+        // Never leave the previous week's rows under this week's header.
+        setWeekLogs([]);
+        setWeekExercises([]);
+        setPrevLogs([]);
+        setPrevExercises([]);
+        setStoredRecs([]);
+        setError(e instanceof Error ? e.message : 'Failed to load weekly summary');
       } finally {
         if (active) setLoading(false);
       }
@@ -166,7 +180,9 @@ export default function WeeklySummary() {
     };
     // weekStart pins the whole date window; the Date objects derive from it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, weekStart]);
+  }, [user, weekStart, reloadKey]);
+
+  const weekLoaded = !loading && loadedWeekStart === weekStart;
 
   const areas: AreaScore[] = useMemo(
     () => computeAreaScores(weekLogs, profile),
@@ -174,10 +190,10 @@ export default function WeeklySummary() {
   );
   const weekly: WeeklyDerived | null = useMemo(
     () =>
-      loading
-        ? null
-        : computeWeeklyDerived(weekLogs, weekExercises, prevLogs, prevExercises, profile),
-    [loading, weekLogs, weekExercises, prevLogs, prevExercises, profile],
+      weekLoaded
+        ? computeWeeklyDerived(weekLogs, weekExercises, prevLogs, prevExercises, profile)
+        : null,
+    [weekLoaded, weekLogs, weekExercises, prevLogs, prevExercises, profile],
   );
   const activeSupplementSlugs = useMemo(
     () => (supplementsError ? null : activeSlugSet(supplements)),
@@ -190,9 +206,11 @@ export default function WeeklySummary() {
     }).filter((rec) => !dismissedIds.has(rec.id));
   }, [weekLogs, storedRecs, weekly, profile, supplementsLoading, activeSupplementSlugs, dismissedIds]);
 
-  // Keep the weekly_summaries table in sync with what this page computed.
+  // Keep the weekly_summaries table in sync with what this page computed —
+  // only from data loaded for the week being written.
   useEffect(() => {
-    if (!user || loading || !profileLoaded || weekLogs.length === 0 || !weekly) return;
+    if (!user || !weekLoaded || loadedWeekStart !== weekStart) return;
+    if (!profileLoaded || weekLogs.length === 0 || !weekly) return;
     const pct = (key: string) => areas.find((a) => a.key === key)?.pct ?? null;
     const proteins = weekLogs
       .map((l) => l.daily_protein_g)
@@ -219,7 +237,7 @@ export default function WeeklySummary() {
       compliance_pct: weekly.weekly_compliance_pct,
       weakest_area: weekly.weakest_area,
     }).catch(console.error);
-  }, [user, loading, profileLoaded, weekStart, weekLogs, areas, weekly]);
+  }, [user, weekLoaded, loadedWeekStart, profileLoaded, weekStart, weekLogs, areas, weekly]);
 
   // Trend range loads independently so changing it never refetches the week
   // detail below (and vice versa).
@@ -639,9 +657,20 @@ export default function WeeklySummary() {
       <h2 className="section-title">Week detail</h2>
       {weekPager}
 
-      {error && <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
+      {error && (
+        <div className="card mb-4">
+          <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>
+          <button
+            type="button"
+            onClick={() => setReloadKey((key) => key + 1)}
+            className="min-h-11 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-800"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
-      {weekLogs.length === 0 ? (
+      {error ? null : weekLogs.length === 0 ? (
         <div className="card mb-4 text-sm text-slate-600 dark:text-slate-300">
           <p className="mb-3">
             Nothing logged {weekOffset === 0 ? 'this week yet' : 'that week'}. Compliance and
@@ -764,6 +793,7 @@ export default function WeeklySummary() {
         </>
       )}
 
+      {!error && (
       <section className="mb-4" aria-label="This week's recommendations">
         <h2 className="section-title">Recommendations</h2>
         {recs.length === 0 ? (
@@ -794,6 +824,7 @@ export default function WeeklySummary() {
           </div>
         )}
       </section>
+      )}
 
     </div>
   );

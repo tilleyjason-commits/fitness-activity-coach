@@ -130,6 +130,129 @@ describe('week pager', () => {
   });
 });
 
+function makeLog(date: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id: `dl-${date}`,
+    user_id: 'user-1',
+    log_date: date,
+    day_of_week: format(new Date(`${date}T00:00:00`), 'EEEE'),
+    training_done: false,
+    training_session_type: null,
+    compound_rir: null,
+    isolation_rir: null,
+    double_progression_followed: null,
+    barbell_squat_done: false,
+    barbell_ohp_done: false,
+    daily_calories: null,
+    daily_protein_g: null,
+    daily_carbs_g: null,
+    daily_fat_g: null,
+    pre_gym_snack_time: null,
+    post_gym_meal_time: null,
+    snack_3pm_logged: false,
+    casein_taken: false,
+    dinner_logged: false,
+    dinner_plates: 1,
+    dinner_protein_first: false,
+    candy_cravings_today: 0,
+    creatine_taken: false,
+    beta_alanine_taken: false,
+    omega3_taken: false,
+    caffeine_mg: null,
+    vitamin_d_taken: false,
+    magnesium_taken: false,
+    last_caffeine_time: null,
+    caffeine_cutoff_respected: null,
+    bedtime: null,
+    waketime: null,
+    last_screen_time: null,
+    early_wake: false,
+    sleep_quality: null,
+    energy_score: null,
+    stress_score: null,
+    hunger_score: null,
+    meals_count: null,
+    compound_rest_sec: null,
+    isolation_rest_sec: null,
+    session_minutes: null,
+    full_rom_followed: true,
+    last_deload_date: null,
+    weekly_weight_lb: null,
+    weekly_waist_inches: null,
+    notes: null,
+    created_at: `${date}T00:00:00Z`,
+    ...overrides,
+  };
+}
+
+describe('weekly summary upsert while paging (blocker: wrong-week upsert)', () => {
+  const curStart = format(currentWeekStart, 'yyyy-MM-dd');
+  const prevStart = format(subDays(currentWeekStart, 7), 'yyyy-MM-dd');
+
+  function mockWeeks(prevBehavior: 'ok' | 'fail') {
+    db.getLogsBetween.mockImplementation(async (_uid: string, start: string) => {
+      if (start === curStart) {
+        return [makeLog(curStart, { daily_protein_g: 100, candy_cravings_today: 1 })];
+      }
+      if (start === prevStart) {
+        if (prevBehavior === 'fail' && db.getLogsBetween.mock.calls.filter((c) => c[1] === prevStart).length > 1) {
+          throw new Error('offline');
+        }
+        return [makeLog(prevStart, { daily_protein_g: 200, candy_cravings_today: 5 })];
+      }
+      return [];
+    });
+  }
+
+  function assertUpsertsMatchTheirWeek() {
+    for (const [payload] of db.upsertWeeklySummary.mock.calls as Array<[Record<string, unknown>]>) {
+      if (payload.week_start === curStart) {
+        expect(payload.protein_avg_g).toBe(100);
+        expect(payload.candy_cravings_total).toBe(1);
+      } else if (payload.week_start === prevStart) {
+        expect(payload.protein_avg_g).toBe(200);
+        expect(payload.candy_cravings_total).toBe(5);
+      } else {
+        throw new Error(`unexpected week_start ${String(payload.week_start)}`);
+      }
+    }
+  }
+
+  it('never upserts one week\'s stats under another week\'s date when paging back', async () => {
+    mockWeeks('ok');
+    const user = userEvent.setup();
+    renderProgress();
+    await waitFor(() =>
+      expect(db.upsertWeeklySummary).toHaveBeenCalledWith(expect.objectContaining({ week_start: curStart })),
+    );
+
+    await user.click(screen.getByRole('button', { name: /previous week/i }));
+    await waitFor(() =>
+      expect(db.upsertWeeklySummary).toHaveBeenCalledWith(expect.objectContaining({ week_start: prevStart })),
+    );
+    assertUpsertsMatchTheirWeek();
+  });
+
+  it('does not upsert the previously shown week under the new date when the new week fails to load', async () => {
+    mockWeeks('fail');
+    const user = userEvent.setup();
+    renderProgress();
+    await waitFor(() =>
+      expect(db.upsertWeeklySummary).toHaveBeenCalledWith(expect.objectContaining({ week_start: curStart })),
+    );
+
+    await user.click(screen.getByRole('button', { name: /previous week/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/offline/i);
+    expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+    expect(screen.queryByText(/nothing logged/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/no open recommendations/i)).not.toBeInTheDocument();
+    assertUpsertsMatchTheirWeek();
+    expect(
+      db.upsertWeeklySummary.mock.calls.some(([p]) => (p as { week_start: string }).week_start === prevStart),
+    ).toBe(false);
+  });
+});
+
 describe('live re-evaluation and profile personalization on Progress (#12, #13)', () => {
   const todayIso = format(new Date(), 'yyyy-MM-dd');
   const todayWeekday = format(new Date(), 'EEEE');
