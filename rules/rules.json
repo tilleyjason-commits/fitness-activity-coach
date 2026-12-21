@@ -79,7 +79,7 @@
         "id": "evening_casein",
         "requires_flag": "habit_casein",
         "domain": "nutrition",
-        "description": "Pre-bed casein (30-40g)",
+        "description": "Pre-bed casein protein",
         "trigger": "log.day.complete",
         "evaluate": "casein_taken == true",
         "pass": "Casein taken ✓ — overnight glucose stabilized",
@@ -364,7 +364,7 @@
       {
         "id": "vitamin_d_daily",
         "domain": "supplements",
-        "description": "3,000 IU vitamin D3 daily",
+        "description": "Vitamin D3 daily",
         "trigger": "log.day.complete",
         "evaluate": "vitamin_d_taken == true",
         "pass": "Vitamin D ✓",
@@ -407,13 +407,12 @@
       },
       {
         "id": "caffeine_dose_monitor",
-        "requires_flag": "habit_caffeine_cutoff",
         "domain": "supplements",
-        "description": "Caffeine 3-6 mg/kg pre-workout, none after cutoff",
-        "trigger": "log.training_done == true",
-        "evaluate": "caffeine_mg_per_kg <= 6 AND last_caffeine_time < caffeine_cutoff",
-        "pass": "Caffeine {caffeine_mg_per_kg} mg/kg at {last_caffeine_time} ✓",
-        "fail": "Caffeine {caffeine_mg_per_kg} mg/kg {last_caffeine_time >= caffeine_cutoff ? 'after cutoff - disrupts sleep' : 'above 6 mg/kg - no additional benefit'}. Target 3-6 mg/kg, 60 min pre-workout, none after {caffeine_cutoff}.",
+        "description": "Caffeine dose at or below 6 mg/kg",
+        "trigger": "log.caffeine_mg.exists",
+        "evaluate": "caffeine_mg_per_kg <= 6",
+        "pass": "Caffeine {caffeine_mg_per_kg} mg/kg — within a useful dose ✓",
+        "fail": "Caffeine {caffeine_mg_per_kg} mg/kg is above 6 mg/kg, which adds side effects without extra performance benefit. 3-6 mg/kg about 60 min before training is enough.",
         "severity": "medium",
         "evidence": "Guest et al. (2021, JISSN): '3-6 mg/kg caffeine 60 min pre-exercise.' Grgic (2025): 'Min effective dose ~2-3 mg/kg.'"
       }

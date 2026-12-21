@@ -373,6 +373,41 @@ describe('dismissing on Progress persists across reloads (blocker: dismiss does 
   });
 });
 
+describe('Progress waits for the profile before evaluating recommendations (#12)', () => {
+  it('shows no recommendation (and no empty state) computed from DEFAULT_TARGETS while the profile loads', async () => {
+    const todayIso = format(new Date(), 'yyyy-MM-dd');
+    let resolveProfile!: (p: unknown) => void;
+    db.getProfile.mockReturnValue(new Promise((resolve) => { resolveProfile = resolve; }));
+    db.getLogsBetween.mockImplementation(async (_uid: string, start: string) =>
+      start === format(currentWeekStart, 'yyyy-MM-dd')
+        ? [makeLog(todayIso, { daily_protein_g: 62, daily_calories: 600 })]
+        : [],
+    );
+    renderProgress();
+
+    await screen.findByRole('region', { name: /this week's recommendations/i });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(screen.queryByText(/Protein at 62g/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/no open recommendations/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: /this week's priority/i })).not.toBeInTheDocument();
+
+    resolveProfile({
+      id: 'user-1',
+      user_id: 'user-1',
+      age: 32,
+      height_cm: 175,
+      weight_lb: 170,
+      bodyfat_pct: 18,
+      goal_bodyfat_pct: 14,
+      goal_weight_lb: 165,
+      training_years: 2,
+      training_time: '09:00',
+      coaching_flags: [],
+    });
+    expect(await screen.findByText(/Protein at 62g/i)).toBeInTheDocument();
+  });
+});
+
 describe('live re-evaluation and profile personalization on Progress (#12, #13)', () => {
   const todayIso = format(new Date(), 'yyyy-MM-dd');
   const todayWeekday = format(new Date(), 'EEEE');

@@ -565,6 +565,7 @@ export function buildContext(
     creatine_taken: log.creatine_taken,
     vitamin_d_taken: log.vitamin_d_taken,
     magnesium_taken: log.magnesium_taken,
+    caffeine_mg: log.caffeine_mg,
     last_caffeine_time: toHHMM(log.last_caffeine_time),
     caffeine_cutoff_respected: log.caffeine_cutoff_respected,
     bedtime: toHHMM(log.bedtime),

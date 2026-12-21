@@ -417,7 +417,9 @@ export function neutralizeCsvCell(text: string): string {
 
 function csvCell(value: unknown): string {
   if (value === null || value === undefined) return '';
-  const safe = neutralizeCsvCell(String(value));
+  // Real numbers stay numeric (a negative is data, not a formula); every
+  // string starting with = + - @ tab or CR is still neutralized.
+  const safe = typeof value === 'number' ? String(value) : neutralizeCsvCell(String(value));
   if (/[",\n\r]/.test(safe)) return `"${safe.replace(/"/g, '""')}"`;
   return safe;
 }

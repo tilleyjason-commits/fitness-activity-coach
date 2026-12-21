@@ -200,12 +200,24 @@ export default function WeeklySummary() {
     () => (supplementsError ? null : activeSlugSet(supplements)),
     [supplements, supplementsError],
   );
+  // Recommendations wait for the profile: evaluating against DEFAULT_TARGETS
+  // first would flash advice computed for someone else.
+  const recsReady = weekly !== null && !supplementsLoading && profileLoaded;
   const recs: Recommendation[] = useMemo(() => {
-    if (!weekly || supplementsLoading) return [];
+    if (!weekly || supplementsLoading || !profileLoaded) return [];
     return reconcileWeekRecommendations(weekLogs, storedRecs, weekly, profile, {
       activeSupplementSlugs,
     }).filter((rec) => !dismissedIds.has(rec.id));
-  }, [weekLogs, storedRecs, weekly, profile, supplementsLoading, activeSupplementSlugs, dismissedIds]);
+  }, [
+    weekLogs,
+    storedRecs,
+    weekly,
+    profile,
+    profileLoaded,
+    supplementsLoading,
+    activeSupplementSlugs,
+    dismissedIds,
+  ]);
 
   // Keep the weekly_summaries table in sync with what this page computed —
   // only from data loaded for the week being written.
@@ -326,7 +338,7 @@ export default function WeeklySummary() {
     [rangeLogs],
   );
 
-  const priority = weekly ? weeklyPriorityMessage(weekly, profile) : null;
+  const priority = weekly && profileLoaded ? weeklyPriorityMessage(weekly, profile) : null;
   const onTrack = weekly?.weakest_area === 'on_track';
 
   async function handleDismiss(rec: Recommendation) {
@@ -808,7 +820,9 @@ export default function WeeklySummary() {
       {!error && (
       <section className="mb-4" aria-label="This week's recommendations">
         <h2 className="section-title">Recommendations</h2>
-        {recs.length === 0 ? (
+        {!recsReady ? (
+          <SkeletonCard label="Evaluating this week's recommendations" lines={['w-2/3', 'w-full']} />
+        ) : recs.length === 0 ? (
           <div className="card flex items-center gap-3">
             <CheckCircle2 className="h-6 w-6 shrink-0 text-emerald-500" aria-hidden />
             <p className="text-sm text-slate-600 dark:text-slate-300">

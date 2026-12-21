@@ -333,7 +333,8 @@ describe('per-profile protein targets and opt-in habits (#12)', () => {
     expect(statusOf(withoutFlags, 'evening_casein')).toBe('skipped');
     expect(statusOf(withoutFlags, 'snack_3pm_critical')).toBe('skipped');
     expect(statusOf(withoutFlags, 'caffeine_cutoff')).toBe('skipped');
-    expect(statusOf(withoutFlags, 'caffeine_dose_monitor')).toBe('skipped');
+    // The dose check is not a habit: it scores whenever a dose is logged.
+    expect(statusOf(withoutFlags, 'caffeine_dose_monitor')).toBe('pass');
 
     const withFlags = evaluateDay(
       pastLog,
@@ -344,7 +345,35 @@ describe('per-profile protein targets and opt-in habits (#12)', () => {
     expect(statusOf(withFlags, 'evening_casein')).toBe('fail');
     expect(statusOf(withFlags, 'snack_3pm_critical')).toBe('fail');
     expect(statusOf(withFlags, 'caffeine_cutoff')).toBe('fail');
-    expect(statusOf(withFlags, 'caffeine_dose_monitor')).toBe('fail');
+    // 200 mg at 170 lb is 2.6 mg/kg: the dose is fine; the late time is caffeine_cutoff's job.
+    expect(statusOf(withFlags, 'caffeine_dose_monitor')).toBe('pass');
+  });
+
+  it('warns about a >6 mg/kg caffeine dose without the cutoff habit, only when a dose is logged', () => {
+    const statusOf = (res: ReturnType<typeof evaluateDay>, id: string) =>
+      res.find((r) => r.rule.id === id);
+    const highDose = evaluateDay(
+      minimalLog({ caffeine_mg: 600, last_caffeine_time: '07:00', training_done: false }),
+      undefined,
+      lightProfile([]),
+      '2026-08-05',
+    );
+    const dose = statusOf(highDose, 'caffeine_dose_monitor');
+    expect(dose?.rule.requires_flag).toBeUndefined();
+    expect(dose?.status).toBe('fail');
+    expect(dose?.message).toMatch(/above 6 mg\/kg/i);
+    expect(dose?.message).not.toMatch(/cutoff/i);
+
+    const noDose = evaluateDay(minimalLog({ caffeine_mg: null }), undefined, lightProfile([]), '2026-08-05');
+    expect(statusOf(noDose, 'caffeine_dose_monitor')?.status).toBe('skipped');
+
+    expect(getRuleById('caffeine_cutoff')?.requires_flag).toBe('habit_caffeine_cutoff');
+  });
+
+  it('uses profile-neutral descriptions for vitamin D and casein', () => {
+    expect(getRuleById('vitamin_d_daily')?.description).not.toMatch(/\d[\d,-]*\s*(IU|mcg|g)\b/i);
+    expect(getRuleById('evening_casein')?.description).not.toMatch(/\d[\d,-]*\s*(IU|mcg|g)\b/i);
+    expect(JSON.stringify(getAllRules())).not.toMatch(/3,000 IU|30-40g/);
   });
 
   it('does not mention casein, 3pm snack, or caffeine cutoff in dependent rules for non-opted-in users', () => {

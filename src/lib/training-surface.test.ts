@@ -183,4 +183,9 @@ describe('exercise detail, calendar, and csv', () => {
       'f\n"\'=HYPERLINK(""http://x"",""y"")"',
     );
   });
+
+  it('keeps real numbers numeric (negatives are not neutralized) but still neutralizes numeric-looking strings', () => {
+    expect(toCsv(['delta', 'zero', 'pos'], [[-0.4, 0, 12.5]])).toBe('delta,zero,pos\n-0.4,0,12.5');
+    expect(toCsv(['typed'], [['-5']])).toBe("typed\n'-5");
+  });
 });

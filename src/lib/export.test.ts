@@ -448,6 +448,27 @@ describe('full CSV personal data export (#23)', () => {
     expect(csv).toContain("'-check waist");
     expect(csv).toContain("'@pause at chest");
   });
+
+  it('keeps negative numeric values numeric in the export', async () => {
+    tables.daily_logs = [dailyLogRow('dl-1', '2026-12-20', { weekly_waist_inches: -1.5 })];
+    const csv = await exportCsv();
+    const [row] = sectionRows(csv, 'daily_logs');
+    expect(row.split(',')).toContain('-1.5');
+    expect(row).not.toContain("'-1.5");
+  });
+
+  it('defers revoking the object URL until after the download has started', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      await downloadTrainingCsv('u1');
+      expect(capturedFilename).toBe('fitness-coach-export.csv');
+      expect(revokeMock).not.toHaveBeenCalled();
+      vi.runAllTimers();
+      expect(revokeMock).toHaveBeenCalledWith('blob:export');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('export pagination past the 1000-row PostgREST cap (blocker: silent truncation)', () => {

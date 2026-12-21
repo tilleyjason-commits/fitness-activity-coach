@@ -868,5 +868,6 @@ export async function downloadTrainingCsv(userId: string): Promise<void> {
   link.href = url;
   link.download = 'fitness-coach-export.csv';
   link.click();
-  URL.revokeObjectURL(url);
+  // Revoking synchronously can cancel the download in some browsers.
+  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
