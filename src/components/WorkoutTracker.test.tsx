@@ -147,3 +147,72 @@ describe('progressive-overload "beat last" chip', () => {
     expect(screen.queryByText(/beat last/i)).not.toBeInTheDocument();
   });
 });
+
+describe('collapsed completed exercise summary and units', () => {
+  it('summarizes actual logged sets in preferred units when collapsed', () => {
+    const doneExercise = makeExercise({
+      targetSets: 3,
+      targetReps: 10,
+      targetWeight: 135,
+      sets: [
+        { reps: 10, weight: 135, rir: 2, completed: true },
+        { reps: 8, weight: 145, rir: 2, completed: true },
+        { reps: 10, weight: 155, rir: 1, completed: true },
+      ],
+    });
+
+    const { rerender } = render(
+      <WorkoutTracker
+        exercises={[doneExercise]}
+        cardioExercises={[]}
+        onLogSet={onLogSet}
+        onRemoveExercise={onRemoveExercise}
+        onRemoveCardioExercise={onRemoveCardioExercise}
+        units="us"
+      />,
+    );
+    expect(screen.getByText(/3 sets · best 10 × 155 lb/i)).toBeInTheDocument();
+
+    rerender(
+      <WorkoutTracker
+        exercises={[doneExercise]}
+        cardioExercises={[]}
+        onLogSet={onLogSet}
+        onRemoveExercise={onRemoveExercise}
+        onRemoveCardioExercise={onRemoveCardioExercise}
+        units="metric"
+      />,
+    );
+    expect(screen.getByText(/3 sets · best 10 × 70\.3 kg/i)).toBeInTheDocument();
+    expect(screen.queryByText(/\blb\b/)).not.toBeInTheDocument();
+  });
+});
+
+describe('cardio completion checkbox', () => {
+  it('renders an accessible Done checkbox and toggles completion', async () => {
+    const user = userEvent.setup();
+    const onToggleCardio = vi.fn();
+    render(
+      <WorkoutTracker
+        exercises={[]}
+        cardioExercises={[
+          {
+            equipment: { id: 'treadmill', name: 'Treadmill', category: 'Running', description: '' },
+            durationMinutes: 35,
+            distanceMiles: 2.5,
+            completed: false,
+          },
+        ]}
+        onLogSet={onLogSet}
+        onRemoveExercise={onRemoveExercise}
+        onRemoveCardioExercise={onRemoveCardioExercise}
+        onToggleCardio={onToggleCardio}
+      />,
+    );
+
+    const checkbox = screen.getByRole('checkbox', { name: /mark treadmill done/i });
+    expect(checkbox).not.toBeChecked();
+    await user.click(checkbox);
+    expect(onToggleCardio).toHaveBeenCalledWith(0);
+  });
+});

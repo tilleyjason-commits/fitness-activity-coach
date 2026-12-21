@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronUp, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import type { WorkoutHistoryEntry } from '~/lib/types';
+import type { UnitSystem } from '~/lib/units';
+import { describeLoggedSets, summarizeLoggedExercise } from '~/lib/workout-mappers';
 
 interface WorkoutHistoryProps {
   history: WorkoutHistoryEntry[];
@@ -11,6 +13,8 @@ interface WorkoutHistoryProps {
   limit?: number;
   /** Optional handler to reload a prior workout as today's active workout. */
   onReload?: (entry: WorkoutHistoryEntry) => void;
+  /** Preferred display unit system; canonical storage is lb. Defaults to 'us'. */
+  units?: UnitSystem;
 }
 
 export function formatHistoryDate(date: string) {
@@ -23,7 +27,15 @@ export function formatHistoryDate(date: string) {
 }
 
 /** Past completed workouts, newest first; tap an entry to expand its exercises. */
-export function WorkoutHistory({ history, loading, error, onRetry, limit, onReload }: WorkoutHistoryProps) {
+export function WorkoutHistory({
+  history,
+  loading,
+  error,
+  onRetry,
+  limit,
+  onReload,
+  units = 'us',
+}: WorkoutHistoryProps) {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
 
   function toggleExpanded(id: string) {
@@ -103,21 +115,36 @@ export function WorkoutHistory({ history, loading, error, onRetry, limit, onRelo
 
             {expanded && (
               <div className="mt-3 border-t border-slate-200 pt-3 dark:border-slate-700/60">
-              <ul className="space-y-2">
-                {entry.exercises.map((workoutExercise, wi) => (
-                  <li
-                    key={`${entry.id}-${workoutExercise.exercise.id}-${wi}`}
-                    className="flex items-baseline justify-between gap-2 text-sm"
-                  >
-                    <span className="font-medium">{workoutExercise.exercise.name}</span>
-                    <span className="shrink-0 text-xs text-slate-500 dark:text-slate-400">
-                      {workoutExercise.targetSets} × {workoutExercise.targetReps} ·{' '}
-                      {workoutExercise.targetWeight ?? 0} lb
-                      {workoutExercise.sets.some((set) => set.rir !== null) &&
-                        ` · RIR ${workoutExercise.sets.find((set) => set.rir !== null)?.rir}`}
-                    </span>
-                  </li>
-                ))}
+              <ul className="space-y-2.5">
+                {entry.exercises.map((workoutExercise, wi) => {
+                  const summary = summarizeLoggedExercise(workoutExercise, units);
+                  const loggedSets = describeLoggedSets(workoutExercise, units);
+                  return (
+                    <li
+                      key={`${entry.id}-${workoutExercise.exercise.id}-${wi}`}
+                      className="text-sm"
+                    >
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="font-medium">{workoutExercise.exercise.name}</span>
+                        <span className="shrink-0 text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                          {summary}
+                        </span>
+                      </div>
+                      {loggedSets.length > 0 && (
+                        <ul className="mt-1 space-y-0.5 pl-2 text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                          {loggedSets.map((item, setIdx) => (
+                            <li key={setIdx} className="flex items-baseline gap-1.5">
+                              <span className={item.isWarmup ? 'font-medium text-amber-600 dark:text-amber-400' : 'font-medium'}>
+                                {item.label}:
+                              </span>
+                              <span>{item.detail}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </li>
+                  );
+                })}
                 {entry.cardioExercises.map((cardioExercise, ci) => (
                   <li
                     key={`${entry.id}-${cardioExercise.equipment.id}-${ci}`}
