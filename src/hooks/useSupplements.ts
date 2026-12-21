@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '~/context/AuthContext';
 import { addSupplement, deleteSupplement, listSupplements, updateSupplement } from '~/lib/db';
 import { compareSupplements } from '~/lib/supplements';
+import { friendlyErrorMessage, logTechnicalError } from '~/lib/user-errors';
 import type { UserSupplement, UserSupplementInsert } from '~/lib/types';
 
 export type SupplementPatch = Partial<
@@ -43,7 +44,8 @@ export function useSupplements(): UseSupplementsResult {
     try {
       setSupplements(await listSupplements(user.id));
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load supplements');
+      logTechnicalError('supplements-load', e);
+      setError(friendlyErrorMessage(e, 'load'));
     } finally {
       setLoading(false);
     }

@@ -9,11 +9,14 @@
  * online (each slot holds exactly one meal_logs row).
  */
 
-import type { MealSlot } from './types';
+import type { MealFood, MealLog, MealSlot } from './types';
 import { withWriteLock } from './offline-write-lock';
+import { classifySaveError, rejectReasonFor, type RejectReason } from './user-errors';
 
 const QUEUE_KEY_PREFIX = 'fac-meal-offline-queue-v1';
 const QUARANTINE_KEY = 'fac-meal-offline-queue-quarantine-v1';
+
+let idSeq = 0;
 
 /** Matches MealSaveInput['foods'][number] structurally — kept local so this
  * module has no dependency on the meal-favorites/favorites-UI feature. */
@@ -43,6 +46,33 @@ export interface QueuedMealSave {
   enqueuedAt: string;
   lastError?: string;
   attempts: number;
+  /**
+   * 'rejected' when the server answered and refused the change. Rejected items
+   * stay on the device but are only retried by an explicit user Retry.
+   * Missing (older entries) means pending.
+   */
+  status?: 'pending' | 'rejected';
+  /** Sanitized reason code for a rejected item; never raw server text. */
+  rejectReason?: RejectReason;
+}
+
+export interface MealFlushOptions {
+  /** The one rejected slot the user explicitly asked to retry. */
+  retryRejected?: { date: string; slot: MealSlot };
+}
+
+/** Queue fields recording why the last attempt failed. */
+function failureFields(error: unknown, fallback: string) {
+  const kind = classifySaveError(error);
+  return {
+    lastError: error instanceof Error ? error.message : fallback,
+    status: kind === 'rejected' ? ('rejected' as const) : ('pending' as const),
+    rejectReason: kind === 'rejected' ? rejectReasonFor(error) : undefined,
+  };
+}
+
+export function isRejectedMealSave(item: QueuedMealSave): boolean {
+  return item.status === 'rejected';
 }
 
 function queueKeyFor(userId: string): string {
@@ -95,10 +125,11 @@ export function enqueueMealSave(
   slot: MealSlot,
   input: QueuedMealInput,
   errorMessage?: string,
+  failure?: Pick<QueuedMealSave, 'status' | 'rejectReason'>,
 ): void {
   const queue = readQueue(userId).filter((item) => !(item.date === date && item.slot === slot));
   queue.push({
-    id: `${date}-${slot}-${Date.now()}`,
+    id: `${date}-${slot}-${Date.now()}-${++idSeq}`,
     userId,
     date,
     slot,
@@ -106,6 +137,9 @@ export function enqueueMealSave(
     enqueuedAt: new Date().toISOString(),
     lastError: errorMessage,
     attempts: 0,
+    ...(failure?.status === 'rejected'
+      ? { status: 'rejected' as const, rejectReason: failure.rejectReason ?? 'server' }
+      : {}),
   });
   writeQueue(userId, queue);
 }
@@ -135,13 +169,26 @@ function removeById(userId: string, id: string): void {
   );
 }
 
-function recordFailure(userId: string, id: string, lastError: string): void {
+/**
+ * Discard one queued save by id (the user chose to drop a change the server
+ * rejected). Other queued saves are untouched.
+ */
+export function discardQueuedMealSave(userId: string, id: string): void {
+  removeById(userId, id);
+}
+
+function recordFailure(userId: string, id: string, error: unknown, fallback: string): string {
+  const fields = failureFields(error, fallback);
   writeQueue(
     userId,
-    readQueue(userId).map((item) =>
-      item.id === id ? { ...item, attempts: item.attempts + 1, lastError } : item,
-    ),
+    readQueue(userId).map((item) => {
+      if (item.id !== id) return item;
+      const next: QueuedMealSave = { ...item, attempts: item.attempts + 1, ...fields };
+      if (!fields.rejectReason) delete next.rejectReason;
+      return next;
+    }),
   );
+  return fields.lastError;
 }
 
 function slotLockKey(userId: string, date: string, slot: MealSlot): string {
@@ -170,22 +217,31 @@ async function flushSlotWhileLocked(
   slot: MealSlot,
   ensureDailyLogId: (date: string) => Promise<string>,
   save: (dailyLogId: string, slot: MealSlot, input: QueuedMealInput) => Promise<void>,
+  allowRejected = false,
 ): Promise<{ flushed: number; error: string | null }> {
   let flushed = 0;
+  // A rejected item is only sent again when the user explicitly retries it,
+  // and only once per retry (a newer edit queued meanwhile is pending again).
+  let retryRejected = allowRejected;
   for (let attempt = 0; attempt < MAX_SAME_SLOT_DRAIN; attempt += 1) {
     const current = queuedForSlot(userId, date, slot);
     if (!current) return { flushed, error: null };
+    if (isRejectedMealSave(current) && !retryRejected) return { flushed, error: null };
     let dailyLogId: string;
     try {
       dailyLogId = await ensureDailyLogId(current.date);
     } catch (error) {
       const message = errorText(error, 'Offline sync failed');
       const after = readQueue(userId).find((item) => item.id === current.id);
-      if (after && sameInput(after.input, current.input)) recordFailure(userId, current.id, message);
+      if (after && sameInput(after.input, current.input)) {
+        recordFailure(userId, current.id, error, 'Offline sync failed');
+      }
       return { flushed, error: message };
     }
     const latest = queuedForSlot(userId, date, slot);
     if (!latest) return { flushed, error: null };
+    if (isRejectedMealSave(latest) && !retryRejected) return { flushed, error: null };
+    retryRejected = false;
     const sentId = latest.id;
     const sent = latest.input;
     try {
@@ -193,7 +249,9 @@ async function flushSlotWhileLocked(
     } catch (error) {
       const message = errorText(error, 'Offline sync failed');
       const after = readQueue(userId).find((item) => item.id === sentId);
-      if (after && sameInput(after.input, sent)) recordFailure(userId, sentId, message);
+      if (after && sameInput(after.input, sent)) {
+        recordFailure(userId, sentId, error, 'Offline sync failed');
+      }
       return { flushed, error: message };
     }
     const after = readQueue(userId).find((item) => item.id === sentId);
@@ -226,20 +284,30 @@ export function runExclusiveMealSlot<T>(
  * attempt removes only the input it sent. A newer input queued during the
  * save stays and is written before this flush returns, unless the save fails.
  * Items whose stored userId doesn't match the caller are quarantined.
+ * Items the server rejected are skipped unless `options.retryRejected` names
+ * that slot (an explicit user Retry).
  */
 export async function flushMealSaveQueue(
   userId: string,
   ensureDailyLogId: (date: string) => Promise<string>,
   save: (dailyLogId: string, slot: MealSlot, input: QueuedMealInput) => Promise<void>,
-): Promise<{ flushed: number; remaining: number; lastError: string | null }> {
+  options: MealFlushOptions = {},
+): Promise<{ flushed: number; remaining: number; flushedDates: string[]; lastError: string | null }> {
   const queue = readQueue(userId);
-  if (queue.length === 0) return { flushed: 0, remaining: 0, lastError: null };
+  if (queue.length === 0) return { flushed: 0, remaining: 0, flushedDates: [], lastError: null };
 
   const mismatched = queue.filter((item) => item.userId !== userId);
-  if (mismatched.length > 0) quarantine(mismatched);
+  if (mismatched.length > 0) {
+    quarantine(mismatched);
+    writeQueue(
+      userId,
+      queue.filter((item) => item.userId === userId),
+    );
+  }
 
   const owned = queue.filter((item) => item.userId === userId);
   const seen = new Set<string>();
+  const flushedDates = new Set<string>();
   let flushed = 0;
   let lastError: string | null = null;
 
@@ -247,19 +315,29 @@ export async function flushMealSaveQueue(
     const key = `${item.date}:${item.slot}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    const allowRejected =
+      options.retryRejected?.date === item.date && options.retryRejected.slot === item.slot;
     const result = await withWriteLock(slotLockKey(userId, item.date, item.slot), () =>
-      flushSlotWhileLocked(userId, item.date, item.slot, ensureDailyLogId, save),
+      flushSlotWhileLocked(userId, item.date, item.slot, ensureDailyLogId, save, allowRejected),
     );
     flushed += result.flushed;
+    if (result.flushed > 0) flushedDates.add(item.date);
     if (result.error) lastError = result.error;
   }
 
-  return { flushed, remaining: readQueue(userId).length, lastError };
+  return {
+    flushed,
+    remaining: readQueue(userId).length,
+    flushedDates: [...flushedDates],
+    lastError,
+  };
 }
 
 /**
  * Try a live save first; on failure, queue for later replay and rethrow so
  * the caller can surface the error (matches saveWorkoutWithOfflineQueue).
+ * The queued item records whether the server rejected it (no auto-retry) or
+ * it failed on the network/session (auto-retried).
  * An input queued while this save is in flight is not deleted by the success
  * ack and is written before the slot lock is released.
  */
@@ -293,12 +371,98 @@ export async function saveMealWithOfflineQueue(
         after != null &&
         (after.id !== before?.id || !before || !sameInput(after.input, before.input));
       if (!replacedDuringFlight) {
-        enqueueMealSave(userId, date, slot, input, errorText(error, 'Meal save failed'));
+        const fields = failureFields(error, 'Meal save failed');
+        enqueueMealSave(userId, date, slot, input, fields.lastError, fields);
       }
       throw error;
     }
   });
-  if (hasPendingMealSaves(userId)) {
-    void flushMealSaveQueue(userId, ensureDailyLogId, save);
+  // Other queued items are drained by the caller's flush (page/hook), which
+  // also refreshes their pending notices when it finishes.
+}
+
+function roundMacro(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+/**
+ * Overlay locally queued meal saves for `date` onto the server read so slots
+ * and daily macro totals show queued entries right away, even offline or while
+ * a mount/reconnect flush is still in flight.
+ */
+export function overlayQueuedMeals(
+  serverLogs: readonly MealLog[],
+  serverFoods: readonly MealFood[],
+  pending: readonly QueuedMealSave[],
+  date: string,
+): {
+  mealLogs: MealLog[];
+  mealFoods: MealFood[];
+  pendingBySlot: Map<MealSlot, QueuedMealSave>;
+} {
+  const pendingBySlot = new Map<MealSlot, QueuedMealSave>();
+  for (const item of pending) {
+    if (item.date === date) pendingBySlot.set(item.slot, item);
   }
+  if (pendingBySlot.size === 0) {
+    return {
+      mealLogs: [...serverLogs],
+      mealFoods: [...serverFoods],
+      pendingBySlot,
+    };
+  }
+
+  const replacedIds = new Set<string>();
+  const mealLogs: MealLog[] = [];
+  for (const row of serverLogs) {
+    if (pendingBySlot.has(row.meal_slot)) {
+      replacedIds.add(row.id);
+    } else {
+      mealLogs.push(row);
+    }
+  }
+  const mealFoods = serverFoods.filter((f) => !replacedIds.has(f.meal_log_id));
+
+  for (const item of pendingBySlot.values()) {
+    const existingServer = serverLogs.find((m) => m.meal_slot === item.slot);
+    const syntheticId = `queued:${item.id}`;
+    const totals = item.input.foods.reduce(
+      (acc, f) => ({
+        calories: acc.calories + Math.round(f.calories),
+        protein: acc.protein + f.protein_g,
+        carbs: acc.carbs + f.carbs_g,
+        fat: acc.fat + f.fat_g,
+      }),
+      { calories: 0, protein: 0, carbs: 0, fat: 0 },
+    );
+    mealLogs.push({
+      id: syntheticId,
+      daily_log_id: existingServer?.daily_log_id ?? 'offline-pending',
+      meal_slot: item.slot,
+      meal_time: item.input.mealTime,
+      raw_input: item.input.rawInput || null,
+      total_calories: totals.calories,
+      total_protein_g: roundMacro(totals.protein),
+      total_carbs_g: roundMacro(totals.carbs),
+      total_fat_g: roundMacro(totals.fat),
+      created_at: item.enqueuedAt,
+    });
+    item.input.foods.forEach((f, idx) => {
+      mealFoods.push({
+        id: `${syntheticId}:food:${idx}`,
+        meal_log_id: syntheticId,
+        food_name: f.food_name,
+        quantity: f.quantity,
+        unit: f.unit,
+        calories: f.calories,
+        protein_g: f.protein_g,
+        carbs_g: f.carbs_g,
+        fat_g: f.fat_g,
+        confidence: f.confidence,
+        created_at: item.enqueuedAt,
+      });
+    });
+  }
+
+  return { mealLogs, mealFoods, pendingBySlot };
 }

@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import { describeFunctionsInvokeError } from './macro-errors';
 import { encodeMealPhoto } from './meal-photo';
+import { accessTokenForOwner } from './owner-auth';
 import { storedFromUnits, unitsFromStored, type UnitSystem } from './units';
 import type { RuleResult } from './evaluate';
 import { isInapplicableSkip } from './evaluate';
@@ -29,6 +30,23 @@ import type {
  * Thin typed wrapper around the Supabase client. All row casts live here so the
  * rest of the app works with the types in types.ts.
  */
+
+/**
+ * Pin the owner's captured access token on this request builder, the way
+ * workout-repo does, so a later session change on the shared client can't
+ * replace it. A builder that can't take the header fails closed instead of
+ * silently sending under whatever session the shared client holds.
+ */
+function pinOwnerToken<B extends { setHeader(name: string, value: string): B }>(
+  builder: B,
+  accessToken: string,
+  operationLabel: string,
+): B {
+  if (typeof (builder as { setHeader?: unknown }).setHeader !== 'function') {
+    throw new Error(`${operationLabel} refused: request cannot be bound to the owner's session`);
+  }
+  return builder.setHeader('Authorization', `Bearer ${accessToken}`);
+}
 
 export async function getProfile(userId: string): Promise<Profile | null> {
   const { data, error } = await supabase
@@ -77,12 +95,22 @@ export async function getDailyLog(userId: string, logDate: string): Promise<Dail
   return (data as DailyLog | null) ?? null;
 }
 
-export async function upsertDailyLog(log: DailyLogInsert): Promise<DailyLog> {
-  const { data, error } = await supabase
+export async function upsertDailyLog(
+  log: DailyLogInsert,
+  expectedOwnerId?: string,
+): Promise<DailyLog> {
+  const accessToken =
+    expectedOwnerId !== undefined
+      ? await accessTokenForOwner(expectedOwnerId, 'Daily log save')
+      : null;
+  const builder = supabase
     .from('daily_logs')
     .upsert(log, { onConflict: 'user_id,log_date' })
     .select()
     .single();
+  const { data, error } = accessToken
+    ? await pinOwnerToken(builder, accessToken, 'Daily log save')
+    : await builder;
   if (error) throw new Error(error.message);
   return data as DailyLog;
 }
@@ -414,14 +442,22 @@ export async function saveMeal(
   dailyLogId: string,
   mealSlot: MealSlot,
   input: MealSaveData,
+  expectedOwnerId?: string,
 ): Promise<void> {
-  const { error } = await supabase.rpc('save_meal', {
+  const accessToken =
+    expectedOwnerId !== undefined
+      ? await accessTokenForOwner(expectedOwnerId, 'Meal save')
+      : null;
+  const builder = supabase.rpc('save_meal', {
     p_daily_log_id: dailyLogId,
     p_meal_slot: mealSlot,
     p_meal_time: input.mealTime,
     p_raw_input: input.rawInput || null,
     p_foods: input.foods,
   });
+  const { error } = accessToken
+    ? await pinOwnerToken(builder, accessToken, 'Meal save')
+    : await builder;
   if (error) throw new Error(`Meal save failed (save_meal): ${error.message}`);
 }
 
@@ -555,12 +591,20 @@ export async function setSupplementTaken(
   supplementId: string,
   logDate: string,
   taken: boolean,
+  expectedOwnerId?: string,
 ): Promise<void> {
-  const { error } = await supabase.rpc('set_supplement_taken', {
+  const accessToken =
+    expectedOwnerId !== undefined
+      ? await accessTokenForOwner(expectedOwnerId, 'Supplement save')
+      : null;
+  const builder = supabase.rpc('set_supplement_taken', {
     p_supplement_id: supplementId,
     p_log_date: logDate,
     p_taken: taken,
   });
+  const { error } = accessToken
+    ? await pinOwnerToken(builder, accessToken, 'Supplement save')
+    : await builder;
   if (error) throw new Error(`Supplement save failed (set_supplement_taken): ${error.message}`);
 }
 

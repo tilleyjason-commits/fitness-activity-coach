@@ -8,27 +8,45 @@ import {
   hasPendingDailyLogSaves,
   saveDailyLogWithOfflineQueue,
 } from '~/lib/daily-log-offline-queue';
+import { friendlyErrorMessage, logTechnicalError } from '~/lib/user-errors';
 import type { DailyLog } from '~/lib/types';
 
 interface UseDailyLogResult {
+  /** The row for the current (user, date) only — never a previous key's row. */
   log: DailyLog | null;
   loading: boolean;
   saving: boolean;
   error: string | null;
+  /** Non-null when the last read of this date's daily_logs row failed. */
+  loadError: string | null;
   /** Current date still has a queued save that has not reached the server. */
   pending: boolean;
   /** Upsert a partial patch onto the day's row (creates it if missing). */
   save: (patch: Partial<DailyLog>) => Promise<DailyLog | null>;
-  reload: () => Promise<void>;
+  /**
+   * Re-read the row. Resolves with the row it published, or null when the read
+   * failed, found nothing, or was superseded by a newer read/key.
+   */
+  reload: (options?: { silent?: boolean }) => Promise<DailyLog | null>;
+}
+
+/** Loaded row tagged with the (user, date) it was loaded for. */
+interface KeyedLog {
+  userId: string | undefined;
+  date: string;
+  log: DailyLog | null;
 }
 
 function upsertForDate(userId: string, date: string, patch: Partial<DailyLog>): Promise<DailyLog> {
-  return upsertDailyLog({
-    user_id: userId,
-    log_date: date,
-    day_of_week: format(parseISO(date), 'EEEE'),
-    ...patch,
-  });
+  return upsertDailyLog(
+    {
+      user_id: userId,
+      log_date: date,
+      day_of_week: format(parseISO(date), 'EEEE'),
+      ...patch,
+    },
+    userId,
+  );
 }
 
 function pendingFor(userId: string, date: string) {
@@ -41,48 +59,71 @@ function pendingFor(userId: string, date: string) {
 export function useDailyLog(date: string): UseDailyLogResult {
   const { user } = useAuth();
   const userId = user?.id;
-  const [log, setLog] = useState<DailyLog | null>(null);
+  // The row is stored with its key and only returned while that key is
+  // current. A failed read for a new date (or a render after the date changed
+  // but before the next read) can never hand back the previous day's row, so
+  // callers cannot write against the wrong day's id.
+  const [keyed, setKeyed] = useState<KeyedLog>({ userId, date, log: null });
+  const log = keyed.userId === userId && keyed.date === date ? keyed.log : null;
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   // Reads and flushes keep the generation they started with. A newer save,
   // selection, or read must be the only one allowed to publish.
   const readGen = useRef(0);
 
-  const reload = useCallback(async () => {
+  const setLogFor = useCallback(
+    (scopeUser: string | undefined, scopeDate: string, next: DailyLog | null) => {
+      setKeyed({ userId: scopeUser, date: scopeDate, log: next });
+    },
+    [],
+  );
+
+  const reload = useCallback(async (options?: { silent?: boolean }): Promise<DailyLog | null> => {
     const gen = ++readGen.current;
     const scopeUser = userId;
     const scopeDate = date;
     if (!scopeUser) {
       if (gen === readGen.current) {
-        setLog(null);
+        setLogFor(scopeUser, scopeDate, null);
+        setLoadError(null);
         setLoading(false);
       }
-      return;
+      return null;
     }
-    setLoading(true);
+    if (!options?.silent) setLoading(true);
     setError(null);
+    setLoadError(null);
     try {
       const row = await getDailyLog(scopeUser, scopeDate);
-      if (gen !== readGen.current) return;
+      if (gen !== readGen.current) return null;
       const item = pendingFor(scopeUser, scopeDate);
       setPending(Boolean(item));
-      setLog(item && row ? { ...row, ...item.patch } : row);
-      if (item?.lastError) setError(item.lastError);
+      const published = item && row ? { ...row, ...item.patch } : row;
+      setLogFor(scopeUser, scopeDate, published);
+      if (item?.lastError) setError(friendlyErrorMessage(item.lastError, 'save-queued'));
+      return published;
     } catch (e) {
-      if (gen !== readGen.current) return;
-      setError(e instanceof Error ? e.message : 'Failed to load log');
+      if (gen !== readGen.current) return null;
+      logTechnicalError('daily-log-load', e);
+      const friendly = friendlyErrorMessage(e, 'load');
+      // Server state for this date is unknown: never keep an older row.
+      setLogFor(scopeUser, scopeDate, null);
+      setLoadError(friendly);
+      setError(friendly);
+      return null;
     } finally {
       if (gen === readGen.current) setLoading(false);
     }
-  }, [userId, date]);
+  }, [userId, date, setLogFor]);
 
   useEffect(() => {
     void reload();
   }, [reload]);
 
-  // Drain queued saves once a user is available. A partial failure for this
+  // Drain queued saves on mount and on reconnect. A partial failure for this
   // date must stay visible: reloading the server row would drop the fields
   // still queued and clear the sync error.
   useEffect(() => {
@@ -92,27 +133,42 @@ export function useDailyLog(date: string): UseDailyLogResult {
     }
     const scopeUser = userId;
     const scopeDate = date;
-    const gen = readGen.current;
-    const itemNow = pendingFor(scopeUser, scopeDate);
-    setPending(Boolean(itemNow));
-    if (!hasPendingDailyLogSaves(scopeUser)) return;
     let cancelled = false;
-    void flushDailyLogSaveQueue(scopeUser, (flushDate, patch) => upsertForDate(scopeUser, flushDate, patch)).then(
-      (result) => {
+
+    const drain = () => {
+      const gen = readGen.current;
+      const itemNow = pendingFor(scopeUser, scopeDate);
+      setPending(Boolean(itemNow));
+      if (!hasPendingDailyLogSaves(scopeUser)) return;
+      void flushDailyLogSaveQueue(scopeUser, (flushDate, patch) =>
+        upsertForDate(scopeUser, flushDate, patch),
+      ).then((result) => {
         if (cancelled || gen !== readGen.current) return;
         const item = pendingFor(scopeUser, scopeDate);
         if (item) {
           setPending(true);
-          if (item.lastError) setError(item.lastError);
-          setLog((current) => (current ? { ...current, ...item.patch } : current));
+          if (item.lastError) setError(friendlyErrorMessage(item.lastError, 'save-queued'));
+          setKeyed((current) =>
+            current.userId === scopeUser && current.date === scopeDate && current.log
+              ? { ...current, log: { ...current.log, ...item.patch } }
+              : current,
+          );
           return;
         }
         setPending(false);
         if (result.flushedDates.includes(scopeDate)) void reload();
-      },
-    );
+      });
+    };
+
+    drain();
+
+    const handleOnline = () => {
+      if (!cancelled) drain();
+    };
+    window.addEventListener('online', handleOnline);
     return () => {
       cancelled = true;
+      window.removeEventListener('online', handleOnline);
     };
   }, [userId, date, reload]);
 
@@ -131,21 +187,23 @@ export function useDailyLog(date: string): UseDailyLogResult {
         if (gen !== readGen.current) return saved;
         const item = pendingFor(scopeUser, scopeDate);
         setPending(Boolean(item));
-        setLog(item ? { ...saved, ...item.patch } : saved);
-        if (item?.lastError) setError(item.lastError);
+        setLogFor(scopeUser, scopeDate, item ? { ...saved, ...item.patch } : saved);
+        if (item?.lastError) setError(friendlyErrorMessage(item.lastError, 'save-queued'));
         return saved;
       } catch (e) {
         if (gen === readGen.current) {
-          setError(e instanceof Error ? e.message : 'Failed to save log');
-          setPending(Boolean(pendingFor(scopeUser, scopeDate)));
+          logTechnicalError('daily-log-save', e);
+          const hasQueued = Boolean(pendingFor(scopeUser, scopeDate));
+          setPending(hasQueued);
+          setError(friendlyErrorMessage(e, hasQueued ? 'save-queued' : 'save'));
         }
         return null;
       } finally {
         if (gen === readGen.current) setSaving(false);
       }
     },
-    [userId, date],
+    [userId, date, setLogFor],
   );
 
-  return { log, loading, saving, error, pending, save, reload };
+  return { log, loading, saving, error, loadError, pending, save, reload };
 }

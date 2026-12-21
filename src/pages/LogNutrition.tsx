@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { format, parseISO } from 'date-fns';
-import { ChevronRight, Loader2, Minus, Plus, Sparkles } from 'lucide-react';
+import { ChevronRight, Loader2, Minus, Plus, RefreshCw, Sparkles } from 'lucide-react';
 import { useAuth } from '~/context/AuthContext';
 import { useDailyLog } from '~/hooks/useDailyLog';
 import { getProfile } from '~/lib/db';
@@ -65,7 +65,7 @@ export default function LogNutrition() {
   const requested = searchParams.get('date');
   const date =
     requested && /^\d{4}-\d{2}-\d{2}$/.test(requested) && requested <= today ? requested : today;
-  const { log, loading, saving, error, save } = useDailyLog(date);
+  const { log, loading, saving, error, loadError, save, reload } = useDailyLog(date);
   const [profile, setProfile] = useState<Profile | null>(null);
 
   const [protein, setProtein] = useState('');
@@ -192,6 +192,24 @@ export default function LogNutrition() {
         <ChevronRight className="h-5 w-5 shrink-0 text-slate-400" aria-hidden />
       </Link>
 
+      {loading ? (
+        <div className="space-y-3" role="status" aria-live="polite" aria-label="Loading daily totals">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="card h-20 animate-pulse" />
+          ))}
+        </div>
+      ) : loadError ? (
+        <div className="card">
+          <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">
+            {loadError}
+          </p>
+          <button type="button" onClick={() => void reload()} className="btn-primary">
+            <RefreshCw className="h-4 w-4" aria-hidden />
+            Retry
+          </button>
+        </div>
+      ) : (
+        <>
       <section className="card mb-4" aria-label="Protein">
         <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">
           Manual override for daily totals. Logging a meal recalculates these totals.
@@ -358,6 +376,8 @@ export default function LogNutrition() {
         {saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
         Save nutrition
       </button>
+        </>
+      )}
     </form>
   );
 }
