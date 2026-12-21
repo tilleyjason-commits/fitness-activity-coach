@@ -84,7 +84,8 @@ describe('useSupplements', () => {
     const { result } = renderHook(() => useSupplements());
     await waitFor(() => expect(result.current.loading).toBe(false));
 
-    expect(result.current.error).toMatch(/relation missing/);
+    expect(result.current.error).toMatch(/couldn’t load|try again/i);
+    expect(result.current.error).not.toMatch(/relation missing/);
     expect(result.current.supplements).toEqual([]);
   });
 

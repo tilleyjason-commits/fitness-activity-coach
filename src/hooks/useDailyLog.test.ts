@@ -158,7 +158,8 @@ describe('useDailyLog publish scope', () => {
     });
 
     expect(getPendingDailyLogSaves(USER).find((item) => item.date === DATE)?.patch.sleep_quality).toBe(3);
-    expect(result.current.error).toBe('newer field failed');
+    expect(result.current.error).toMatch(/saved on this device/i);
+    expect(result.current.error).not.toMatch(/newer field failed/);
     expect(result.current.pending).toBe(true);
     expect(result.current.log?.sleep_quality).toBe(3);
   });
@@ -192,7 +193,8 @@ describe('useDailyLog publish scope', () => {
       await Promise.resolve();
     });
 
-    expect(result.current.error).toBe('live save failed');
+    expect(result.current.error).toMatch(/saved on this device/i);
+    expect(result.current.error).not.toMatch(/live save failed/);
   });
 
   it('does not report a clean save when a field queued during the write then fails to sync', async () => {
@@ -227,7 +229,8 @@ describe('useDailyLog publish scope', () => {
 
     expect(getPendingDailyLogSaves(USER).find((item) => item.date === DATE)?.patch.sleep_quality).toBe(4);
     expect(result.current.pending).toBe(true);
-    expect(result.current.error).toBe('drain failed');
+    expect(result.current.error).toMatch(/saved on this device/i);
+    expect(result.current.error).not.toMatch(/drain failed/);
     expect(result.current.log?.sleep_quality).toBe(4);
     expect(result.current.log?.weekly_weight_lb).toBe(180);
   });
@@ -268,5 +271,29 @@ describe('useDailyLog publish scope', () => {
     expect(result.current.log?.sleep_quality).toBe(4);
     expect(result.current.pending).toBe(false);
     expect(result.current.error).toBeNull();
+  });
+
+  it('flushes a queued daily-log save automatically when the browser fires online', async () => {
+    db.upsertDailyLog
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(row({ weekly_weight_lb: 195 }));
+    const { useDailyLog } = await import('~/hooks/useDailyLog');
+    const { result } = renderHook(() => useDailyLog(DATE));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      await result.current.save({ weekly_weight_lb: 195 });
+    });
+    expect(result.current.pending).toBe(true);
+    expect(getPendingDailyLogSaves(USER)).toHaveLength(1);
+
+    db.getDailyLog.mockResolvedValue(row({ weekly_weight_lb: 195 }));
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+
+    await waitFor(() => expect(getPendingDailyLogSaves(USER)).toEqual([]));
+    await waitFor(() => expect(result.current.pending).toBe(false));
+    expect(result.current.log?.weekly_weight_lb).toBe(195);
   });
 });

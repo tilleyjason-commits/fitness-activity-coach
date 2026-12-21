@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Clock, ImagePlus, Loader2, Pencil, Plus, Sparkles, Star, Trash2, X } from 'lucide-react';
+import { Camera, Clock, CloudOff, ImagePlus, Loader2, Pencil, Plus, RefreshCw, Sparkles, Star, Trash2, X } from 'lucide-react';
 import { MEAL_SLOT_ICONS, MEAL_SLOT_LABELS, MEAL_SLOT_TIMES } from '~/lib/constants';
 import { toHHMM } from '~/lib/evaluate';
+import { friendlyErrorMessage, looksTechnicalError } from '~/lib/user-errors';
 import type { FavoriteFood, MealFavorite } from '~/lib/meal-favorites';
 import type { MacrosFromAI, MealFood, MealLog, MealSlot } from '~/lib/types';
 
@@ -67,6 +68,8 @@ interface MealCardProps {
   /** True when the currently saved meal is already in favorites. */
   isFavorited?: boolean;
   onToggleFavorite?: () => void;
+  /** Present when this slot's latest edit is saved on-device awaiting sync. */
+  pendingSync?: { message: string; onRetry?: () => void } | null;
 }
 
 function toDraft(food: MealFood): FoodDraft {
@@ -212,6 +215,7 @@ export function MealCard({
   recents = [],
   isFavorited = false,
   onToggleFavorite,
+  pendingSync = null,
 }: MealCardProps) {
   const slotMeta = slotTimes[slot] ?? MEAL_SLOT_TIMES[slot];
   const [state, setState] = useState<CardState>(mealLog ? 'saved' : 'idle');
@@ -342,7 +346,13 @@ export function MealCard({
       });
       setState('saved');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to save meal');
+      setError(
+        looksTechnicalError(e)
+          ? friendlyErrorMessage(e, 'save')
+          : e instanceof Error
+            ? e.message
+            : 'Couldn’t save this meal. Please try again.',
+      );
       setState('error');
     } finally {
       setSaving(false);
@@ -365,7 +375,13 @@ export function MealCard({
       await onClear(slot);
       // Parent reload drops mealLog → the sync effect resets this card to idle.
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to clear meal');
+      setError(
+        looksTechnicalError(e)
+          ? friendlyErrorMessage(e, 'clear')
+          : e instanceof Error
+            ? e.message
+            : 'Couldn’t clear this meal. Please try again.',
+      );
       setState('error');
     } finally {
       setSaving(false);
@@ -386,7 +402,13 @@ export function MealCard({
       setState('saved');
       setExpanded(true);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to save meal');
+      setError(
+        looksTechnicalError(e)
+          ? friendlyErrorMessage(e, 'save')
+          : e instanceof Error
+            ? e.message
+            : 'Couldn’t save this meal. Please try again.',
+      );
       setState('error');
     } finally {
       setSaving(false);
@@ -550,6 +572,27 @@ export function MealCard({
             {mealLog.total_calories} cal · P {mealLog.total_protein_g}g · C {mealLog.total_carbs_g}g
             · F {mealLog.total_fat_g}g
           </p>
+          {pendingSync && (
+            <div
+              role="status"
+              className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200"
+            >
+              <span className="flex items-center gap-1.5">
+                <CloudOff className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                {pendingSync.message}
+              </span>
+              {pendingSync.onRetry && (
+                <button
+                  type="button"
+                  onClick={pendingSync.onRetry}
+                  className="flex shrink-0 items-center gap-1 rounded-lg bg-amber-200/70 px-2.5 py-1 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-100 dark:hover:bg-amber-500/30"
+                >
+                  <RefreshCw className="h-3 w-3" aria-hidden />
+                  Sync now
+                </button>
+              )}
+            </div>
+          )}
           <div className="flex gap-2">
             <button
               type="button"

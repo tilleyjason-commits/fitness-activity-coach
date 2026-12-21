@@ -9,11 +9,13 @@
  * online (each slot holds exactly one meal_logs row).
  */
 
-import type { MealSlot } from './types';
+import type { MealFood, MealLog, MealSlot } from './types';
 import { withWriteLock } from './offline-write-lock';
 
 const QUEUE_KEY_PREFIX = 'fac-meal-offline-queue-v1';
 const QUARANTINE_KEY = 'fac-meal-offline-queue-quarantine-v1';
+
+let idSeq = 0;
 
 /** Matches MealSaveInput['foods'][number] structurally — kept local so this
  * module has no dependency on the meal-favorites/favorites-UI feature. */
@@ -98,7 +100,7 @@ export function enqueueMealSave(
 ): void {
   const queue = readQueue(userId).filter((item) => !(item.date === date && item.slot === slot));
   queue.push({
-    id: `${date}-${slot}-${Date.now()}`,
+    id: `${date}-${slot}-${Date.now()}-${++idSeq}`,
     userId,
     date,
     slot,
@@ -231,15 +233,22 @@ export async function flushMealSaveQueue(
   userId: string,
   ensureDailyLogId: (date: string) => Promise<string>,
   save: (dailyLogId: string, slot: MealSlot, input: QueuedMealInput) => Promise<void>,
-): Promise<{ flushed: number; remaining: number; lastError: string | null }> {
+): Promise<{ flushed: number; remaining: number; flushedDates: string[]; lastError: string | null }> {
   const queue = readQueue(userId);
-  if (queue.length === 0) return { flushed: 0, remaining: 0, lastError: null };
+  if (queue.length === 0) return { flushed: 0, remaining: 0, flushedDates: [], lastError: null };
 
   const mismatched = queue.filter((item) => item.userId !== userId);
-  if (mismatched.length > 0) quarantine(mismatched);
+  if (mismatched.length > 0) {
+    quarantine(mismatched);
+    writeQueue(
+      userId,
+      queue.filter((item) => item.userId === userId),
+    );
+  }
 
   const owned = queue.filter((item) => item.userId === userId);
   const seen = new Set<string>();
+  const flushedDates = new Set<string>();
   let flushed = 0;
   let lastError: string | null = null;
 
@@ -251,10 +260,16 @@ export async function flushMealSaveQueue(
       flushSlotWhileLocked(userId, item.date, item.slot, ensureDailyLogId, save),
     );
     flushed += result.flushed;
+    if (result.flushed > 0) flushedDates.add(item.date);
     if (result.error) lastError = result.error;
   }
 
-  return { flushed, remaining: readQueue(userId).length, lastError };
+  return {
+    flushed,
+    remaining: readQueue(userId).length,
+    flushedDates: [...flushedDates],
+    lastError,
+  };
 }
 
 /**
@@ -301,4 +316,90 @@ export async function saveMealWithOfflineQueue(
   if (hasPendingMealSaves(userId)) {
     void flushMealSaveQueue(userId, ensureDailyLogId, save);
   }
+}
+
+function roundMacro(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+/**
+ * Overlay locally queued meal saves for `date` onto the server read so slots
+ * and daily macro totals show queued entries right away, even offline or while
+ * a mount/reconnect flush is still in flight.
+ */
+export function overlayQueuedMeals(
+  serverLogs: readonly MealLog[],
+  serverFoods: readonly MealFood[],
+  pending: readonly QueuedMealSave[],
+  date: string,
+): {
+  mealLogs: MealLog[];
+  mealFoods: MealFood[];
+  pendingBySlot: Map<MealSlot, QueuedMealSave>;
+} {
+  const pendingBySlot = new Map<MealSlot, QueuedMealSave>();
+  for (const item of pending) {
+    if (item.date === date) pendingBySlot.set(item.slot, item);
+  }
+  if (pendingBySlot.size === 0) {
+    return {
+      mealLogs: [...serverLogs],
+      mealFoods: [...serverFoods],
+      pendingBySlot,
+    };
+  }
+
+  const replacedIds = new Set<string>();
+  const mealLogs: MealLog[] = [];
+  for (const row of serverLogs) {
+    if (pendingBySlot.has(row.meal_slot)) {
+      replacedIds.add(row.id);
+    } else {
+      mealLogs.push(row);
+    }
+  }
+  const mealFoods = serverFoods.filter((f) => !replacedIds.has(f.meal_log_id));
+
+  for (const item of pendingBySlot.values()) {
+    const existingServer = serverLogs.find((m) => m.meal_slot === item.slot);
+    const syntheticId = `queued:${item.id}`;
+    const totals = item.input.foods.reduce(
+      (acc, f) => ({
+        calories: acc.calories + Math.round(f.calories),
+        protein: acc.protein + f.protein_g,
+        carbs: acc.carbs + f.carbs_g,
+        fat: acc.fat + f.fat_g,
+      }),
+      { calories: 0, protein: 0, carbs: 0, fat: 0 },
+    );
+    mealLogs.push({
+      id: syntheticId,
+      daily_log_id: existingServer?.daily_log_id ?? 'offline-pending',
+      meal_slot: item.slot,
+      meal_time: item.input.mealTime,
+      raw_input: item.input.rawInput || null,
+      total_calories: totals.calories,
+      total_protein_g: roundMacro(totals.protein),
+      total_carbs_g: roundMacro(totals.carbs),
+      total_fat_g: roundMacro(totals.fat),
+      created_at: item.enqueuedAt,
+    });
+    item.input.foods.forEach((f, idx) => {
+      mealFoods.push({
+        id: `${syntheticId}:food:${idx}`,
+        meal_log_id: syntheticId,
+        food_name: f.food_name,
+        quantity: f.quantity,
+        unit: f.unit,
+        calories: f.calories,
+        protein_g: f.protein_g,
+        carbs_g: f.carbs_g,
+        fat_g: f.fat_g,
+        confidence: f.confidence,
+        created_at: item.enqueuedAt,
+      });
+    });
+  }
+
+  return { mealLogs, mealFoods, pendingBySlot };
 }

@@ -36,4 +36,20 @@ describe('SaveStatus', () => {
     await user.click(screen.getByRole('button', { name: /retry/i }));
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
+
+  it('replaces raw RPC and fetch errors with plain offline copy', () => {
+    render(
+      <SaveStatus
+        state={{
+          status: 'error',
+          error: 'Workout save failed (save_workout): TypeError: Failed to fetch',
+        }}
+        onRetry={() => {}}
+      />,
+    );
+
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).not.toMatch(/save_workout|TypeError|Failed to fetch/i);
+    expect(alert).toHaveTextContent(/saved on this device.*offline/i);
+  });
 });

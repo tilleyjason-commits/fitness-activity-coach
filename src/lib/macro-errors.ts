@@ -50,5 +50,8 @@ export async function describeFunctionsInvokeError(error: unknown): Promise<stri
     }
     return macroErrorMessage(context.status, body);
   }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return 'You’re offline. AI calculation needs a connection — you can still add foods manually.';
+  }
   return macroErrorMessage(null, null);
 }

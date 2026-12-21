@@ -7,6 +7,7 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '~/context/AuthContext';
 import { getExerciseLogs, replaceExerciseLogs } from '~/lib/db';
 import { hasCompletedWorkout } from '~/lib/workout-repo';
+import { friendlyErrorMessage, logTechnicalError } from '~/lib/user-errors';
 import {
   SESSION_TEMPLATES,
   SESSION_TYPES,
@@ -170,7 +171,8 @@ export default function LogTraining() {
       await replaceExerciseLogs(saved.id, inserts);
       navigate('/');
     } catch (e) {
-      setSaveError(e instanceof Error ? e.message : 'Failed to save exercises');
+      logTechnicalError('training-exercises-save', e);
+      setSaveError(friendlyErrorMessage(e, 'save'));
     }
   }
 

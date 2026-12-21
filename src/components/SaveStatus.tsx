@@ -1,9 +1,25 @@
 import { AlertTriangle, Check, Loader2, RefreshCw } from 'lucide-react';
 import type { AutosaveState } from '~/lib/autosave';
+import {
+  friendlyErrorMessage,
+  isOfflineOrNetworkError,
+  looksTechnicalError,
+} from '~/lib/user-errors';
 
 interface SaveStatusProps {
   state: AutosaveState;
   onRetry: () => void;
+}
+
+function formatSaveError(error: string | null): string {
+  if (!error) return 'Couldn’t sync right now — saved on this device.';
+  if (isOfflineOrNetworkError(error)) {
+    return 'Saved on this device — offline, will sync when you’re back online.';
+  }
+  if (looksTechnicalError(error)) {
+    return friendlyErrorMessage(error, 'save-queued');
+  }
+  return error;
 }
 
 /**
@@ -22,7 +38,7 @@ export function SaveStatus({ state, onRetry }: SaveStatusProps) {
       >
         <span className="flex items-center gap-1.5 text-sm text-red-600 dark:text-red-400">
           <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden />
-          Workout not saved: {state.error ?? 'unknown error'}
+          Workout not saved: {formatSaveError(state.error)}
         </span>
         <button
           type="button"

@@ -1,7 +1,7 @@
 ﻿import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { addDays, format, parseISO } from 'date-fns';
-import { AlertTriangle, Check, ChevronLeft, ChevronRight, Loader2, Pill, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, CloudOff, Loader2, Pill, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { useSupplements } from '~/hooks/useSupplements';
 import { useSupplementDay } from '~/hooks/useSupplementDay';
 import { doseSummary } from '~/lib/supplements';
@@ -111,6 +111,7 @@ export default function LogSupplements() {
           {active.map((supplement) => {
             const saving = day.savingIds.has(supplement.id);
             const itemError = day.errors.get(supplement.id);
+            const itemPending = day.pendingIds?.get(supplement.id);
             return (
               <div key={supplement.id}>
                 <ToggleRow
@@ -127,6 +128,27 @@ export default function LogSupplements() {
                     )
                   }
                 />
+                {itemPending && !itemError && (
+                  <div
+                    role="status"
+                    className="mt-1 flex items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <CloudOff className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                      {itemPending.message}
+                    </span>
+                    {day.retrySync && (
+                      <button
+                        type="button"
+                        onClick={() => void day.retrySync()}
+                        className="flex shrink-0 items-center gap-1 rounded-lg bg-amber-200/70 px-2.5 py-1 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-100 dark:hover:bg-amber-500/30"
+                      >
+                        <RefreshCw className="h-3 w-3" aria-hidden />
+                        Retry
+                      </button>
+                    )}
+                  </div>
+                )}
                 {itemError && (
                   <div
                     role="alert"
@@ -157,10 +179,12 @@ export default function LogSupplements() {
         aria-live="polite"
         className="flex items-center justify-end gap-1 text-xs text-slate-500 dark:text-slate-400"
       >
-        {announce && (
+        {(announce || day.syncMessage) &&
+          (day.pendingIds?.size ?? 0) === 0 &&
+          day.errors.size === 0 && (
           <>
             <Check className="h-3 w-3 text-emerald-500" aria-hidden />
-            {announce}
+            {announce || day.syncMessage}
           </>
         )}
       </p>
