@@ -70,6 +70,24 @@ describe('workout draft persistence', () => {
     expect(readWorkoutDraft('user-abc', today)?.exercises[0]?.sets[0]?.completed).toBe(true);
   });
 
+  it('persists startedAt and cardio completed flags in the local draft', () => {
+    const withMeta = workout({
+      startedAt: '2026-08-13T09:15:00.000Z',
+      cardioExercises: [
+        {
+          equipment: { id: 'bike', name: 'Bike', category: 'Cycling', description: '' },
+          durationMinutes: 25,
+          distanceMiles: 5,
+          completed: true,
+        },
+      ],
+    });
+    persistWorkoutDraft('user-abc', withMeta);
+    const restored = readWorkoutDraft('user-abc', today);
+    expect(restored?.startedAt).toBe('2026-08-13T09:15:00.000Z');
+    expect(restored?.cardioExercises[0]?.completed).toBe(true);
+  });
+
   it('ignores a draft saved for a different date', () => {
     persistWorkoutDraft('user-abc', workout({ date: '2026-08-12' }));
     expect(readWorkoutDraft('user-abc', today)).toBeNull();

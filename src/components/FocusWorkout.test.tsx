@@ -67,4 +67,108 @@ describe('FocusWorkout', () => {
     expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
   });
+
+  it('shows exercise complete and next-exercise action instead of overwriting a completed set', async () => {
+    const user = userEvent.setup();
+    const onLogSet = vi.fn();
+    const onIndex = vi.fn();
+    const completedFirst: WorkoutExercise = {
+      exercise: { id: 'squat', name: 'Barbell Back Squat', muscleGroup: 'Legs', equipment: 'Barbell' },
+      targetSets: 3,
+      targetReps: 10,
+      targetWeight: 135,
+      sets: [
+        { reps: 10, weight: 135, rir: 2, completed: true },
+        { reps: 8, weight: 145, rir: 2, completed: true },
+        { reps: 10, weight: 135, rir: 1, completed: true },
+      ],
+    };
+    const openSecond = makeExercise('bench', 'Bench Press');
+
+    render(
+      <FocusWorkout
+        exercises={[completedFirst, openSecond]}
+        index={0}
+        onIndex={onIndex}
+        onLogSet={onLogSet}
+        onNote={vi.fn()}
+        pastBySlot={{}}
+      />,
+    );
+
+    // Must never show a primary "Complete set" button that overwrites a done set.
+    expect(screen.queryByRole('button', { name: /complete set/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/exercise complete/i)).toBeInTheDocument();
+
+    // Offers a Next exercise action targeting the next incomplete exercise.
+    await user.click(screen.getByRole('button', { name: /next exercise/i }));
+    expect(onIndex).toHaveBeenCalledWith(1);
+    expect(onLogSet).not.toHaveBeenCalled();
+
+    // Editing a completed set is only possible through an explicit Edit affordance.
+    await user.click(screen.getByRole('button', { name: /edit set 3/i }));
+    const weightInput = screen.getByLabelText('Weight (lb)');
+    await user.clear(weightInput);
+    await user.type(weightInput, '155');
+    await user.click(screen.getByRole('button', { name: /save set 3/i }));
+    expect(onLogSet).toHaveBeenCalledWith(0, 2, 10, 155, 1);
+  });
+
+  it('shows workout-complete state with a finish path when all exercises are done', async () => {
+    const user = userEvent.setup();
+    const onFinish = vi.fn();
+    const completedOnly: WorkoutExercise = {
+      ...makeExercise('bench', 'Bench Press'),
+      sets: [
+        { reps: 8, weight: 185, rir: 2, completed: true },
+        { reps: 8, weight: 185, rir: 1, completed: true },
+      ],
+    };
+
+    render(
+      <FocusWorkout
+        exercises={[completedOnly]}
+        index={0}
+        onIndex={vi.fn()}
+        onLogSet={vi.fn()}
+        onNote={vi.fn()}
+        pastBySlot={{}}
+        onFinish={onFinish}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: /complete set/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/workout complete/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /review & finish/i }));
+    expect(onFinish).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders an accessible Done checkbox for cardio items in focus mode', async () => {
+    const user = userEvent.setup();
+    const onToggleCardio = vi.fn();
+    render(
+      <FocusWorkout
+        exercises={[makeExercise('bench', 'Bench Press')]}
+        cardioExercises={[
+          {
+            equipment: { id: 'treadmill', name: 'Treadmill', category: 'Machine', description: '' },
+            durationMinutes: 20,
+            distanceMiles: 1.5,
+            completed: false,
+          },
+        ]}
+        index={0}
+        onIndex={vi.fn()}
+        onLogSet={vi.fn()}
+        onNote={vi.fn()}
+        onToggleCardio={onToggleCardio}
+        pastBySlot={{}}
+      />,
+    );
+
+    const checkbox = screen.getByRole('checkbox', { name: /mark treadmill done/i });
+    expect(checkbox).not.toBeChecked();
+    await user.click(checkbox);
+    expect(onToggleCardio).toHaveBeenCalledWith(0);
+  });
 });

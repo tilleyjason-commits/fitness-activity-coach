@@ -317,6 +317,8 @@ export interface CardioWorkoutExercise {
   equipment: CardioEquipment;
   durationMinutes: number;
   distanceMiles: number;
+  /** Local active-session completion state (workout_cardio has no DB completed column). */
+  completed?: boolean;
 }
 
 export interface WorkoutState {
@@ -380,6 +382,7 @@ export interface WorkoutRow {
   user_id: string;
   workout_date: string;
   status: 'active' | 'completed';
+  started_at?: string | null;
   created_at: string;
   updated_at: string;
 }

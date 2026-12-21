@@ -51,6 +51,11 @@ vi.mock('~/lib/plan-repo', () => ({
   recordOverloadDecision: overloadMock.recordOverloadDecision,
 }));
 
+const dbMock = vi.hoisted(() => ({ getPreferredUnits: vi.fn() }));
+vi.mock('~/lib/db', () => ({
+  getPreferredUnits: (...a: unknown[]) => dbMock.getPreferredUnits(...a),
+}));
+
 function routinesWithTodayPreset(): WeeklyRoutines {
   const weekly = createEmptyWeeklyRoutines();
   const today = getTodayWeekday();
@@ -93,6 +98,7 @@ beforeEach(() => {
   repo.saveRoutine.mockResolvedValue(undefined);
   repo.completeWorkout.mockResolvedValue(undefined);
   overloadMock.recordOverloadDecision.mockResolvedValue(undefined);
+  dbMock.getPreferredUnits.mockResolvedValue('us');
 });
 
 describe('Training page tab navigation', () => {
@@ -1332,5 +1338,232 @@ describe('exercise selector configure screen on training', () => {
     });
     expect(screen.getAllByText('10 × 215 lb')).toHaveLength(3);
     expect(screen.getAllByText('RIR 3')).toHaveLength(3);
+  });
+});
+
+describe('smoke-test workout fixes (#7, #8, #9, #10, #25)', () => {
+  it('#7 auto-advances on entering focus when exercise 1 is complete and never overwrites completed sets', async () => {
+    const user = userEvent.setup();
+    repo.getActiveWorkout.mockResolvedValue({
+      date: format(new Date(), 'yyyy-MM-dd'),
+      exercises: [
+        {
+          exercise: { id: 'squat', name: 'Barbell Back Squat', muscleGroup: 'Legs' },
+          targetSets: 3,
+          targetReps: 10,
+          targetWeight: 135,
+          sets: [
+            { reps: 10, weight: 135, rir: 2, completed: true },
+            { reps: 8, weight: 145, rir: 2, completed: true },
+            { reps: 10, weight: 135, rir: 1, completed: true },
+          ],
+        },
+        {
+          exercise: { id: 'bench-press', name: 'Bench Press', muscleGroup: 'Chest' },
+          targetSets: 2,
+          targetReps: 8,
+          targetWeight: 185,
+          sets: [
+            { reps: 8, weight: 185, rir: 2, completed: false },
+            { reps: 8, weight: 185, rir: 2, completed: false },
+          ],
+        },
+      ],
+      cardioExercises: [],
+    });
+
+    renderTraining();
+    await screen.findByText('Bench Press');
+
+    await user.click(screen.getByRole('button', { name: 'Focus' }));
+    // Auto-advanced past completed Squat onto Bench Press.
+    expect(screen.getByRole('heading', { level: 2, name: 'Bench Press' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Complete set 1' })).toBeInTheDocument();
+
+    // Navigating back to completed Squat shows exercise-complete state, never "Complete set 3".
+    await user.click(screen.getByRole('button', { name: 'Previous' }));
+    expect(screen.getByRole('heading', { level: 2, name: 'Barbell Back Squat' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /complete set/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/exercise complete/i)).toBeInTheDocument();
+  });
+
+  it('#8 renders bottom scroll clearance spacer while rest timer is open in list and focus views', async () => {
+    const user = userEvent.setup();
+    repo.getWeeklyRoutines.mockResolvedValue(routinesWithTodayPreset());
+    renderTraining();
+
+    await screen.findByText('Bench Press');
+    expect(screen.queryByTestId('rest-timer-spacer')).not.toBeInTheDocument();
+
+    // Logging a set opens the rest timer and adds clearance below Finish Workout.
+    await user.click(screen.getByRole('button', { name: /complete set 1/i }));
+    const spacer = screen.getByTestId('rest-timer-spacer');
+    const finishBtn = screen.getByRole('button', { name: 'Finish Workout' });
+    expect(spacer).toBeInTheDocument();
+    expect(spacer.className).toMatch(/h-36/);
+    expect(finishBtn.compareDocumentPosition(spacer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // Spacer remains in Focus view as well.
+    await user.click(screen.getByRole('button', { name: 'Focus' }));
+    expect(screen.getByTestId('rest-timer-spacer')).toBeInTheDocument();
+
+    // Closing the rest timer removes the spacer.
+    await user.click(screen.getByRole('button', { name: 'Close rest timer' }));
+    expect(screen.queryByTestId('rest-timer-spacer')).not.toBeInTheDocument();
+  });
+
+  it('#9 preserves original started_at and duration across reload/remount and resets on new/reloaded workout', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const startIso = '2026-12-21T10:00:00.000Z';
+      vi.setSystemTime(new Date(startIso));
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      repo.getWeeklyRoutines.mockResolvedValue(routinesWithTodayPreset());
+
+      const first = renderTraining();
+      await screen.findByText('Bench Press');
+
+      // Log set 1 at +1 min
+      vi.setSystemTime(new Date('2026-12-21T10:01:00.000Z'));
+      await user.click(screen.getByRole('button', { name: /complete set 1/i }));
+      expect(screen.getByText(/1\/3 sets/i)).toBeInTheDocument();
+
+      // Simulate reload 10 minutes after original start
+      first.unmount();
+      vi.setSystemTime(new Date('2026-12-21T10:10:00.000Z'));
+      const second = renderTraining();
+      await screen.findByText('Bench Press');
+
+      await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+      expect(screen.getByText(/Time 10:00/)).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Finish' }));
+      await waitFor(() => expect(repo.completeWorkout).toHaveBeenCalledTimes(1));
+      expect(repo.completeWorkout).toHaveBeenCalledWith(
+        'user-abc',
+        expect.any(String),
+        expect.objectContaining({ startedAt: startIso }),
+      );
+
+      // Starting a fresh workout later starts a new clock, not the old startIso.
+      const freshIso = '2026-12-21T11:30:00.000Z';
+      vi.setSystemTime(new Date(freshIso));
+      await user.click(screen.getByRole('button', { name: 'Workout' }));
+      await user.click(await screen.findByRole('button', { name: /repeat today/i }));
+      await screen.findByText('Bench Press');
+
+      vi.setSystemTime(new Date('2026-12-21T11:32:00.000Z'));
+      await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+      expect(screen.getByText(/Time 2:00/)).toBeInTheDocument();
+      second.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#10 renders WorkoutHistory in kg when preferred_units is metric', async () => {
+    const user = userEvent.setup();
+    dbMock.getPreferredUnits.mockResolvedValue('metric');
+    repo.getWorkoutHistory.mockResolvedValue([
+      {
+        id: 'h-metric',
+        date: '2026-12-20',
+        loggedAt: '2026-12-20T18:00:00.000Z',
+        totalSets: 2,
+        completedSets: 2,
+        totalCardioMinutes: 0,
+        totalCardioMiles: 0,
+        cardioExercises: [],
+        exercises: [
+          {
+            exercise: { id: 'squat', name: 'Barbell Back Squat', muscleGroup: 'Legs' },
+            targetSets: 2,
+            targetReps: 10,
+            targetWeight: 135,
+            sets: [
+              { reps: 10, weight: 135, rir: 2, completed: true },
+              { reps: 10, weight: 155, rir: 1, completed: true },
+            ],
+          },
+        ],
+      },
+    ]);
+
+    renderTraining('/training?tab=history');
+    const rowButton = await screen.findByRole('button', { name: /dec 20, 2026/i });
+    await user.click(rowButton);
+
+    expect(await screen.findByText(/2 sets · best 10 × 70\.3 kg/i)).toBeInTheDocument();
+    expect(screen.queryByText(/\blb\b/)).not.toBeInTheDocument();
+  });
+
+  it('#25 reloaded cardio starts unchecked, does not count until checked, persists across remount, and only saves checked cardio on finish', async () => {
+    const user = userEvent.setup();
+    const historyWithCardio: WorkoutHistoryEntry = {
+      id: 'h-cardio',
+      date: '2026-12-19',
+      loggedAt: '2026-12-19T18:00:00.000Z',
+      totalSets: 2,
+      completedSets: 2,
+      totalCardioMinutes: 35,
+      totalCardioMiles: 2.5,
+      exercises: [
+        {
+          exercise: { id: 'bench-press', name: 'Bench Press', muscleGroup: 'Chest' },
+          targetSets: 2,
+          targetReps: 8,
+          targetWeight: 185,
+          sets: [
+            { reps: 8, weight: 185, rir: 2, completed: true },
+            { reps: 8, weight: 185, rir: 1, completed: true },
+          ],
+        },
+      ],
+      cardioExercises: [
+        {
+          equipment: { id: 'treadmill', name: 'Treadmill', category: 'Running', description: '' },
+          durationMinutes: 35,
+          distanceMiles: 2.5,
+        },
+      ],
+    };
+    repo.getWorkoutHistory.mockResolvedValue([historyWithCardio]);
+
+    const first = renderTraining('/training?tab=history');
+    await user.click(await screen.findByRole('button', { name: /dec 19, 2026/i }));
+    await user.click(screen.getByRole('button', { name: /reload workout from/i }));
+
+    // Reloaded cardio must start unchecked and NOT report 35 min cardio.
+    const cardioBox = await screen.findByRole('checkbox', { name: /mark treadmill done/i });
+    expect(cardioBox).not.toBeChecked();
+    expect(screen.queryByText(/35 min cardio/i)).not.toBeInTheDocument();
+
+    // Finish sheet also excludes unchecked cardio; finishing saves only checked cardio (empty array).
+    await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+    expect(screen.queryByText(/35 min cardio/i)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Keep going' }));
+
+    // Checking Done counts it and persists in local draft across remount.
+    await user.click(cardioBox);
+    expect(cardioBox).toBeChecked();
+    expect(screen.getByText(/35 min cardio/i)).toBeInTheDocument();
+
+    first.unmount();
+    renderTraining();
+    const restoredBox = await screen.findByRole('checkbox', { name: /mark treadmill done/i });
+    expect(restoredBox).toBeChecked();
+    expect(screen.getByText(/35 min cardio/i)).toBeInTheDocument();
+
+    // Uncheck again and finish -> final saveWorkoutState before completeWorkout omits unchecked cardio.
+    await user.click(restoredBox);
+    expect(restoredBox).not.toBeChecked();
+    repo.saveWorkoutState.mockClear();
+
+    await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+    await user.click(screen.getByRole('button', { name: 'Finish' }));
+    await waitFor(() => expect(repo.completeWorkout).toHaveBeenCalledTimes(1));
+
+    const lastSaveCall = repo.saveWorkoutState.mock.calls.at(-1);
+    expect(lastSaveCall?.[1]?.cardioExercises).toEqual([]);
   });
 });
