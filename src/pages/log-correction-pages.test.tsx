@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import LogNutrition from '~/pages/LogNutrition';
 import LogTraining from '~/pages/LogTraining';
 import { createEmptyWeeklyRoutines } from '~/lib/workout-mappers';
+import type { Weekday } from '~/lib/types';
 import { format } from 'date-fns';
 
 const useDailyLogMock = vi.fn();
@@ -15,10 +16,12 @@ vi.mock('~/context/AuthContext', () => ({
   useAuth: () => AUTH_VALUE,
 }));
 const getProfileMock = vi.fn();
+const getExerciseLogsMock = vi.fn();
+const replaceExerciseLogsMock = vi.fn();
 vi.mock('~/lib/db', () => ({
   getProfile: (...args: unknown[]) => getProfileMock(...args),
-  getExerciseLogs: () => Promise.resolve([]),
-  replaceExerciseLogs: vi.fn(),
+  getExerciseLogs: (...args: unknown[]) => getExerciseLogsMock(...args),
+  replaceExerciseLogs: (...args: unknown[]) => replaceExerciseLogsMock(...args),
 }));
 const hasCompletedWorkoutMock = vi.fn();
 const getWeeklyRoutinesMock = vi.fn();
@@ -34,6 +37,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   useDailyLogMock.mockReturnValue(emptyHook);
   getProfileMock.mockResolvedValue(null);
+  getExerciseLogsMock.mockResolvedValue([]);
+  replaceExerciseLogsMock.mockResolvedValue(undefined);
   hasCompletedWorkoutMock.mockResolvedValue(false);
   getWeeklyRoutinesMock.mockResolvedValue(createEmptyWeeklyRoutines());
 });
@@ -217,5 +222,119 @@ describe('missed-session page', () => {
         double_progression_followed: true,
       }),
     );
+  });
+});
+
+describe('missed-session edit keeps saved exercises (blocker: Save deletes saved exercise_logs)', () => {
+  const todayDay = format(new Date(), 'EEEE') as Weekday;
+  const existingLog = { id: 'dl-1', log_date: today, training_session_type: null, compound_rir: null, isolation_rir: null, double_progression_followed: null, barbell_squat_done: false, barbell_ohp_done: false };
+  const savedCustom = {
+    id: 'ex-1',
+    daily_log_id: 'dl-1',
+    exercise_name: 'Cable Fly',
+    sets_completed: 3,
+    target_sets: null,
+    reps_completed: 12,
+    target_reps: null,
+    weight_lb: 40,
+    rir: 2,
+    notes: null,
+  };
+
+  function useExistingLog() {
+    const saveMock = vi.fn().mockResolvedValue({ id: 'dl-1' });
+    useDailyLogMock.mockReturnValue({ ...emptyHook, log: existingLog, save: saveMock });
+    getExerciseLogsMock.mockResolvedValue([savedCustom]);
+    return saveMock;
+  }
+
+  function renderPage() {
+    return render(
+      <MemoryRouter initialEntries={['/log/training']}>
+        <LogTraining />
+      </MemoryRouter>,
+    );
+  }
+
+  function savedNames(): string[] {
+    const inserts = replaceExerciseLogsMock.mock.calls.at(-1)?.[1] as Array<{ exercise_name: string }>;
+    return inserts.map((i) => i.exercise_name);
+  }
+
+  it('a weekday strength routine picked by default keeps saved custom exercises in the save payload', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event');
+    const user = userEvent.setup();
+    useExistingLog();
+    const routines = createEmptyWeeklyRoutines();
+    routines[todayDay] = {
+      day: todayDay,
+      name: 'Leg Strength',
+      exercises: [
+        {
+          exercise: { id: 'barbell-squat', name: 'Barbell Back Squat', muscleGroup: 'Legs' },
+          targetSets: 4,
+          targetReps: 6,
+          targetWeight: 225,
+        },
+      ],
+      cardioExercises: [],
+    };
+    getWeeklyRoutinesMock.mockResolvedValue(routines);
+
+    renderPage();
+    await screen.findByText('Barbell Back Squat');
+    expect(await screen.findByDisplayValue('Cable Fly')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /add exercise/i })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /save training/i }));
+    await waitFor(() => expect(replaceExerciseLogsMock).toHaveBeenCalled());
+    expect(replaceExerciseLogsMock.mock.calls.at(-1)?.[0]).toBe('dl-1');
+    expect(savedNames()).toContain('Cable Fly');
+    const fly = (replaceExerciseLogsMock.mock.calls.at(-1)?.[1] as Array<Record<string, unknown>>).find(
+      (i) => i.exercise_name === 'Cable Fly',
+    );
+    expect(fly).toMatchObject({ sets_completed: 3, reps_completed: 12, weight_lb: 40, rir: 2 });
+  });
+
+  it('a cardio-only routine is not treated as a strength routine: saved exercises show, Add is available, and Save keeps them', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event');
+    const user = userEvent.setup();
+    useExistingLog();
+    const routines = createEmptyWeeklyRoutines();
+    routines[todayDay] = {
+      day: todayDay,
+      name: 'Easy Cardio',
+      exercises: [],
+      cardioExercises: [
+        {
+          equipment: { id: 'bike', name: 'Bike', category: 'cycle', description: '' },
+          durationMinutes: 30,
+          distanceMiles: 5,
+        },
+      ],
+    };
+    getWeeklyRoutinesMock.mockResolvedValue(routines);
+
+    renderPage();
+    expect(await screen.findByDisplayValue('Cable Fly')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /add exercise/i })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /save training/i }));
+    await waitFor(() => expect(replaceExerciseLogsMock).toHaveBeenCalled());
+    expect(savedNames()).toEqual(['Cable Fly']);
+  });
+
+  it('never replaces exercises while the saved list has not loaded or failed to load', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event');
+    const user = userEvent.setup();
+    useExistingLog();
+    getExerciseLogsMock.mockRejectedValue(new Error('offline'));
+
+    renderPage();
+    expect(await screen.findByText(/could not load the saved exercises/i)).toBeInTheDocument();
+    const saveButton = screen.getByRole('button', { name: /save training/i });
+    expect(saveButton).toBeDisabled();
+    await user.click(saveButton);
+    expect(replaceExerciseLogsMock).not.toHaveBeenCalled();
   });
 });

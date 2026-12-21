@@ -7,7 +7,7 @@ import { useAuth } from '~/context/AuthContext';
 import { useProfile } from '~/context/ProfileContext';
 import { getExerciseLogs, replaceExerciseLogs } from '~/lib/db';
 import { getWeeklyRoutines, hasCompletedWorkout } from '~/lib/workout-repo';
-import { createEmptyWeeklyRoutines, routineHasItems, WEEKDAYS } from '~/lib/workout-mappers';
+import { createEmptyWeeklyRoutines, WEEKDAYS } from '~/lib/workout-mappers';
 import type {
   DailyLog,
   DailyRoutine,
@@ -27,6 +27,8 @@ interface ExerciseEntry {
   reps: string;
   weight: string;
   rir: string;
+  /** Row comes from the selected routine (fixed name) rather than saved/custom. */
+  fromRoutine: boolean;
 }
 
 const CUSTOM_SESSION = '__custom__';
@@ -49,23 +51,6 @@ function routineSessionValue(routine: DailyRoutine): string {
   return routine.name.trim() || routine.day;
 }
 
-function entriesFromRoutine(routine: DailyRoutine, savedExercises: ExerciseLog[]): ExerciseEntry[] {
-  return routine.exercises.map((item) => {
-    const saved = savedExercises.find(
-      (e) => e.exercise_name.toLowerCase() === item.exercise.name.toLowerCase(),
-    );
-    return {
-      name: item.exercise.name,
-      targetSets: item.targetSets,
-      targetReps: String(item.targetReps),
-      sets: saved ? toStr(saved.sets_completed) : '',
-      reps: saved ? toStr(saved.reps_completed) : '',
-      weight: saved ? toStr(saved.weight_lb) : '',
-      rir: saved ? toStr(saved.rir) : '',
-    };
-  });
-}
-
 function entriesFromSaved(savedExercises: ExerciseLog[]): ExerciseEntry[] {
   return savedExercises.map((saved) => ({
     name: saved.exercise_name,
@@ -75,7 +60,41 @@ function entriesFromSaved(savedExercises: ExerciseLog[]): ExerciseEntry[] {
     reps: toStr(saved.reps_completed),
     weight: toStr(saved.weight_lb),
     rir: toStr(saved.rir),
+    fromRoutine: false,
   }));
+}
+
+/**
+ * Routine rows (prefilled from a saved row of the same name), followed by
+ * every saved exercise the routine does not list. Save replaces the day's
+ * exercise_logs with what this grid holds, so a saved row left out here
+ * would be deleted.
+ */
+function entriesFromRoutine(routine: DailyRoutine, savedExercises: ExerciseLog[]): ExerciseEntry[] {
+  const remaining = [...savedExercises];
+  const routineEntries = routine.exercises.map((item): ExerciseEntry => {
+    const index = remaining.findIndex(
+      (e) => e.exercise_name.toLowerCase() === item.exercise.name.toLowerCase(),
+    );
+    const saved = index >= 0 ? remaining.splice(index, 1)[0] : undefined;
+    return {
+      name: item.exercise.name,
+      targetSets: item.targetSets,
+      targetReps: String(item.targetReps),
+      sets: saved ? toStr(saved.sets_completed) : '',
+      reps: saved ? toStr(saved.reps_completed) : '',
+      weight: saved ? toStr(saved.weight_lb) : '',
+      rir: saved ? toStr(saved.rir) : '',
+      fromRoutine: true,
+    };
+  });
+  return [...routineEntries, ...entriesFromSaved(remaining)];
+}
+
+interface SavedExercisesState {
+  logId: string | null;
+  rows: ExerciseLog[];
+  status: 'loading' | 'loaded' | 'failed';
 }
 
 export default function LogTraining() {
@@ -125,15 +144,26 @@ export default function LogTraining() {
     };
   }, [user, date]);
 
+  // Only routines with strength exercises are offered here: this form logs
+  // strength work, and a cardio-only routine would render an empty grid.
   const configuredRoutines = useMemo(
-    () => WEEKDAYS.map((day) => routines[day]).filter((r) => routineHasItems(r)),
+    () => WEEKDAYS.map((day) => routines[day]).filter((r) => r.exercises.length > 0),
     [routines],
   );
 
   const [selectedDay, setSelectedDay] = useState<Weekday | typeof CUSTOM_SESSION>(CUSTOM_SESSION);
   const [customSessionName, setCustomSessionName] = useState('');
   const [entries, setEntries] = useState<ExerciseEntry[]>([]);
-  const [savedExercises, setSavedExercises] = useState<ExerciseLog[]>([]);
+  const [saved, setSaved] = useState<SavedExercisesState>({
+    logId: null,
+    rows: [],
+    status: 'loaded',
+  });
+  const [savedAttempt, setSavedAttempt] = useState(0);
+  const savedExercises = saved.rows;
+  // Save replaces the day's exercise_logs, so it is allowed only once every
+  // saved row for this exact log is in the grid.
+  const savedReady = saved.status === 'loaded' && saved.logId === (log?.id ?? null);
   const [compoundRir, setCompoundRir] = useState('');
   const [isolationRir, setIsolationRir] = useState('');
   const [doubleProgression, setDoubleProgression] = useState(false);
@@ -155,7 +185,7 @@ export default function LogTraining() {
         setSelectedDay(CUSTOM_SESSION);
         setCustomSessionName('');
       }
-      setSavedExercises([]);
+      setSaved({ logId: null, rows: [], status: 'loaded' });
       setCompoundRir('');
       setIsolationRir('');
       setDoubleProgression(false);
@@ -186,10 +216,20 @@ export default function LogTraining() {
     setDoubleProgression(log.double_progression_followed ?? false);
     setSquatDone(log.barbell_squat_done);
     setOhpDone(log.barbell_ohp_done);
-    getExerciseLogs([log.id])
-      .then(setSavedExercises)
-      .catch(() => setSavedExercises([]));
-  }, [log, loading, date, configuredRoutines]);
+    let active = true;
+    const logId = log.id;
+    setSaved({ logId, rows: [], status: 'loading' });
+    getExerciseLogs([logId])
+      .then((rows) => {
+        if (active) setSaved({ logId, rows, status: 'loaded' });
+      })
+      .catch(() => {
+        if (active) setSaved({ logId, rows: [], status: 'failed' });
+      });
+    return () => {
+      active = false;
+    };
+  }, [log, loading, date, configuredRoutines, savedAttempt]);
 
   const activeRoutine =
     selectedDay === CUSTOM_SESSION
@@ -214,7 +254,16 @@ export default function LogTraining() {
   function addCustomExercise() {
     setEntries((current) => [
       ...current,
-      { name: '', targetSets: null, targetReps: null, sets: '', reps: '', weight: '', rir: '' },
+      {
+        name: '',
+        targetSets: null,
+        targetReps: null,
+        sets: '',
+        reps: '',
+        weight: '',
+        rir: '',
+        fromRoutine: false,
+      },
     ]);
   }
 
@@ -225,6 +274,10 @@ export default function LogTraining() {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSaveError(null);
+    if (!savedReady) {
+      setSaveError('Saved exercises for this date have not loaded yet. Try again in a moment.');
+      return;
+    }
 
     const sessionType = activeRoutine
       ? routineSessionValue(activeRoutine)
@@ -357,26 +410,39 @@ export default function LogTraining() {
       <section className="mb-4 space-y-3" aria-label="Exercises">
         <div className="flex items-center justify-between gap-2">
           <h2 className="section-title mb-0">Exercises</h2>
-          {!activeRoutine && (
+          <button
+            type="button"
+            onClick={addCustomExercise}
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden />
+            Add exercise
+          </button>
+        </div>
+        {saved.status === 'failed' && saved.logId === (log?.id ?? null) && (
+          <div className="card">
+            <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">
+              Could not load the saved exercises for this date. Saving is paused so they are not
+              overwritten.
+            </p>
             <button
               type="button"
-              onClick={addCustomExercise}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10"
+              onClick={() => setSavedAttempt((n) => n + 1)}
+              className="min-h-11 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-800"
             >
-              <Plus className="h-3.5 w-3.5" aria-hidden />
-              Add exercise
+              Retry
             </button>
-          )}
-        </div>
+          </div>
+        )}
         {entries.length === 0 ? (
           <div className="card text-sm text-slate-500 dark:text-slate-400">
             No exercises selected. Add exercises below or save the session summary directly.
           </div>
         ) : (
           entries.map((entry, index) => (
-            <div key={activeRoutine ? `${activeRoutine.day}-${entry.name}-${index}` : `custom-${index}`} className="card">
+            <div key={`${entry.fromRoutine ? 'routine' : 'custom'}-${index}`} className="card">
               <div className="mb-2 flex items-baseline justify-between gap-2">
-                {activeRoutine ? (
+                {entry.fromRoutine ? (
                   <>
                     <span className="text-sm font-semibold">{entry.name}</span>
                     {entry.targetSets != null && entry.targetReps != null && (
@@ -540,7 +606,7 @@ export default function LogTraining() {
 
       {(error || saveError) && <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{error ?? saveError}</p>}
 
-      <button type="submit" disabled={saving || loading} className="btn-primary">
+      <button type="submit" disabled={saving || loading || !savedReady} className="btn-primary">
         {saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
         Save training
       </button>
