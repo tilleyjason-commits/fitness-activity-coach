@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { addDays, format, startOfWeek, subDays } from 'date-fns';
@@ -427,6 +427,30 @@ describe('dismissing on Progress persists across reloads (blocker: dismiss does 
       await openPreviousWeekSettled(user);
       expect(await screen.findByText(/Protein at 62g/i)).toBeInTheDocument();
     });
+  });
+
+  it('a dismissal that fails to save brings the card back with a plain error', async () => {
+    db.getLogsBetween.mockImplementation(async (_uid: string, start: string) =>
+      start === format(currentWeekStart, 'yyyy-MM-dd')
+        ? [makeLog(todayIso, { daily_protein_g: 62, daily_calories: 600 })]
+        : [],
+    );
+    fakeRecommendationsTable([]);
+    db.dismissLiveRecommendation.mockRejectedValue(new Error('new row violates row-level security policy'));
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const user = userEvent.setup();
+    renderProgress();
+    await screen.findByText(/Protein at 62g/i);
+    const card = screen.getByText(/Protein at 62g/i).closest('.card') ?? document.body;
+    const dismiss = within(card as HTMLElement).getByRole('button', { name: /dismiss recommendation/i });
+    await user.click(dismiss);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/could not dismiss/i);
+    expect(alert).not.toHaveTextContent(/row-level security/i);
+    expect(await screen.findByText(/Protein at 62g/i)).toBeInTheDocument();
+    expect(consoleError).toHaveBeenCalled();
+    consoleError.mockRestore();
   });
 });
 
