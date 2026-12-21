@@ -54,13 +54,46 @@ export function isSessionAuthError(error: unknown): boolean {
  *   Keep it queued and retry automatically.
  * - session: the session is missing, expired or belongs to another account.
  *   Keep it queued; it syncs once the owner signs in again.
+ * - temporary: the server answered but was busy or failing (408, 429, 5xx,
+ *   statement timeout). Handled exactly like network: queued, retried
+ *   automatically.
  * - rejected: the server answered and refused the change (RLS, constraint,
  *   deleted parent, ...). Keep it queued but never retry it automatically.
  */
-export type SaveFailureKind = 'network' | 'session' | 'rejected';
+export type SaveFailureKind = 'network' | 'session' | 'temporary' | 'rejected';
 
 /** Sanitized reason for a rejected change. Stored on queue items; never raw text. */
 export type RejectReason = 'not-owned' | 'permission' | 'constraint' | 'not-found' | 'server';
+
+/** Postgres query_canceled, raised for statement_timeout. */
+const STATEMENT_TIMEOUT_CODE = '57014';
+
+/** HTTP status db.ts attaches to a failed request's Error, when it has one. */
+export function httpStatusOf(error: unknown): number | undefined {
+  if (!error || typeof error !== 'object' || !('status' in error)) return undefined;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === 'number' && Number.isFinite(status) && status > 0 ? status : undefined;
+}
+
+/** PostgREST / Postgres error code db.ts attaches to a failed request's Error. */
+export function errorCodeOf(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object' || !('code' in error)) return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' && code !== '' ? code : undefined;
+}
+
+/**
+ * The server answered, but only to say it is busy or failing right now: a
+ * request timeout, rate limit, any 5xx (gateway pages, empty 502s) or a
+ * statement timeout. Errors without a status (plain strings, older queue
+ * items) are never temporary.
+ */
+export function isTemporaryServerError(error: unknown): boolean {
+  if (errorCodeOf(error) === STATEMENT_TIMEOUT_CODE) return true;
+  const status = httpStatusOf(error);
+  if (status === undefined) return false;
+  return status === 408 || status === 429 || status >= 500;
+}
 
 export function classifySaveError(error: unknown): SaveFailureKind {
   // A browser that knows it is offline can't refresh a session either, so
@@ -68,6 +101,7 @@ export function classifySaveError(error: unknown): SaveFailureKind {
   if (isBrowserOffline()) return 'network';
   if (isSessionAuthError(error)) return 'session';
   if (isOfflineOrNetworkError(error)) return 'network';
+  if (isTemporaryServerError(error)) return 'temporary';
   return 'rejected';
 }
 
@@ -118,7 +152,7 @@ export function friendlyErrorMessage(
     case 'save-queued':
       return offline
         ? 'Offline — saved on this device, will sync when you’re back online.'
-        : 'Saved on this device — couldn’t reach the server, will sync automatically.';
+        : 'Saved on this device — the server couldn’t be reached or is busy. It will sync automatically.';
     case 'load':
       return isBrowserOffline()
         ? 'You’re offline. Check your connection and try again.'
