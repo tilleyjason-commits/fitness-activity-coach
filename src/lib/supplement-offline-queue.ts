@@ -10,6 +10,7 @@
  */
 
 import { withWriteLock } from './offline-write-lock';
+import { classifySaveError, rejectReasonFor, type RejectReason } from './user-errors';
 
 const QUEUE_KEY_PREFIX = 'fac-supplement-offline-queue-v1';
 const QUARANTINE_KEY = 'fac-supplement-offline-queue-quarantine-v1';
@@ -25,6 +26,33 @@ export interface QueuedSupplementToggle {
   enqueuedAt: string;
   lastError?: string;
   attempts: number;
+  /**
+   * 'rejected' when the server answered and refused the change. Rejected items
+   * stay on the device but are only retried by an explicit user Retry.
+   * Missing (older entries) means pending.
+   */
+  status?: 'pending' | 'rejected';
+  /** Sanitized reason code for a rejected item; never raw server text. */
+  rejectReason?: RejectReason;
+}
+
+export interface SupplementFlushOptions {
+  /** The one rejected toggle the user explicitly asked to retry. */
+  retryRejected?: { date: string; supplementId: string };
+}
+
+/** Queue fields recording why the last attempt failed. */
+function failureFields(error: unknown, fallback: string) {
+  const kind = classifySaveError(error);
+  return {
+    lastError: error instanceof Error ? error.message : fallback,
+    status: kind === 'rejected' ? ('rejected' as const) : ('pending' as const),
+    rejectReason: kind === 'rejected' ? rejectReasonFor(error) : undefined,
+  };
+}
+
+export function isRejectedSupplementToggle(item: QueuedSupplementToggle): boolean {
+  return item.status === 'rejected';
 }
 
 function queueKeyFor(userId: string): string {
@@ -78,6 +106,7 @@ export function enqueueSupplementToggle(
   supplementId: string,
   taken: boolean,
   errorMessage?: string,
+  failure?: Pick<QueuedSupplementToggle, 'status' | 'rejectReason'>,
 ): QueuedSupplementToggle {
   const queue = readQueue(userId).filter(
     (item) => !(item.date === date && item.supplementId === supplementId),
@@ -91,6 +120,9 @@ export function enqueueSupplementToggle(
     enqueuedAt: new Date().toISOString(),
     lastError: errorMessage,
     attempts: 0,
+    ...(failure?.status === 'rejected'
+      ? { status: 'rejected' as const, rejectReason: failure.rejectReason ?? 'server' }
+      : {}),
   };
   queue.push(entry);
   writeQueue(userId, queue);
@@ -127,17 +159,42 @@ function removeById(userId: string, id: string): void {
   );
 }
 
-function recordFailure(userId: string, id: string, lastError: string): void {
+/**
+ * Discard one queued toggle by id (the user chose to drop a change the server
+ * rejected). Other queued toggles are untouched.
+ */
+export function discardQueuedSupplementToggle(userId: string, id: string): void {
+  removeById(userId, id);
+}
+
+function recordFailure(userId: string, id: string, error: unknown, fallback: string): void {
+  const fields = failureFields(error, fallback);
   writeQueue(
     userId,
-    readQueue(userId).map((item) =>
-      item.id === id ? { ...item, attempts: item.attempts + 1, lastError } : item,
-    ),
+    readQueue(userId).map((item) => {
+      if (item.id !== id) return item;
+      const next: QueuedSupplementToggle = { ...item, attempts: item.attempts + 1, ...fields };
+      if (!fields.rejectReason) delete next.rejectReason;
+      return next;
+    }),
   );
 }
 
 function toggleLockKey(userId: string, date: string, supplementId: string): string {
   return `supplement:${userId}:${date}:${supplementId}`;
+}
+
+/**
+ * Run `task` only when no save for this toggle is in flight in this browser
+ * context (used by Discard so an in-flight attempt can't land afterwards).
+ */
+export function runExclusiveSupplementToggle<T>(
+  userId: string,
+  date: string,
+  supplementId: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  return withWriteLock(toggleLockKey(userId, date, supplementId), task);
 }
 
 function queuedForKey(
@@ -162,11 +219,16 @@ async function flushKeyWhileLocked(
   date: string,
   supplementId: string,
   save: (supplementId: string, date: string, taken: boolean) => Promise<void>,
+  allowRejected = false,
 ): Promise<{ flushed: number; error: string | null }> {
   let flushed = 0;
+  // A rejected toggle is only sent again on an explicit user Retry, once.
+  let retryRejected = allowRejected;
   for (let attempt = 0; attempt < MAX_SAME_KEY_DRAIN; attempt += 1) {
     const current = queuedForKey(userId, date, supplementId);
     if (!current) return { flushed, error: null };
+    if (isRejectedSupplementToggle(current) && !retryRejected) return { flushed, error: null };
+    retryRejected = false;
     const sentId = current.id;
     const sentTaken = current.taken;
     try {
@@ -174,7 +236,9 @@ async function flushKeyWhileLocked(
     } catch (error) {
       const message = errorText(error, 'Offline sync failed');
       const after = readQueue(userId).find((item) => item.id === sentId);
-      if (after && after.taken === sentTaken) recordFailure(userId, sentId, message);
+      if (after && after.taken === sentTaken) {
+        recordFailure(userId, sentId, error, 'Offline sync failed');
+      }
       return { flushed, error: message };
     }
     const after = readQueue(userId).find((item) => item.id === sentId);
@@ -192,10 +256,13 @@ async function flushKeyWhileLocked(
  * before each item and removes only the sent revision by id. A newer toggle
  * queued while a write is in flight stays and is written before the lock
  * releases, unless the save fails. Mismatched userIds are quarantined.
+ * Toggles the server rejected are skipped unless `options.retryRejected`
+ * names that toggle (an explicit user Retry).
  */
 export async function flushSupplementToggleQueue(
   userId: string,
   save: (supplementId: string, date: string, taken: boolean) => Promise<void>,
+  options: SupplementFlushOptions = {},
 ): Promise<{
   flushed: number;
   remaining: number;
@@ -226,8 +293,11 @@ export async function flushSupplementToggleQueue(
     const key = `${item.date}:${item.supplementId}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    const allowRejected =
+      options.retryRejected?.date === item.date &&
+      options.retryRejected.supplementId === item.supplementId;
     const result = await withWriteLock(toggleLockKey(userId, item.date, item.supplementId), () =>
-      flushKeyWhileLocked(userId, item.date, item.supplementId, save),
+      flushKeyWhileLocked(userId, item.date, item.supplementId, save, allowRejected),
     );
     flushed += result.flushed;
     if (result.flushed > 0) flushedDates.add(item.date);
@@ -269,13 +339,8 @@ export async function saveSupplementToggleWithOfflineQueue(
         after != null &&
         (!before || after.id !== before.id || after.taken !== before.taken);
       if (!replacedDuringFlight) {
-        enqueueSupplementToggle(
-          userId,
-          date,
-          supplementId,
-          taken,
-          errorText(error, 'Supplement save failed'),
-        );
+        const fields = failureFields(error, 'Supplement save failed');
+        enqueueSupplementToggle(userId, date, supplementId, taken, fields.lastError, fields);
       }
       throw error;
     }

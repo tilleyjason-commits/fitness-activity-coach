@@ -3,6 +3,7 @@ import {
   applyQueuedSupplementToggles,
   clearSupplementToggleQueue,
   dequeueSupplementToggle,
+  discardQueuedSupplementToggle,
   enqueueSupplementToggle,
   flushSupplementToggleQueue,
   getPendingSupplementToggles,
@@ -250,6 +251,58 @@ describe('supplement offline queue', () => {
       DATE,
     );
     expect(merged).toEqual(new Set(['supp-2', 'supp-4']));
+  });
+});
+
+describe('supplement queue failure classification (server rejections)', () => {
+  const NOT_OWNED = new Error(
+    'Supplement save failed (set_supplement_taken): supplement not owned by caller',
+  );
+
+  it('marks a server rejection as rejected with a sanitized reason; network stays pending', async () => {
+    await expect(
+      saveSupplementToggleWithOfflineQueue(USER_A, DATE, 'supp-1', true, vi.fn().mockRejectedValue(NOT_OWNED)),
+    ).rejects.toThrow();
+    await expect(
+      saveSupplementToggleWithOfflineQueue(
+        USER_A, DATE, 'supp-2', true,
+        vi.fn().mockRejectedValue(new TypeError('Failed to fetch')),
+      ),
+    ).rejects.toThrow();
+    const byId = Object.fromEntries(
+      getPendingSupplementToggles(USER_A).map((item) => [item.supplementId, item]),
+    );
+    expect(byId['supp-1'].status).toBe('rejected');
+    expect(byId['supp-1'].rejectReason).toBe('not-owned');
+    expect(byId['supp-2'].status).not.toBe('rejected');
+  });
+
+  it('automatic flushes skip a rejected toggle; an explicit retry attempts it', async () => {
+    await expect(
+      saveSupplementToggleWithOfflineQueue(USER_A, DATE, 'supp-1', true, vi.fn().mockRejectedValue(NOT_OWNED)),
+    ).rejects.toThrow();
+    const save = vi.fn().mockResolvedValue(undefined);
+
+    const automatic = await flushSupplementToggleQueue(USER_A, save);
+    expect(save).not.toHaveBeenCalled();
+    expect(automatic.remaining).toBe(1);
+
+    await flushSupplementToggleQueue(USER_A, save, {
+      retryRejected: { date: DATE, supplementId: 'supp-1' },
+    });
+    expect(save).toHaveBeenCalledWith('supp-1', DATE, true);
+    expect(getPendingSupplementToggles(USER_A)).toEqual([]);
+  });
+
+  it('discard removes exactly that toggle by id', async () => {
+    await expect(
+      saveSupplementToggleWithOfflineQueue(USER_A, DATE, 'supp-1', true, vi.fn().mockRejectedValue(NOT_OWNED)),
+    ).rejects.toThrow();
+    enqueueSupplementToggle(USER_A, DATE, 'supp-2', true, 'TypeError: Failed to fetch');
+    const rejected = getPendingSupplementToggles(USER_A).find((item) => item.supplementId === 'supp-1');
+
+    discardQueuedSupplementToggle(USER_A, rejected!.id);
+    expect(getPendingSupplementToggles(USER_A).map((item) => item.supplementId)).toEqual(['supp-2']);
   });
 });
 

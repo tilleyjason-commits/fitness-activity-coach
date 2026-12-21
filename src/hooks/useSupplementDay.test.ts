@@ -136,6 +136,7 @@ describe('useSupplementDay', () => {
     expect(result.current.takenIds.has('s2')).toBe(true);
     expect(result.current.pendingIds.get('s2')).toEqual({
       taken: true,
+      rejected: false,
       message: expect.stringMatching(/saved on this device.*will sync/i),
     });
     expect(result.current.pendingIds.get('s2')?.message).not.toMatch(

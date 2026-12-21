@@ -43,6 +43,40 @@ export function isSessionAuthError(error: unknown): boolean {
   return SESSION_ERROR_PATTERN.test(extractRawMessage(error));
 }
 
+/**
+ * How a failed save should be handled:
+ * - network: the request never got a server answer (offline, fetch failure).
+ *   Keep it queued and retry automatically.
+ * - session: the session is missing, expired or belongs to another account.
+ *   Keep it queued; it syncs once the owner signs in again.
+ * - rejected: the server answered and refused the change (RLS, constraint,
+ *   deleted parent, ...). Keep it queued but never retry it automatically.
+ */
+export type SaveFailureKind = 'network' | 'session' | 'rejected';
+
+/** Sanitized reason for a rejected change. Stored on queue items; never raw text. */
+export type RejectReason = 'not-owned' | 'permission' | 'constraint' | 'not-found' | 'server';
+
+export function classifySaveError(error: unknown): SaveFailureKind {
+  // A browser that knows it is offline can't refresh a session either, so
+  // treat everything as a connectivity problem until it is back online.
+  if (isBrowserOffline()) return 'network';
+  if (isSessionAuthError(error)) return 'session';
+  if (isOfflineOrNetworkError(error)) return 'network';
+  return 'rejected';
+}
+
+export function rejectReasonFor(error: unknown): RejectReason {
+  const raw = extractRawMessage(error);
+  if (/not owned/i.test(raw)) return 'not-owned';
+  if (/permission denied|row-level security|\brls\b/i.test(raw)) return 'permission';
+  if (/violates|duplicate key|constraint/i.test(raw)) return 'constraint';
+  if (/not found|does not exist|no rows/i.test(raw)) return 'not-found';
+  return 'server';
+}
+
+export const REJECTED_CHANGE_MESSAGE = 'The server didn’t accept this change. Try again or discard it.';
+
 export function looksTechnicalError(error: unknown): boolean {
   const raw = extractRawMessage(error);
   if (!raw) return true;

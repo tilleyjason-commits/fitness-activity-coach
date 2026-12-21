@@ -18,12 +18,15 @@ import {
 } from '~/lib/db';
 import {
   dequeueMealSave,
+  discardQueuedMealSave,
   flushMealSaveQueue,
   getPendingMealSaves,
   hasPendingMealSaves,
+  isRejectedMealSave,
   overlayQueuedMeals,
   runExclusiveMealSlot,
   saveMealWithOfflineQueue,
+  type MealFlushOptions,
   type QueuedMealSave,
 } from '~/lib/meal-offline-queue';
 import { MEAL_SLOTS, getMealSlotTimes, resolveMealTiming, resolveTargets } from '~/lib/constants';
@@ -34,6 +37,7 @@ import {
   type MealFavorite,
 } from '~/lib/meal-favorites';
 import {
+  REJECTED_CHANGE_MESSAGE,
   friendlyErrorMessage,
   isBrowserOffline,
   logTechnicalError,
@@ -268,7 +272,7 @@ export default function MacroTrackerPage() {
   );
 
   const triggerFlush = useCallback(
-    async (force = false): Promise<void> => {
+    async (force = false, options: MealFlushOptions = {}): Promise<void> => {
       const scopeUser = activeUserRef.current;
       if (!scopeUser || !hasPendingMealSaves(scopeUser)) return;
       if (!force && isBrowserOffline()) return;
@@ -277,7 +281,7 @@ export default function MacroTrackerPage() {
       const boundSave = (dlId: string, slot: MealSlot, input: MealSaveInput) =>
         saveMeal(dlId, slot, input, scopeUser);
 
-      const result = await flushMealSaveQueue(scopeUser, ensureId, boundSave);
+      const result = await flushMealSaveQueue(scopeUser, ensureId, boundSave, options);
       if (activeUserRef.current !== scopeUser) return;
 
       const currentDate = activeDateRef.current;
@@ -424,6 +428,36 @@ export default function MacroTrackerPage() {
     if (deletedOnServer && resolvedDailyLogId && activeDateRef.current === scopeDate) {
       await Promise.all([loadMeals(resolvedDailyLogId, { silent: true }), reload({ silent: true })]);
     }
+  }
+
+  /**
+   * Drop a queued change the server rejected (by id, so a newer edit queued
+   * meanwhile survives), then show what the server really has for the slot.
+   */
+  async function handleDiscard(slot: MealSlot): Promise<void> {
+    const scopeUser = userId;
+    const scopeDate = date;
+    if (!scopeUser) return;
+    const item = getPendingMealSaves(scopeUser).find(
+      (queued) => queued.date === scopeDate && queued.slot === slot,
+    );
+    if (!item) return;
+
+    mealsGenRef.current += 1;
+    await runExclusiveMealSlot(scopeUser, scopeDate, slot, async () => {
+      discardQueuedMealSave(scopeUser, item.id);
+    });
+    if (activeUserRef.current !== scopeUser) return;
+    setPendingMeals(getPendingMealSaves(scopeUser));
+    if (activeDateRef.current !== scopeDate) return;
+
+    const row = await reload({ silent: true });
+    if (activeUserRef.current !== scopeUser || activeDateRef.current !== scopeDate) return;
+    const refreshedId =
+      row && row.user_id === scopeUser && row.log_date === scopeDate
+        ? row.id
+        : currentDailyLogIdFor(scopeUser, scopeDate);
+    await loadMeals(refreshedId, { silent: true });
   }
 
   async function handleRetryLoad() {
@@ -584,12 +618,19 @@ export default function MacroTrackerPage() {
             const slotFavorites = favoritesBySlot[slot] ?? [];
             const label = mealLog ? mealLabel(mealLog, slotFoods) : null;
             const queued = pendingBySlot.get(slot);
-            const pendingSync = queued
-              ? {
-                  message: friendlyErrorMessage(queued.lastError ?? 'offline', 'save-queued'),
-                  onRetry: () => void triggerFlush(true),
-                }
-              : null;
+            const pendingSync = !queued
+              ? null
+              : isRejectedMealSave(queued)
+                ? {
+                    rejected: true,
+                    message: REJECTED_CHANGE_MESSAGE,
+                    onRetry: () => void triggerFlush(true, { retryRejected: { date, slot } }),
+                    onDiscard: () => void handleDiscard(slot),
+                  }
+                : {
+                    message: friendlyErrorMessage(queued.lastError ?? 'offline', 'save-queued'),
+                    onRetry: () => void triggerFlush(true),
+                  };
             return (
               <MealCard
                 key={`${user?.id}-${date}-${slot}`}

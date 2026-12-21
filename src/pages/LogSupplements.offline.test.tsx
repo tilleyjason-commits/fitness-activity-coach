@@ -174,3 +174,84 @@ describe('LogSupplements offline queue & friendly errors (Issue #14)', () => {
     expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
   });
 });
+
+describe('LogSupplements server rejections (not connectivity problems)', () => {
+  const QUEUE_KEY = `fac-supplement-offline-queue-v1:${USER}`;
+  const NOT_OWNED = new Error(
+    'Supplement save failed (set_supplement_taken): supplement not owned by caller',
+  );
+
+  function queued() {
+    const raw = localStorage.getItem(QUEUE_KEY);
+    return raw ? (JSON.parse(raw) as { supplementId: string; status?: string }[]) : [];
+  }
+
+  async function toggleFishOilRejected(user: ReturnType<typeof userEvent.setup>) {
+    db.setSupplementTaken.mockRejectedValue(NOT_OWNED);
+    renderPage();
+    const fishOil = await screen.findByRole('switch', { name: /Fish Oil/ });
+    await user.click(fishOil);
+    await waitFor(() => expect(queued()).toHaveLength(1));
+    return fishOil;
+  }
+
+  it('keeps the toggle on the device and says plainly the server did not accept it', async () => {
+    const user = userEvent.setup();
+    await toggleFishOilRejected(user);
+
+    const notice = await screen.findByRole('alert');
+    expect(notice).toHaveTextContent(/server didn.t accept this change/i);
+    expect(notice).not.toHaveTextContent(/will sync|connection|offline|couldn.t reach/i);
+    expect(notice).not.toHaveTextContent(/not owned|set_supplement_taken/i);
+    expect(screen.getByRole('button', { name: /^Retry$/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Discard$/ })).toBeInTheDocument();
+    expect(screen.queryByText(/^Saved$/)).toBeNull();
+    expect(queued()[0].status).toBe('rejected');
+  });
+
+  it('does not auto-retry a rejected toggle on focus, online or tab resume', async () => {
+    const user = userEvent.setup();
+    await toggleFishOilRejected(user);
+    const calls = db.setSupplementTaken.mock.calls.length;
+
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('online'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(db.setSupplementTaken.mock.calls.length).toBe(calls);
+    expect(queued()).toHaveLength(1);
+  });
+
+  it('Retry makes a new save attempt for a rejected toggle', async () => {
+    const user = userEvent.setup();
+    await toggleFishOilRejected(user);
+    const calls = db.setSupplementTaken.mock.calls.length;
+    db.setSupplementTaken.mockResolvedValue(undefined);
+
+    await user.click(screen.getByRole('button', { name: /^Retry$/ }));
+
+    await waitFor(() => expect(db.setSupplementTaken.mock.calls.length).toBe(calls + 1));
+    expect(db.setSupplementTaken).toHaveBeenLastCalledWith('supp-2', TODAY, true, USER);
+    await waitFor(() => expect(queued()).toHaveLength(0));
+  });
+
+  it('Discard removes the rejected toggle and reloads it from the server', async () => {
+    const user = userEvent.setup();
+    const fishOil = await toggleFishOilRejected(user);
+    expect(fishOil).toHaveAttribute('aria-checked', 'true');
+    const reads = db.getSupplementLogs.mock.calls.length;
+
+    await user.click(screen.getByRole('button', { name: /^Discard$/ }));
+
+    await waitFor(() => expect(queued()).toHaveLength(0));
+    await waitFor(() => expect(db.getSupplementLogs.mock.calls.length).toBeGreaterThan(reads));
+    await waitFor(() =>
+      expect(screen.getByRole('switch', { name: /Fish Oil/ })).toHaveAttribute('aria-checked', 'false'),
+    );
+    expect(screen.queryByText(/server didn.t accept/i)).toBeNull();
+  });
+});

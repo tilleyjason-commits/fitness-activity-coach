@@ -1,7 +1,7 @@
 ﻿import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { addDays, format, parseISO } from 'date-fns';
-import { AlertTriangle, Check, ChevronLeft, ChevronRight, CloudOff, Loader2, Pill, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, CloudOff, Loader2, Pill, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
 import { useSupplements } from '~/hooks/useSupplements';
 import { useSupplementDay } from '~/hooks/useSupplementDay';
 import { doseSummary } from '~/lib/supplements';
@@ -128,7 +128,36 @@ export default function LogSupplements() {
                     )
                   }
                 />
-                {itemPending && !itemError && (
+                {itemPending?.rejected && !itemError && (
+                  <div
+                    role="alert"
+                    className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-300 bg-red-50 px-3 py-2 dark:border-red-500/40 dark:bg-red-900/20"
+                  >
+                    <span className="flex items-center gap-1.5 text-xs text-red-600 dark:text-red-400">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                      {itemPending.message}
+                    </span>
+                    <span className="flex shrink-0 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void day.retryItem(supplement.id)}
+                        className="flex items-center gap-1 rounded-lg bg-red-100 px-2.5 py-1 text-xs font-semibold text-red-700 transition-colors hover:bg-red-200 dark:bg-red-900/40 dark:text-red-300 dark:hover:bg-red-900/60"
+                      >
+                        <RefreshCw className="h-3 w-3" aria-hidden />
+                        Retry
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void day.discardItem(supplement.id)}
+                        className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 dark:text-red-300 dark:hover:bg-red-900/40"
+                      >
+                        <X className="h-3 w-3" aria-hidden />
+                        Discard
+                      </button>
+                    </span>
+                  </div>
+                )}
+                {itemPending && !itemPending.rejected && !itemError && (
                   <div
                     role="status"
                     className="mt-1 flex items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200"

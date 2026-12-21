@@ -3,13 +3,18 @@ import { useAuth } from '~/context/AuthContext';
 import { getSupplementLogs, setSupplementTaken } from '~/lib/db';
 import {
   applyQueuedSupplementToggles,
+  discardQueuedSupplementToggle,
   flushSupplementToggleQueue,
   getPendingSupplementToggles,
   hasPendingSupplementToggles,
+  isRejectedSupplementToggle,
+  runExclusiveSupplementToggle,
   saveSupplementToggleWithOfflineQueue,
   type QueuedSupplementToggle,
+  type SupplementFlushOptions,
 } from '~/lib/supplement-offline-queue';
 import {
+  REJECTED_CHANGE_MESSAGE,
   friendlyErrorMessage,
   isBrowserOffline,
   logTechnicalError,
@@ -25,6 +30,8 @@ export interface SupplementPendingSync {
   /** Target state queued on this device awaiting sync. */
   taken: boolean;
   message: string;
+  /** The server refused this toggle: offer Retry/Discard, never auto-retry. */
+  rejected: boolean;
 }
 
 export interface UseSupplementDayResult {
@@ -44,6 +51,10 @@ export interface UseSupplementDayResult {
   toggle: (supplementId: string, taken: boolean) => Promise<boolean>;
   /** Trigger an explicit sync attempt for pending queued toggles. */
   retrySync: () => Promise<void>;
+  /** Explicitly retry one toggle the server rejected (the only way it is retried). */
+  retryItem: (supplementId: string) => Promise<void>;
+  /** Drop one rejected toggle from the device and reload the real state. */
+  discardItem: (supplementId: string) => Promise<void>;
   reload: () => Promise<void>;
 }
 
@@ -54,9 +65,13 @@ function buildPendingMap(
   const map = new Map<string, SupplementPendingSync>();
   for (const item of pending) {
     if (item.date !== date) continue;
+    const rejected = isRejectedSupplementToggle(item);
     map.set(item.supplementId, {
       taken: item.taken,
-      message: friendlyErrorMessage(item.lastError ?? 'offline', 'save-queued'),
+      rejected,
+      message: rejected
+        ? REJECTED_CHANGE_MESSAGE
+        : friendlyErrorMessage(item.lastError ?? 'offline', 'save-queued'),
     });
   }
   return map;
@@ -149,13 +164,15 @@ export function useSupplementDay(date: string): UseSupplementDayResult {
   }, [userId, date]);
 
   const flushPending = useCallback(
-    async (force = false): Promise<void> => {
+    async (force = false, options: SupplementFlushOptions = {}): Promise<void> => {
       const scopeUser = activeContext.current.userId;
       if (!scopeUser || !hasPendingSupplementToggles(scopeUser)) return;
       if (!force && isBrowserOffline()) return;
 
-      const result = await flushSupplementToggleQueue(scopeUser, (id, d, taken) =>
-        setSupplementTaken(id, d, taken, scopeUser),
+      const result = await flushSupplementToggleQueue(
+        scopeUser,
+        (id, d, taken) => setSupplementTaken(id, d, taken, scopeUser),
+        options,
       );
       if (activeContext.current.userId !== scopeUser) return;
 
@@ -335,6 +352,41 @@ export function useSupplementDay(date: string): UseSupplementDayResult {
     await flushPending(true);
   }, [flushPending]);
 
+  const retryItem = useCallback(
+    async (supplementId: string) => {
+      setSyncMessage(null);
+      await flushPending(true, {
+        retryRejected: { date: activeContext.current.date, supplementId },
+      });
+    },
+    [flushPending],
+  );
+
+  const discardItem = useCallback(
+    async (supplementId: string) => {
+      const scopeUser = activeContext.current.userId;
+      const scopeDate = activeContext.current.date;
+      if (!scopeUser) return;
+      const item = getPendingSupplementToggles(scopeUser).find(
+        (queued) => queued.date === scopeDate && queued.supplementId === supplementId,
+      );
+      if (!item) return;
+      setSyncMessage(null);
+      // Remove by id under the toggle lock so an in-flight attempt can't land
+      // afterwards and a newer toggle queued meanwhile survives.
+      await runExclusiveSupplementToggle(scopeUser, scopeDate, supplementId, async () => {
+        discardQueuedSupplementToggle(scopeUser, item.id);
+      });
+      if (activeContext.current.userId !== scopeUser || activeContext.current.date !== scopeDate) {
+        return;
+      }
+      syncPendingStateForCurrent(scopeUser, scopeDate);
+      // Show the server's real state for this toggle.
+      await reload(true);
+    },
+    [reload, syncPendingStateForCurrent],
+  );
+
   const reloadExplicit = useCallback(async () => {
     await reload(false);
   }, [reload]);
@@ -349,6 +401,8 @@ export function useSupplementDay(date: string): UseSupplementDayResult {
     error,
     toggle,
     retrySync,
+    retryItem,
+    discardItem,
     reload: reloadExplicit,
   };
 }

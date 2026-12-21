@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Clock, CloudOff, ImagePlus, Loader2, Pencil, Plus, RefreshCw, Sparkles, Star, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Camera, Clock, CloudOff, ImagePlus, Loader2, Pencil, Plus, RefreshCw, Sparkles, Star, Trash2, X } from 'lucide-react';
 import { MEAL_SLOT_ICONS, MEAL_SLOT_LABELS, MEAL_SLOT_TIMES } from '~/lib/constants';
 import { toHHMM } from '~/lib/evaluate';
 import { friendlyErrorMessage, looksTechnicalError } from '~/lib/user-errors';
@@ -68,8 +68,17 @@ interface MealCardProps {
   /** True when the currently saved meal is already in favorites. */
   isFavorited?: boolean;
   onToggleFavorite?: () => void;
-  /** Present when this slot's latest edit is saved on-device awaiting sync. */
-  pendingSync?: { message: string; onRetry?: () => void } | null;
+  /**
+   * Present when this slot's latest edit is saved on-device awaiting sync.
+   * `rejected` means the server refused it: show Retry and Discard, never
+   * "will sync" copy.
+   */
+  pendingSync?: {
+    message: string;
+    onRetry?: () => void;
+    onDiscard?: () => void;
+    rejected?: boolean;
+  } | null;
 }
 
 function toDraft(food: MealFood): FoodDraft {
@@ -572,7 +581,39 @@ export function MealCard({
             {mealLog.total_calories} cal · P {mealLog.total_protein_g}g · C {mealLog.total_carbs_g}g
             · F {mealLog.total_fat_g}g
           </p>
-          {pendingSync && (
+          {pendingSync?.rejected ? (
+            <div
+              role="alert"
+              className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-300 bg-red-50 px-3 py-2 dark:border-red-500/40 dark:bg-red-900/20"
+            >
+              <span className="flex items-center gap-1.5 text-xs text-red-600 dark:text-red-400">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                {pendingSync.message}
+              </span>
+              <span className="flex shrink-0 gap-1.5">
+                {pendingSync.onRetry && (
+                  <button
+                    type="button"
+                    onClick={pendingSync.onRetry}
+                    className="flex items-center gap-1 rounded-lg bg-red-100 px-2.5 py-1 text-xs font-semibold text-red-700 transition-colors hover:bg-red-200 dark:bg-red-900/40 dark:text-red-300 dark:hover:bg-red-900/60"
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden />
+                    Retry
+                  </button>
+                )}
+                {pendingSync.onDiscard && (
+                  <button
+                    type="button"
+                    onClick={pendingSync.onDiscard}
+                    className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 dark:text-red-300 dark:hover:bg-red-900/40"
+                  >
+                    <X className="h-3 w-3" aria-hidden />
+                    Discard
+                  </button>
+                )}
+              </span>
+            </div>
+          ) : pendingSync && (
             <div
               role="status"
               className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200"

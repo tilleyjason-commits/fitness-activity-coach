@@ -592,3 +592,97 @@ describe('MacroTrackerPage date change after a failed read (wrong-day writes)', 
     await waitFor(() => expect(getPendingMealSaves(USER)).toHaveLength(0));
   });
 });
+
+describe('MacroTrackerPage server rejections (not connectivity problems)', () => {
+  const RLS_REJECTION = new Error(
+    'Meal save failed (save_meal): new row violates row-level security policy for table "meal_logs"',
+  );
+
+  async function saveSnackThatServerRejects(user: ReturnType<typeof userEvent.setup>) {
+    db.saveMeal.mockRejectedValue(RLS_REJECTION);
+    renderMacros();
+    await waitFor(() => expect(db.getMealLogs).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole('region', { name: 'Snack' })).getByRole('button', { name: 'Add Snack' }),
+      ).toBeInTheDocument(),
+    );
+    const snack = screen.getByRole('region', { name: 'Snack' });
+    await user.click(within(snack).getByRole('button', { name: 'Add Snack' }));
+    await user.click(within(snack).getByRole('button', { name: /add food manually/i }));
+    await user.type(within(snack).getByLabelText('Food name'), 'Protein bar');
+    await user.type(within(snack).getByLabelText(/^Cal$/), '200');
+    await user.click(within(snack).getByRole('button', { name: /^Save$/ }));
+    await waitFor(() => expect(getPendingMealSaves(USER)).toHaveLength(1));
+    return snack;
+  }
+
+  it('keeps the meal on the device but says plainly the server did not accept it', async () => {
+    const user = userEvent.setup();
+    const snack = await saveSnackThatServerRejects(user);
+
+    const notice = await within(snack).findByRole('alert');
+    expect(notice).toHaveTextContent(/server didn.t accept this change/i);
+    expect(notice).not.toHaveTextContent(/will sync|connection|offline|couldn.t reach/i);
+    expect(notice).not.toHaveTextContent(/row-level|save_meal|violates/i);
+    expect(within(snack).getByRole('button', { name: /^Retry$/ })).toBeInTheDocument();
+    expect(within(snack).getByRole('button', { name: /^Discard$/ })).toBeInTheDocument();
+    expect(within(snack).getByText(/Protein bar/)).toBeInTheDocument();
+    expect(getPendingMealSaves(USER)[0].status).toBe('rejected');
+  });
+
+  it('does not auto-retry a rejected meal on focus, online or tab resume', async () => {
+    const user = userEvent.setup();
+    await saveSnackThatServerRejects(user);
+    const calls = db.saveMeal.mock.calls.length;
+
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('online'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(db.saveMeal.mock.calls.length).toBe(calls);
+    expect(getPendingMealSaves(USER)).toHaveLength(1);
+  });
+
+  it('Retry makes a new save attempt for a rejected meal', async () => {
+    const user = userEvent.setup();
+    const snack = await saveSnackThatServerRejects(user);
+    const calls = db.saveMeal.mock.calls.length;
+    db.saveMeal.mockResolvedValue(undefined);
+
+    await user.click(within(snack).getByRole('button', { name: /^Retry$/ }));
+
+    await waitFor(() => expect(db.saveMeal.mock.calls.length).toBe(calls + 1));
+    expect(db.saveMeal).toHaveBeenLastCalledWith(
+      DAILY_LOG.id,
+      'snack',
+      expect.objectContaining({ foods: [expect.objectContaining({ food_name: 'Protein bar' })] }),
+      USER,
+    );
+    await waitFor(() => expect(getPendingMealSaves(USER)).toHaveLength(0));
+  });
+
+  it('Discard removes the rejected item and reloads the slot from the server', async () => {
+    const user = userEvent.setup();
+    const snack = await saveSnackThatServerRejects(user);
+    const serverRow = makeServerMealLog('snack', SAMPLE_SNACK);
+    db.getMealLogs.mockResolvedValue([{ ...serverRow, raw_input: 'Server snack' }]);
+    db.getMealFoods.mockResolvedValue(makeServerMealFoods(serverRow.id, SAMPLE_SNACK));
+    const reads = db.getMealLogs.mock.calls.length;
+
+    await user.click(within(snack).getByRole('button', { name: /^Discard$/ }));
+
+    await waitFor(() => expect(getPendingMealSaves(USER)).toHaveLength(0));
+    await waitFor(() => expect(db.getMealLogs.mock.calls.length).toBeGreaterThan(reads));
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole('region', { name: 'Snack' })).getByText(/Server snack/),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/server didn.t accept/i)).toBeNull();
+  });
+});
