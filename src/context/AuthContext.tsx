@@ -4,12 +4,20 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
+import { GLOBAL_SIGNOUT_PARTIAL_NOTICE, setPostLogoutNotice } from '~/lib/account-device-data';
 import { stabilizeSession } from '~/lib/auth-session';
+import {
+  resolvePendingAccountDeletion,
+  resolvePendingDeletionAfterFailedRefresh,
+} from '~/lib/pending-account-deletion';
 import { supabase } from '~/lib/supabase';
+
+export type SignOutScope = 'local' | 'global';
 
 interface AuthContextValue {
   user: User | null;
@@ -26,7 +34,8 @@ interface AuthContextValue {
   /** Returns an error message on failure, null on success. */
   signIn: (email: string, password: string) => Promise<string | null>;
   signUp: (email: string, password: string) => Promise<string | null>;
-  signOut: () => Promise<void>;
+  /** Signs out this device by default (`local`), or all sessions when `global`. */
+  signOut: (scope?: SignOutScope) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -42,6 +51,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [stalled, setStalled] = useState(false);
   const [passwordRecovery, setPasswordRecovery] = useState(LOADED_FROM_RECOVERY_LINK);
+  const sessionRef = useRef<Session | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -57,12 +67,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     supabase.auth
       .getSession()
-      .then(({ data }) => {
+      .then(({ data, error }) => {
         if (!active) return;
+        sessionRef.current = data.session;
         setSession(data.session);
         setLoading(false);
         setStalled(false);
         clearTimeout(fallback);
+        // Finish an account deletion whose RPC response was lost last time.
+        if (data.session) {
+          void resolvePendingAccountDeletion(data.session.user.id)
+            .then((outcome) => {
+              if (outcome === 'cleared' || outcome === 'incomplete') {
+                return supabase.auth.signOut({ scope: 'local' });
+              }
+              return undefined;
+            })
+            .catch(() => {});
+        } else if (error) {
+          resolvePendingDeletionAfterFailedRefresh(error);
+        }
       })
       .catch(() => {
         // getSession rejected: there is no readable session, so this one is a
@@ -75,6 +99,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
 
     const { data: subscription } = supabase.auth.onAuthStateChange((event, next) => {
+      // Updated synchronously (auth-js awaits listeners) so signOut can tell
+      // whether this device's session was cleared before the call returned.
+      const previous = sessionRef.current;
+      sessionRef.current = next;
+      // A dead refresh token after a deletion whose response was lost lands
+      // here. The previous access token can still ask whether the user exists.
+      if (event === 'SIGNED_OUT' && previous?.user?.id) {
+        void resolvePendingAccountDeletion(previous.user.id, previous.access_token).catch(() => {});
+      }
       // The recovery link signs the user in with a one-time session. Flag it so
       // the app sends them to the new-password form instead of the dashboard.
       if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true);
@@ -119,11 +152,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return null;
   }, []);
 
-  const signOut = useCallback(async () => {
+  const signOut = useCallback(async (scope: SignOutScope = 'local') => {
     // Offline queues are stored under a per-user key, so a different account
     // signing in next can never see or flush them. They are intentionally left
     // in place so the same user's unsynced saves are still there on next login.
-    await supabase.auth.signOut();
+    const result = await supabase.auth.signOut({ scope });
+    if (scope === 'global' && result?.error) {
+      // auth-js clears this device's session (emitting SIGNED_OUT) before it
+      // returns most /logout errors, so AuthGuard has already left Settings.
+      // Hand the failure to /login instead of throwing into an unmounted page.
+      if (sessionRef.current === null) {
+        setPostLogoutNotice(GLOBAL_SIGNOUT_PARTIAL_NOTICE, 'warning');
+        return;
+      }
+      throw new Error('Could not log out other devices. Check your connection and try again.');
+    }
   }, []);
 
   const value = useMemo<AuthContextValue>(

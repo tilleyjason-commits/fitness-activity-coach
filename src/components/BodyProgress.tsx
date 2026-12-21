@@ -7,6 +7,7 @@ import {
   listMeasurements,
   listPhotos,
   PHOTO_MAX_BYTES,
+  PHOTO_MAX_SOURCE_BYTES,
   saveMeasurement,
   uploadProgressPhoto,
   validatePhotoFile,
@@ -269,7 +270,7 @@ export function BodyProgress({
             />
           </label>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            JPEG, PNG, or WebP, up to {PHOTO_MAX_BYTES / (1024 * 1024)} MB. Photos are private to your account.
+            JPEG, PNG, or WebP, up to {PHOTO_MAX_SOURCE_BYTES / (1024 * 1024)} MB. Re-saved as JPEG (max 2048 px, up to {PHOTO_MAX_BYTES / (1024 * 1024)} MB) with camera and location metadata removed. Photos are private to your account.
           </p>
           {photoError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{photoError}</p>}
         </div>

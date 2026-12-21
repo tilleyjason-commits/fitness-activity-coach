@@ -1,4 +1,7 @@
 import { supabase } from './supabase';
+import { clearPendingAccountDeletion, markPendingAccountDeletion } from './account-device-data';
+import { lookupAccount } from './pending-account-deletion';
+import { encodeProgressPhoto, PHOTO_MAX_SOURCE_BYTES } from './progress-photo';
 import type { PlanDayDraft, PlanFocus, PlanLevel } from './training-surface';
 
 export interface PlanSummary {
@@ -281,6 +284,7 @@ export async function listPhotos(): Promise<ProgressPhoto[]> {
 
 /** Keep in step with supabase/migrations/025_photo_bucket_limits.sql. */
 export const PHOTO_MAX_BYTES = 10 * 1024 * 1024;
+export { PHOTO_MAX_SOURCE_BYTES };
 export const PHOTO_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
 
 /** Returns a user-facing message when the file must not be uploaded, else null. */
@@ -288,10 +292,58 @@ export function validatePhotoFile(file: Pick<File, 'type' | 'size'>): string | n
   if (!(PHOTO_MIME_TYPES as readonly string[]).includes(file.type)) {
     return 'Choose a JPEG, PNG, or WebP image.';
   }
-  if (file.size > PHOTO_MAX_BYTES) {
-    return `That photo is too large. The limit is ${PHOTO_MAX_BYTES / (1024 * 1024)} MB.`;
+  if (file.size === 0) {
+    return 'This photo has no image data.';
+  }
+  if (file.size > PHOTO_MAX_SOURCE_BYTES) {
+    return `That photo is too large. Choose a photo smaller than ${PHOTO_MAX_SOURCE_BYTES / (1024 * 1024)} MB.`;
   }
   return null;
+}
+
+interface StorageErrorLike {
+  message?: string;
+  statusCode?: string | number;
+  status?: number;
+  code?: string;
+}
+
+function isPermissionError(error: StorageErrorLike): boolean {
+  const message = (error.message ?? '').toLowerCase();
+  const status = String(error.statusCode ?? error.status ?? '');
+  return (
+    message.includes('row-level security') ||
+    message.includes('security policy') ||
+    message.includes('unauthorized') ||
+    message.includes('jwt') ||
+    error.code === '42501' ||
+    status === '401' ||
+    status === '403'
+  );
+}
+
+const PHOTO_SIGN_IN_AGAIN = 'Your session may have expired. Sign in again, then add the photo.';
+
+/** Plain copy for a Storage upload failure; the raw text goes to the console only. */
+function photoUploadErrorMessage(error: StorageErrorLike): string {
+  console.error('Progress photo upload failed', error);
+  const message = (error.message ?? '').toLowerCase();
+  const status = String(error.statusCode ?? error.status ?? '');
+  if (status === '413' || message.includes('maximum allowed size') || message.includes('too large')) {
+    return 'That photo is too large to upload. Choose a smaller photo.';
+  }
+  if (message.includes('mime type') || status === '415') {
+    return 'Choose a JPEG, PNG, or WebP image.';
+  }
+  if (isPermissionError(error)) return PHOTO_SIGN_IN_AGAIN;
+  return 'Could not upload this photo. Check your connection and try again.';
+}
+
+/** Plain copy for a progress_photos insert failure; the raw text goes to the console only. */
+function photoSaveErrorMessage(error: StorageErrorLike): string {
+  console.error('Progress photo save failed', error);
+  if (isPermissionError(error)) return PHOTO_SIGN_IN_AGAIN;
+  return 'Could not save this photo. Check your connection and try again.';
 }
 
 export async function uploadProgressPhoto(
@@ -302,12 +354,13 @@ export async function uploadProgressPhoto(
 ): Promise<void> {
   const invalid = validatePhotoFile(file);
   if (invalid) throw new Error(invalid);
-  const path = `${userId}/${crypto.randomUUID()}-${file.name.replace(/[^\w.]+/g, '-')}`;
-  const { error: uploadError } = await supabase.storage.from('progress-photos').upload(path, file, {
-    contentType: file.type,
+  const prepared = await encodeProgressPhoto(file, PHOTO_MAX_BYTES);
+  const path = `${userId}/${crypto.randomUUID()}.jpg`;
+  const { error: uploadError } = await supabase.storage.from('progress-photos').upload(path, prepared, {
+    contentType: 'image/jpeg',
     upsert: false,
   });
-  if (uploadError) throw new Error(uploadError.message);
+  if (uploadError) throw new Error(photoUploadErrorMessage(uploadError as StorageErrorLike));
   const { error } = await supabase.from('progress_photos').insert({
     user_id: userId,
     taken_on: takenOn,
@@ -317,7 +370,7 @@ export async function uploadProgressPhoto(
   if (error) {
     // Do not leave an orphaned object behind when the row insert fails.
     await supabase.storage.from('progress-photos').remove([path]);
-    throw new Error(error.message);
+    throw new Error(photoSaveErrorMessage(error as StorageErrorLike));
   }
 }
 
@@ -349,7 +402,118 @@ export async function recordOverloadDecision(input: {
   if (error) throw new Error(error.message);
 }
 
-export async function deleteOwnAccount(): Promise<void> {
-  const { error } = await supabase.rpc('delete_own_account');
-  if (error) throw new Error(error.message);
+const STORAGE_LIST_PAGE_SIZE = 100;
+const STORAGE_REMOVE_BATCH_SIZE = 100;
+const MAX_STORAGE_PAGES = 200;
+
+class AccountDeletionError extends Error {}
+
+async function listAllUserPhotoPaths(userId: string): Promise<string[]> {
+  const bucket = supabase.storage.from('progress-photos');
+  const folders = [userId];
+  const paths: string[] = [];
+  let pages = 0;
+
+  while (folders.length > 0) {
+    const folder = folders.shift()!;
+    let offset = 0;
+    while (true) {
+      pages += 1;
+      if (pages > MAX_STORAGE_PAGES) {
+        throw new AccountDeletionError('Could not finish checking your progress photos. Please try again.');
+      }
+      const { data, error } = await bucket.list(folder, {
+        limit: STORAGE_LIST_PAGE_SIZE,
+        offset,
+      });
+      if (error) {
+        throw new AccountDeletionError('Could not remove your progress photos. Check your connection and try again.');
+      }
+      const entries = data ?? [];
+      for (const entry of entries) {
+        if (!entry.name) continue;
+        const fullPath = `${folder}/${entry.name}`;
+        // Supabase Storage represents virtual subfolders with id === null and metadata === null.
+        if (entry.id === null && !entry.metadata) {
+          folders.push(fullPath);
+        } else {
+          paths.push(fullPath);
+        }
+      }
+      if (entries.length < STORAGE_LIST_PAGE_SIZE) break;
+      offset += STORAGE_LIST_PAGE_SIZE;
+    }
+  }
+
+  return paths;
+}
+
+export async function deleteOwnAccount(userId?: string): Promise<void> {
+  try {
+    let uid = userId;
+    if (!uid) {
+      const { data } = await supabase.auth.getSession();
+      uid = data.session?.user?.id;
+    }
+    if (!uid) {
+      throw new AccountDeletionError('Your session expired. Please sign in again to delete your account.');
+    }
+
+    const bucket = supabase.storage.from('progress-photos');
+    const paths = await listAllUserPhotoPaths(uid);
+    for (let i = 0; i < paths.length; i += STORAGE_REMOVE_BATCH_SIZE) {
+      const batch = paths.slice(i, i + STORAGE_REMOVE_BATCH_SIZE);
+      const { error: removeError } = await bucket.remove(batch);
+      if (removeError) {
+        throw new AccountDeletionError('Could not remove your progress photos. Please try again.');
+      }
+    }
+
+    if (paths.length > 0) {
+      const { data: remaining, error: verifyError } = await bucket.list(uid, {
+        limit: 1,
+        offset: 0,
+      });
+      if (verifyError || (remaining ?? []).length > 0) {
+        throw new AccountDeletionError('Some progress photos could not be removed yet. Please try again.');
+      }
+    }
+
+    // Persist the intent first: if the RPC commits but its response is lost,
+    // the next SIGNED_OUT or app start can still clean this device.
+    markPendingAccountDeletion(uid);
+
+    let rpcError: { code?: string | null; message?: string | null } | null = null;
+    let transportFailure = false;
+    try {
+      const { error } = await supabase.rpc('delete_own_account');
+      rpcError = error;
+      // PostgREST reports fetch failures as an error with an empty code.
+      transportFailure = Boolean(error) && !error?.code;
+    } catch {
+      transportFailure = true;
+    }
+
+    if (transportFailure) {
+      const lookup = await lookupAccount();
+      if (lookup.status === 'gone') return; // The deletion committed; only the response was lost.
+      if (lookup.status === 'exists' && lookup.userId === uid) clearPendingAccountDeletion(uid);
+      throw new AccountDeletionError('Could not delete your account right now. Check your connection and try again.');
+    }
+
+    if (rpcError) {
+      clearPendingAccountDeletion(uid);
+      const error = rpcError;
+      if (error.message?.includes('photos_remaining')) {
+        throw new AccountDeletionError('Some progress photos are still removing. Please wait a moment and try again.');
+      }
+      if (error.code === '28000' || error.message?.toLowerCase().includes('not authenticated')) {
+        throw new AccountDeletionError('Your session expired. Please sign in again to delete your account.');
+      }
+      throw new AccountDeletionError('Could not delete your account right now. Check your connection and try again.');
+    }
+  } catch (err) {
+    if (err instanceof AccountDeletionError) throw err;
+    throw new Error('Could not delete your account right now. Check your connection and try again.');
+  }
 }
