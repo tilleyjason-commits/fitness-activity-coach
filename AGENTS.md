@@ -68,8 +68,15 @@ number follows the highest applied. Newest applied is **024**.
   context field is **skipped, not failed**. End-of-day triggers (`log.day.complete`) apply only to
   days before today. Do not map supplement booleans (beta-alanine, omega-3) into context with
   `false` defaults — that fails for users who do not take them; gate on the user's supplement list.
-  The knee/shoulder rules and the protein/caffeine numbers are **one person's**; make them
-  per-profile before treating them as universal.
+  Knee/shoulder rules and the habit rules (casein, 3pm snack, caffeine cutoff) carry
+  `requires_flag` and run only when that value is in `profiles.coaching_flags`; a missing column
+  means not opted in. Protein thresholds come from `resolveTargets(profile)`. Keep new personal
+  rules behind a flag or a profile value.
+- Recommendations are re-evaluated from the current `daily_logs` on view, so a stored row can be
+  stale. Sync only after the weekly data settles. A dismissal is stored as `passed=false,
+  dismissed=true`; live-only items get a row when dismissed.
+- Settings → Export CSV is a full, sectioned export. Every dataset is read in 1000-row pages
+  (PostgREST truncates silently past that) and text cells are formula-safe. Add new user data there.
 - `daily_logs.barbell_squat_done` / `barbell_ohp_done` are set by the
   `summarize_completed_workout` trigger from the live workout. `double_progression_followed` is set
   **only** by the backfill form.
