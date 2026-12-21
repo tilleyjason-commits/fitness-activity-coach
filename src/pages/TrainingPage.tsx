@@ -76,6 +76,8 @@ import {
   replacePrefilledExercises,
 } from '~/lib/previous-session-prefill';
 import { recordOverloadDecision } from '~/lib/plan-repo';
+import { getPreferredUnits } from '~/lib/db';
+import { weightFromLb, weightUnitLabel, type UnitSystem } from '~/lib/units';
 import { buildScorecard, formatClock } from '~/lib/training-surface';
 import type {
   CardioEquipment,
@@ -98,6 +100,16 @@ function routinesWithExercises(weekly: WeeklyRoutines | null, excludeDay?: strin
   return TRAINING_DAYS.map((day) => weekly[day]).filter(
     (routine) => routine.day !== excludeDay && routineHasItems(routine),
   );
+}
+
+function hasCompletedWork(workout: WorkoutState): boolean {
+  const totals = getWorkoutTotals(workout);
+  return totals.completedSets > 0 || totals.completedCardioCount > 0;
+}
+
+/** The workout starts at its first completed set or checked-off cardio item. */
+function stampStart(workout: WorkoutState, nowIso: string): WorkoutState {
+  return workout.startedAt ? workout : { ...workout, startedAt: nowIso };
 }
 
 function OtherDayButtons({
@@ -176,6 +188,7 @@ export default function TrainingPage() {
   const [historyError, setHistoryError] = useState<string | null>(null);
 
   const [restDefaultSeconds, setRestDefaultSeconds] = useState(90);
+  const [units, setUnits] = useState<UnitSystem>('us');
   // Reopen the rest-timer sheet on mount if a countdown was still running
   // when the page last unloaded (app switch, phone lock) — RestTimer itself
   // restores the actual countdown from the same persisted state.
@@ -191,7 +204,6 @@ export default function TrainingPage() {
   const [focusIndex, setFocusIndex] = useState(0);
   const [exertion, setExertion] = useState(7);
   const [decisions, setDecisions] = useState<Record<string, 'accept' | 'skip'>>({});
-  const startedAtRef = useRef<string | null>(null);
   const restSecondsRef = useRef(0);
   const [finishing, setFinishing] = useState(false);
   const finishDialogRef = useRef<HTMLDivElement>(null);
@@ -318,15 +330,17 @@ export default function TrainingPage() {
     setLoading(true);
     setLoadError(null);
     try {
-      const [active, routines, restDefault, alreadyCompleted] = await Promise.all([
+      const [active, routines, restDefault, alreadyCompleted, preferredUnits] = await Promise.all([
         getActiveWorkout(user.id, today),
         getWeeklyRoutines(user.id),
         getRestTimerDefaultSeconds(user.id),
         hasCompletedWorkout(user.id, today),
+        getPreferredUnits(user.id).catch(() => 'us' as UnitSystem),
       ]);
       if (requestId !== loadWorkoutRequestRef.current) return;
       dirtyRef.current = false;
       setRestDefaultSeconds(restDefault);
+      setUnits(preferredUnits);
       setCompletedToday(alreadyCompleted);
 
       const routine = routines[getTodayWeekday()];
@@ -345,7 +359,9 @@ export default function TrainingPage() {
       if (!restored && !alreadyCompleted && routinePreset) {
         // Auto-populate the workout from today's routine preset — but never
         // after a completed workout: repeating a day is an explicit action.
-        const seeded = replaceWorkoutWithRoutine(routinePreset, today);
+        // The workout has not started yet: startedAt is stamped by the first
+        // completed set or checked-off cardio item.
+        const seeded: WorkoutState = replaceWorkoutWithRoutine(routinePreset, today);
         suppressRoutineLearningRef.current = false;
         setSourceDay(routinePreset.day);
         sourceRoutineRef.current = routinePreset;
@@ -360,7 +376,8 @@ export default function TrainingPage() {
       } else {
         // Only exact, locally tracked machine-created snapshots may still
         // prefill. Legacy drafts, cloud restores, and edited exercises win.
-        pendingPrefillRef.current = restored && restored === draft
+        const fromDraft = Boolean(draft && restored === draft);
+        pendingPrefillRef.current = restored && fromDraft
           ? readPendingWorkoutPrefill(user.id, restored) : new Map();
         if (restored) {
           const pendingMarkers = new Set(pendingPrefillRef.current.keys());
@@ -371,8 +388,21 @@ export default function TrainingPage() {
               exerciseOccurrenceAt(restored.exercises, index),
             )));
         }
-        setWorkout(restored);
-        if (restored) {
+        // Keep a stamped start from the draft. A legacy draft that has
+        // completed work but no stamp may borrow the cloud fallback (row
+        // created_at, only set when the cloud copy has completed sets).
+        // Nothing completed means the workout has not started.
+        const resolvedStartedAt = restored
+          ? (restored.startedAt ?? (fromDraft && hasCompletedWork(restored) ? active?.startedAt : null) ?? null)
+          : null;
+        const restoredWithStart = restored
+          ? ((restored.startedAt ?? null) === resolvedStartedAt ? restored : { ...restored, startedAt: resolvedStartedAt })
+          : null;
+        if (restoredWithStart && restoredWithStart !== restored) {
+          persistWorkoutDraft(user.id, restoredWithStart, pendingPrefillRef.current);
+        }
+        setWorkout(restoredWithStart);
+        if (restoredWithStart) {
           const fromHistory = isWorkoutFromHistory(user.id, today);
           suppressRoutineLearningRef.current = fromHistory;
           if (fromHistory) {
@@ -394,7 +424,7 @@ export default function TrainingPage() {
           setSourceDay(null);
           sourceRoutineRef.current = null;
         }
-        if (draft && restored === draft) {
+        if (fromDraft) {
           // Local edits beat a stale cloud snapshot; schedule a catch-up save.
           dirtyRef.current = true;
         }
@@ -454,11 +484,6 @@ export default function TrainingPage() {
     };
   }, [user, workout]);
 
-  useEffect(() => {
-    if (workout && !startedAtRef.current) startedAtRef.current = new Date().toISOString();
-    if (!workout) startedAtRef.current = null;
-  }, [workout]);
-
   const mutateWorkout = useCallback((updater: (current: WorkoutState) => WorkoutState) => {
     setSaveError(null);
     dirtyRef.current = true;
@@ -486,7 +511,9 @@ export default function TrainingPage() {
     setDayPickerOpen(false);
     setPendingReplace(null);
     setFocusIndex(0);
-    const next = routine
+    restSecondsRef.current = 0;
+    // Not started until the first completed set or checked-off cardio.
+    const next: WorkoutState = routine
       ? replaceWorkoutWithRoutine(routine, today)
       : { exercises: [], cardioExercises: [], date: today };
     pendingPrefillRef.current = new Map(
@@ -497,7 +524,8 @@ export default function TrainingPage() {
   }
 
   function chooseOtherDay(routine: DailyRoutine) {
-    if (workout && getWorkoutTotals(workout).completedSets > 0) {
+    const progress = workout ? getWorkoutTotals(workout) : null;
+    if (progress && (progress.completedSets > 0 || progress.completedCardioCount > 0)) {
       setDayPickerOpen(false);
       setPendingReplace({ kind: 'routine', routine });
       return;
@@ -518,7 +546,9 @@ export default function TrainingPage() {
     setSourceDay(null);
     sourceRoutineRef.current = null;
     suppressRoutineLearningRef.current = true;
-    const next = createWorkoutFromHistoryEntry(entry, today);
+    restSecondsRef.current = 0;
+    // Not started until the first completed set or checked-off cardio.
+    const next: WorkoutState = createWorkoutFromHistoryEntry(entry, today);
     // Suppress newer-session auto-prefill for all reloaded slots so delayed
     // history or a remount never overwrites the chosen historical session.
     prefilledExerciseIdsRef.current.clear();
@@ -535,7 +565,8 @@ export default function TrainingPage() {
   }
 
   function requestReloadFromHistory(entry: WorkoutHistoryEntry) {
-    if (workout && getWorkoutTotals(workout).completedSets > 0) {
+    const progress = workout ? getWorkoutTotals(workout) : null;
+    if (progress && (progress.completedSets > 0 || progress.completedCardioCount > 0)) {
       setDayPickerOpen(false);
       setPendingReplace({ kind: 'history', entry });
       return;
@@ -600,7 +631,10 @@ export default function TrainingPage() {
 
   const logSet = useCallback(
     (exIdx: number, setIdx: number, reps: number, weight: number, rir: number | null) => {
-      mutateWorkout((current) => updateSetRecord(current, exIdx, setIdx, { reps, weight, rir }));
+      const setNowIso = new Date().toISOString();
+      mutateWorkout((current) =>
+        stampStart(updateSetRecord(current, exIdx, setIdx, { reps, weight, rir }), setNowIso),
+      );
       const exerciseId = workout?.exercises[exIdx]?.exercise.id;
       const currentRoutine = suppressRoutineLearningRef.current ? null : (sourceRoutineRef.current ?? todayRoutineRef.current);
       if (exerciseId && currentRoutine) {
@@ -740,20 +774,56 @@ export default function TrainingPage() {
     [mutateWorkout],
   );
 
+  const toggleCardio = useCallback(
+    (cardioIdx: number) => {
+      const nowIso = new Date().toISOString();
+      mutateWorkout((current) => {
+        const checking = current.cardioExercises[cardioIdx]?.completed !== true;
+        const next = {
+          ...current,
+          cardioExercises: current.cardioExercises.map((ce, i) =>
+            i === cardioIdx ? { ...ce, completed: ce.completed !== true } : ce,
+          ),
+        };
+        return checking ? stampStart(next, nowIso) : next;
+      });
+    },
+    [mutateWorkout],
+  );
+
   async function handleFinishWorkout() {
     if (!user || !workout) return;
     setFinishing(true);
     setSaveError(null);
+    // Only checked cardio items are written to the completed workout
+    // (workout_cardio has no DB completed column). This reduced copy must
+    // never go through autosave or the offline queue: save_workout replaces
+    // every cardio row, so a later replay would delete unchecked cardio from
+    // a workout that is still active.
+    const fullWorkout = workout;
+    const workoutToComplete: WorkoutState = {
+      ...fullWorkout,
+      cardioExercises: fullWorkout.cardioExercises.filter((ce) => ce.completed === true),
+    };
+    const effectiveStartedAt = fullWorkout.startedAt ?? null;
     try {
-      // Queue the latest snapshot and drain the autosaver; flush() rejects on
-      // failure so we can never mark an unsaved workout as completed.
+      // Drain the FULL workout first; flush() rejects on failure so we can
+      // never mark an unsaved workout as completed.
       dirtyRef.current = false;
-      autosaveRef.current?.schedule(workout);
-      await (autosaveRef.current?.flush() ?? saveWorkoutWithOfflineQueue(user.id, workout, (snapshot) => saveWorkoutState(user.id, snapshot)));
+      autosaveRef.current?.schedule(fullWorkout);
+      await (autosaveRef.current?.flush() ?? saveWorkoutWithOfflineQueue(user.id, fullWorkout, (snapshot) => saveWorkoutState(user.id, snapshot)));
       await routineAutosaveRef.current?.flush();
+    } catch (e) {
+      // The full snapshot stays with the autosaver/queue for Retry.
+      setSaveError(e instanceof Error ? e.message : 'Failed to finish workout');
+      setFinishing(false);
+      return;
+    }
+    try {
       await runExclusiveWorkoutDate(user.id, today, async () => {
+        await saveWorkoutState(user.id, workoutToComplete);
         await completeWorkout(user.id, today, {
-          startedAt: startedAtRef.current,
+          startedAt: effectiveStartedAt,
           restSeconds: restSecondsRef.current,
           exertion,
         });
@@ -761,6 +831,16 @@ export default function TrainingPage() {
         // date have settled, so a stale flush cannot recreate an active row.
         dequeueWorkoutSave(user.id, today);
       });
+    } catch (e) {
+      // The session stays active. The cloud copy may have lost unchecked
+      // cardio, so re-save the full workout through the normal autosaver.
+      dirtyRef.current = true;
+      autosaveRef.current?.schedule(fullWorkout);
+      setSaveError(e instanceof Error ? e.message : 'Failed to finish workout');
+      setFinishing(false);
+      return;
+    }
+    try {
       // overload_decisions is unique per (user, exercise, date): when both
       // copies of a duplicated exercise were accepted, keep the first copy's
       // decision instead of racing a second upsert.
@@ -824,6 +904,7 @@ export default function TrainingPage() {
         Math.max(...sets.map((set) => set.weight * (1 + set.reps / 30))),
       ]),
     );
+    const effectiveStartedAt = workout.startedAt ?? null;
     return buildScorecard(
       workout.exercises.map((exercise) => ({
         id: exercise.exercise.id,
@@ -832,7 +913,7 @@ export default function TrainingPage() {
         sets: exercise.sets,
       })),
       {
-        startedAt: startedAtRef.current,
+        startedAt: effectiveStartedAt,
         finishedAt: new Date().toISOString(),
         restSeconds: restSecondsRef.current,
         priorBest,
@@ -854,6 +935,7 @@ export default function TrainingPage() {
           error={historyError}
           onRetry={loadHistory}
           onReload={requestReloadFromHistory}
+          units={units}
         />
       ) : loading ? (
         <LoadingSkeleton />
@@ -936,6 +1018,7 @@ export default function TrainingPage() {
                 onRetry={loadHistory}
                 limit={3}
                 onReload={requestReloadFromHistory}
+                units={units}
               />
             </section>
           )}
@@ -948,23 +1031,38 @@ export default function TrainingPage() {
             aria-label="Session progress"
             className="sticky top-0 z-10 -mx-4 space-y-2 bg-slate-100/95 px-4 py-2 backdrop-blur dark:bg-slate-900/95"
           >
-            {totals && totals.totalSets > 0 && (
+            {totals && (totals.totalSets > 0 || totals.totalCardioCount > 0) && (
               <div className="card flex items-center justify-between py-3">
                 <span className="text-sm font-semibold">
-                  {totals.completedSets}/{totals.totalSets} sets
-                  {totals.totalCardioMinutes > 0 && ` · ${totals.totalCardioMinutes} min cardio`}
+                  {totals.totalSets > 0 ? (
+                    <>
+                      {totals.completedSets}/{totals.totalSets} sets
+                      {totals.totalCardioMinutes > 0 && ` · ${totals.totalCardioMinutes} min cardio`}
+                    </>
+                  ) : (
+                    <>
+                      {totals.completedCardioCount}/{totals.totalCardioCount} cardio
+                      {totals.totalCardioMinutes > 0 && ` · ${totals.totalCardioMinutes} min cardio`}
+                    </>
+                  )}
                 </span>
                 <div
                   className="h-2 w-24 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700"
                   role="progressbar"
-                  aria-valuenow={totals.completedSets}
+                  aria-valuenow={totals.totalSets > 0 ? totals.completedSets : totals.completedCardioCount}
                   aria-valuemin={0}
-                  aria-valuemax={totals.totalSets}
-                  aria-label="Completed sets"
+                  aria-valuemax={totals.totalSets > 0 ? totals.totalSets : totals.totalCardioCount}
+                  aria-label={totals.totalSets > 0 ? 'Completed sets' : 'Completed cardio'}
                 >
                   <div
                     className="h-full bg-emerald-500 transition-all"
-                    style={{ width: `${(totals.completedSets / totals.totalSets) * 100}%` }}
+                    style={{
+                      width: `${
+                        totals.totalSets > 0
+                          ? (totals.completedSets / totals.totalSets) * 100
+                          : (totals.completedCardioCount / totals.totalCardioCount) * 100
+                      }%`,
+                    }}
                   />
                 </div>
               </div>
@@ -984,7 +1082,20 @@ export default function TrainingPage() {
                   type="button"
                   className={`min-h-11 rounded-lg px-3 text-sm font-semibold transition-colors ${layout === 'focus' ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-900' : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'}`}
                   aria-pressed={layout === 'focus'}
-                  onClick={() => setLayout('focus')}
+                  onClick={() => {
+                    if (workout && workout.exercises.length > 0) {
+                      const currentEx = workout.exercises[focusIndex];
+                      const currentDone =
+                        !currentEx || (currentEx.sets.length > 0 && currentEx.sets.every((s) => s.completed));
+                      if (currentDone) {
+                        const firstIncomplete = workout.exercises.findIndex((ex) =>
+                          ex.sets.some((s) => !s.completed),
+                        );
+                        if (firstIncomplete !== -1) setFocusIndex(firstIncomplete);
+                      }
+                    }
+                    setLayout('focus');
+                  }}
                 >
                   Focus
                 </button>
@@ -1010,6 +1121,7 @@ export default function TrainingPage() {
           {layout === 'focus' ? (
             <FocusWorkout
               exercises={workout.exercises}
+              cardioExercises={workout.cardioExercises}
               index={focusIndex}
               onIndex={setFocusIndex}
               onLogSet={logSet}
@@ -1017,7 +1129,10 @@ export default function TrainingPage() {
                 ...current,
                 exercises: current.exercises.map((exercise, index) => index === exerciseIndex ? { ...exercise, notes: note } : exercise),
               }))}
+              onToggleCardio={toggleCardio}
+              onFinish={() => setConfirmFinish(true)}
               pastBySlot={pastBySlot}
+              units={units}
             />
           ) : (
           <WorkoutTracker
@@ -1027,7 +1142,9 @@ export default function TrainingPage() {
             onSetRir={changeSetRir}
             onRemoveExercise={removeExercise}
             onRemoveCardioExercise={removeCardio}
+            onToggleCardio={toggleCardio}
             pastBySlot={pastBySlot}
+            units={units}
           />
           )}
 
@@ -1156,12 +1273,17 @@ export default function TrainingPage() {
               Finish workout?
             </h3>
             <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
-              {totals?.completedSets ?? 0}/{totals?.totalSets ?? 0} sets completed. It will be saved
-              to your history and summarized into today's log.
+              {totals?.completedSets ?? 0}/{totals?.totalSets ?? 0} sets completed
+              {totals && totals.totalCardioMinutes > 0 && ` · ${totals.totalCardioMinutes} min cardio`}
+              . It will be saved to your history and summarized into today's log.
             </p>
             <div className="mb-4 grid grid-cols-2 gap-2 text-left text-sm">
-              <p className="tabular-nums">Volume {finishScorecard?.volumeLb ?? 0} lb</p>
-              <p className="tabular-nums">Time {formatClock(startedAtRef.current ? Math.round((Date.now() - new Date(startedAtRef.current).getTime()) / 1000) : null)}</p>
+              <p className="tabular-nums">
+                Volume {Math.round(weightFromLb(finishScorecard?.volumeLb ?? 0, units))} {weightUnitLabel(units)}
+              </p>
+              <p className="tabular-nums">
+                Time {workout.startedAt ? formatClock(finishScorecard?.elapsedSeconds ?? null) : formatClock(0)}
+              </p>
             </div>
             <label className="mb-3 block text-left text-sm font-semibold">
               <span>Exertion {exertion} / 10</span>
@@ -1228,6 +1350,15 @@ export default function TrainingPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {showRestTimer && (
+        <div
+          aria-hidden="true"
+          data-testid="rest-timer-spacer"
+          className="box-content h-36 md:h-48"
+          style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+        />
       )}
 
       {showRestTimer && (

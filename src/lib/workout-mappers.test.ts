@@ -11,6 +11,7 @@ import {
   exerciseSlotRebaseAfterRemoval,
   mapRoutineItems,
   mapRoutineRowsToWeeklyRoutines,
+  getWorkoutTotals,
   replaceWorkoutWithRoutine,
   suggestNextSet,
 } from '~/lib/workout-mappers';
@@ -649,6 +650,7 @@ describe('createWorkoutFromHistoryEntry', () => {
         equipment: { id: 'treadmill', name: 'Treadmill', category: 'Running', description: 'Incline walk' },
         durationMinutes: 20,
         distanceMiles: 2.5,
+        completed: false,
       },
     ]);
   });
@@ -669,4 +671,38 @@ describe('createWorkoutFromHistoryEntry', () => {
 
     expect(JSON.stringify(entry)).toBe(snapshot);
   });
+
+  it('starts reloaded cardio items unchecked', () => {
+    const entry = richHistoryEntry();
+    const cloned = createWorkoutFromHistoryEntry(entry, '2026-11-05');
+    expect(cloned.cardioExercises[0].completed).toBe(false);
+  });
 });
+
+describe('cardio completion totals', () => {
+  it('counts only checked cardio items toward totalCardioMinutes and totalCardioMiles', () => {
+    const workout: WorkoutState = {
+      date: '2026-12-21',
+      exercises: [],
+      cardioExercises: [
+        {
+          equipment: { id: 'treadmill', name: 'Treadmill', category: 'Running', description: '' },
+          durationMinutes: 20,
+          distanceMiles: 2,
+          completed: false,
+        },
+        {
+          equipment: { id: 'bike', name: 'Stationary Bike', category: 'Cycling', description: '' },
+          durationMinutes: 15,
+          distanceMiles: 3.5,
+          completed: true,
+        },
+      ],
+    };
+
+    const totals = getWorkoutTotals(workout);
+    expect(totals.totalCardioMinutes).toBe(15);
+    expect(totals.totalCardioMiles).toBe(3.5);
+  });
+});
+

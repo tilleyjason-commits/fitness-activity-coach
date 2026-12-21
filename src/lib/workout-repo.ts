@@ -21,7 +21,7 @@ import type {
  * pattern (all row casts live here; errors surface as plain Error).
  */
 
-const WORKOUT_COLUMNS = 'id, user_id, workout_date, status, created_at, updated_at';
+const WORKOUT_COLUMNS = 'id, user_id, workout_date, status, started_at, created_at, updated_at';
 const EXERCISE_COLUMNS =
   'id, workout_id, exercise_id, exercise_name, muscle_group, target_sets, target_reps, target_weight, sort_order, log_type, notes, rest_seconds, superset_group';
 const SET_COLUMNS =
