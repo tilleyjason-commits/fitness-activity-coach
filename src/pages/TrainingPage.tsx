@@ -800,21 +800,33 @@ export default function TrainingPage() {
     if (!user || !workout) return;
     setFinishing(true);
     setSaveError(null);
+    // Only checked cardio items are written to the completed workout
+    // (workout_cardio has no DB completed column). This reduced copy must
+    // never go through autosave or the offline queue: save_workout replaces
+    // every cardio row, so a later replay would delete unchecked cardio from
+    // a workout that is still active.
+    const fullWorkout = workout;
+    const workoutToComplete: WorkoutState = {
+      ...fullWorkout,
+      cardioExercises: fullWorkout.cardioExercises.filter((ce) => ce.completed === true),
+    };
+    const effectiveStartedAt = fullWorkout.startedAt ?? startedAtRef.current;
     try {
-      // Queue the latest snapshot and drain the autosaver; flush() rejects on
-      // failure so we can never mark an unsaved workout as completed.
-      // Only checked cardio items are written to the completed workout
-      // (workout_cardio has no DB completed column).
-      const workoutToComplete: WorkoutState = {
-        ...workout,
-        cardioExercises: workout.cardioExercises.filter((ce) => ce.completed === true),
-      };
-      const effectiveStartedAt = workout.startedAt ?? startedAtRef.current;
+      // Drain the FULL workout first; flush() rejects on failure so we can
+      // never mark an unsaved workout as completed.
       dirtyRef.current = false;
-      autosaveRef.current?.schedule(workoutToComplete);
-      await (autosaveRef.current?.flush() ?? saveWorkoutWithOfflineQueue(user.id, workoutToComplete, (snapshot) => saveWorkoutState(user.id, snapshot)));
+      autosaveRef.current?.schedule(fullWorkout);
+      await (autosaveRef.current?.flush() ?? saveWorkoutWithOfflineQueue(user.id, fullWorkout, (snapshot) => saveWorkoutState(user.id, snapshot)));
       await routineAutosaveRef.current?.flush();
+    } catch (e) {
+      // The full snapshot stays with the autosaver/queue for Retry.
+      setSaveError(e instanceof Error ? e.message : 'Failed to finish workout');
+      setFinishing(false);
+      return;
+    }
+    try {
       await runExclusiveWorkoutDate(user.id, today, async () => {
+        await saveWorkoutState(user.id, workoutToComplete);
         await completeWorkout(user.id, today, {
           startedAt: effectiveStartedAt,
           restSeconds: restSecondsRef.current,
@@ -824,6 +836,16 @@ export default function TrainingPage() {
         // date have settled, so a stale flush cannot recreate an active row.
         dequeueWorkoutSave(user.id, today);
       });
+    } catch (e) {
+      // The session stays active. The cloud copy may have lost unchecked
+      // cardio, so re-save the full workout through the normal autosaver.
+      dirtyRef.current = true;
+      autosaveRef.current?.schedule(fullWorkout);
+      setSaveError(e instanceof Error ? e.message : 'Failed to finish workout');
+      setFinishing(false);
+      return;
+    }
+    try {
       // overload_decisions is unique per (user, exercise, date): when both
       // copies of a duplicated exercise were accepted, keep the first copy's
       // decision instead of racing a second upsert.

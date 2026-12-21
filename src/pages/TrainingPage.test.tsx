@@ -7,7 +7,8 @@ import { MemoryRouter } from 'react-router-dom';
 import TrainingPage from '~/pages/TrainingPage';
 import RoutinesPage from '~/pages/RoutinesPage';
 import { createEmptyWeeklyRoutines, getTodayWeekday, TRAINING_DAYS } from '~/lib/workout-mappers';
-import type { WeeklyRoutines, Weekday, WorkoutHistoryEntry } from '~/lib/types';
+import { getPendingWorkoutSaves } from '~/lib/workout-offline-queue';
+import type { WeeklyRoutines, Weekday, WorkoutHistoryEntry, WorkoutState } from '~/lib/types';
 
 // Stable identity: TrainingPage keys effects on `user`, so the mock must not
 // return a fresh object per render (that would loop the load effect forever).
@@ -1565,5 +1566,107 @@ describe('smoke-test workout fixes (#7, #8, #9, #10, #25)', () => {
 
     const lastSaveCall = repo.saveWorkoutState.mock.calls.at(-1);
     expect(lastSaveCall?.[1]?.cardioExercises).toEqual([]);
+  });
+});
+
+describe('finish never queues the cardio-stripped snapshot', () => {
+  function activeWithUncheckedCardio(): WorkoutState {
+    return {
+      date: format(new Date(), 'yyyy-MM-dd'),
+      exercises: [
+        {
+          exercise: { id: 'bench-press', name: 'Bench Press', muscleGroup: 'Chest' },
+          targetSets: 1,
+          targetReps: 8,
+          targetWeight: 185,
+          sets: [{ reps: 8, weight: 185, rir: 2, completed: true }],
+        },
+      ],
+      cardioExercises: [
+        {
+          equipment: { id: 'treadmill', name: 'Treadmill', category: 'Running', description: '' },
+          durationMinutes: 20,
+          distanceMiles: 1.5,
+          completed: false,
+        },
+      ],
+    };
+  }
+
+  const hasTreadmill = (snapshot: WorkoutState | undefined) =>
+    snapshot?.cardioExercises.some((ce) => ce.equipment.id === 'treadmill') === true;
+
+  function expectQueueHoldsOnlyFullSnapshots() {
+    const queued = getPendingWorkoutSaves('user-abc');
+    for (const item of queued) expect(hasTreadmill(item.snapshot)).toBe(true);
+    return queued;
+  }
+
+  it('keeps the session active and re-saves the full workout when the stripped save fails', async () => {
+    const user = userEvent.setup();
+    repo.getActiveWorkout.mockResolvedValue(activeWithUncheckedCardio());
+    // The full-workout flush succeeds; the stripped Finish save fails (offline).
+    repo.saveWorkoutState.mockImplementation(async (_userId: string, snapshot: WorkoutState) => {
+      if (!hasTreadmill(snapshot)) throw new Error('Failed to fetch');
+    });
+
+    renderTraining();
+    await screen.findByText('Bench Press');
+    await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+    await user.click(screen.getByRole('button', { name: 'Finish' }));
+
+    await waitFor(() => expect(screen.getAllByText(/failed to fetch/i).length).toBeGreaterThan(0));
+    expect(repo.completeWorkout).not.toHaveBeenCalled();
+    // Nothing stripped reached the offline queue.
+    expectQueueHoldsOnlyFullSnapshots();
+
+    // From here on every save fails, as it would offline.
+    const callsAtFailure = repo.saveWorkoutState.mock.calls.length;
+    repo.saveWorkoutState.mockImplementation(async () => {
+      throw new Error('Failed to fetch');
+    });
+    await waitFor(
+      () => expect(repo.saveWorkoutState.mock.calls.length).toBeGreaterThan(callsAtFailure),
+      { timeout: 3000 },
+    );
+    expect(hasTreadmill(repo.saveWorkoutState.mock.calls.at(-1)?.[1])).toBe(true);
+    await waitFor(() => expect(getPendingWorkoutSaves('user-abc')).toHaveLength(1));
+    expectQueueHoldsOnlyFullSnapshots();
+
+    // Retry replays the full workout, never the stripped one.
+    await user.click(screen.getByRole('button', { name: 'Keep going' }));
+    repo.saveWorkoutState.mockClear();
+    repo.saveWorkoutState.mockResolvedValue(undefined);
+    await user.click(await screen.findByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(repo.saveWorkoutState).toHaveBeenCalled());
+    for (const call of repo.saveWorkoutState.mock.calls) expect(hasTreadmill(call[1])).toBe(true);
+    expect(screen.getByRole('checkbox', { name: /mark treadmill done/i })).not.toBeChecked();
+  });
+
+  it('restores unchecked cardio in the cloud when completeWorkout fails after the stripped save', async () => {
+    const user = userEvent.setup();
+    repo.getActiveWorkout.mockResolvedValue(activeWithUncheckedCardio());
+    repo.completeWorkout.mockRejectedValueOnce(new Error('Workout could not be completed'));
+
+    renderTraining();
+    await screen.findByText('Bench Press');
+    await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+    await user.click(screen.getByRole('button', { name: 'Finish' }));
+
+    await waitFor(() => expect(screen.getByText(/could not be completed/i)).toBeInTheDocument());
+    // The stripped copy was written directly before completeWorkout ran.
+    const stripped = repo.saveWorkoutState.mock.calls.filter((call) => !hasTreadmill(call[1]));
+    expect(stripped).toHaveLength(1);
+    expectQueueHoldsOnlyFullSnapshots();
+
+    // The full workout is re-scheduled so the cloud regains the unchecked cardio.
+    const callsAtFailure = repo.saveWorkoutState.mock.calls.length;
+    await waitFor(
+      () => expect(repo.saveWorkoutState.mock.calls.length).toBeGreaterThan(callsAtFailure),
+      { timeout: 3000 },
+    );
+    expect(hasTreadmill(repo.saveWorkoutState.mock.calls.at(-1)?.[1])).toBe(true);
+    expectQueueHoldsOnlyFullSnapshots();
+    expect(screen.getByText('Bench Press')).toBeInTheDocument();
   });
 });
