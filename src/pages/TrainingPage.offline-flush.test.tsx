@@ -49,6 +49,10 @@ vi.mock('~/lib/plan-repo', () => ({
   recordOverloadDecision: vi.fn(),
 }));
 
+vi.mock('~/lib/db', () => ({
+  getPreferredUnits: vi.fn().mockResolvedValue('us'),
+}));
+
 function workout(date: string): WorkoutState {
   return {
     date,

@@ -163,13 +163,13 @@ export function RestTimer({ autoStartKey, initialSeconds = 90, onClose, onSaveDe
 
   return (
     <div
-      className="fixed inset-x-0 bottom-0 z-30 flex justify-center px-3"
+      className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center px-3"
       style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 4.25rem)' }}
       role="dialog"
       aria-label="Rest timer"
     >
       {/* Docked bar, not an overlay: rest never covers the set being logged. */}
-      <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-lg dark:border-slate-700/60 dark:bg-slate-800">
+      <div className="pointer-events-auto w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-lg dark:border-slate-700/60 dark:bg-slate-800">
         <div
           className="h-1 w-full bg-slate-200 dark:bg-slate-700"
           role="progressbar"

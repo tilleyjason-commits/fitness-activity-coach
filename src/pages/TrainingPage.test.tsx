@@ -7,7 +7,9 @@ import { MemoryRouter } from 'react-router-dom';
 import TrainingPage from '~/pages/TrainingPage';
 import RoutinesPage from '~/pages/RoutinesPage';
 import { createEmptyWeeklyRoutines, getTodayWeekday, TRAINING_DAYS } from '~/lib/workout-mappers';
-import type { WeeklyRoutines, Weekday, WorkoutHistoryEntry } from '~/lib/types';
+import { getPendingWorkoutSaves } from '~/lib/workout-offline-queue';
+import { readWorkoutDraft } from '~/lib/workout-draft';
+import type { WeeklyRoutines, Weekday, WorkoutHistoryEntry, WorkoutState } from '~/lib/types';
 
 // Stable identity: TrainingPage keys effects on `user`, so the mock must not
 // return a fresh object per render (that would loop the load effect forever).
@@ -49,6 +51,11 @@ vi.mock('~/lib/workout-repo', () => ({
 const overloadMock = vi.hoisted(() => ({ recordOverloadDecision: vi.fn() }));
 vi.mock('~/lib/plan-repo', () => ({
   recordOverloadDecision: overloadMock.recordOverloadDecision,
+}));
+
+const dbMock = vi.hoisted(() => ({ getPreferredUnits: vi.fn() }));
+vi.mock('~/lib/db', () => ({
+  getPreferredUnits: (...a: unknown[]) => dbMock.getPreferredUnits(...a),
 }));
 
 function routinesWithTodayPreset(): WeeklyRoutines {
@@ -93,6 +100,7 @@ beforeEach(() => {
   repo.saveRoutine.mockResolvedValue(undefined);
   repo.completeWorkout.mockResolvedValue(undefined);
   overloadMock.recordOverloadDecision.mockResolvedValue(undefined);
+  dbMock.getPreferredUnits.mockResolvedValue('us');
 });
 
 describe('Training page tab navigation', () => {
@@ -1332,5 +1340,466 @@ describe('exercise selector configure screen on training', () => {
     });
     expect(screen.getAllByText('10 × 215 lb')).toHaveLength(3);
     expect(screen.getAllByText('RIR 3')).toHaveLength(3);
+  });
+});
+
+describe('smoke-test workout fixes (#7, #8, #9, #10, #25)', () => {
+  it('#7 auto-advances on entering focus when exercise 1 is complete and never overwrites completed sets', async () => {
+    const user = userEvent.setup();
+    repo.getActiveWorkout.mockResolvedValue({
+      date: format(new Date(), 'yyyy-MM-dd'),
+      exercises: [
+        {
+          exercise: { id: 'squat', name: 'Barbell Back Squat', muscleGroup: 'Legs' },
+          targetSets: 3,
+          targetReps: 10,
+          targetWeight: 135,
+          sets: [
+            { reps: 10, weight: 135, rir: 2, completed: true },
+            { reps: 8, weight: 145, rir: 2, completed: true },
+            { reps: 10, weight: 135, rir: 1, completed: true },
+          ],
+        },
+        {
+          exercise: { id: 'bench-press', name: 'Bench Press', muscleGroup: 'Chest' },
+          targetSets: 2,
+          targetReps: 8,
+          targetWeight: 185,
+          sets: [
+            { reps: 8, weight: 185, rir: 2, completed: false },
+            { reps: 8, weight: 185, rir: 2, completed: false },
+          ],
+        },
+      ],
+      cardioExercises: [],
+    });
+
+    renderTraining();
+    await screen.findByText('Bench Press');
+
+    await user.click(screen.getByRole('button', { name: 'Focus' }));
+    // Auto-advanced past completed Squat onto Bench Press.
+    expect(screen.getByRole('heading', { level: 2, name: 'Bench Press' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Complete set 1' })).toBeInTheDocument();
+
+    // Navigating back to completed Squat shows exercise-complete state, never "Complete set 3".
+    await user.click(screen.getByRole('button', { name: 'Previous' }));
+    expect(screen.getByRole('heading', { level: 2, name: 'Barbell Back Squat' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /complete set/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/exercise complete/i)).toBeInTheDocument();
+  });
+
+  it('#8 renders bottom scroll clearance spacer while rest timer is open in list and focus views', async () => {
+    const user = userEvent.setup();
+    repo.getWeeklyRoutines.mockResolvedValue(routinesWithTodayPreset());
+    renderTraining();
+
+    await screen.findByText('Bench Press');
+    expect(screen.queryByTestId('rest-timer-spacer')).not.toBeInTheDocument();
+
+    // Logging a set opens the rest timer and adds clearance below Finish Workout.
+    await user.click(screen.getByRole('button', { name: /complete set 1/i }));
+    const spacer = screen.getByTestId('rest-timer-spacer');
+    const finishBtn = screen.getByRole('button', { name: 'Finish Workout' });
+    expect(spacer).toBeInTheDocument();
+    expect(spacer.className).toMatch(/h-36/);
+    expect(finishBtn.compareDocumentPosition(spacer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // Spacer remains in Focus view as well.
+    await user.click(screen.getByRole('button', { name: 'Focus' }));
+    expect(screen.getByTestId('rest-timer-spacer')).toBeInTheDocument();
+
+    // Closing the rest timer removes the spacer.
+    await user.click(screen.getByRole('button', { name: 'Close rest timer' }));
+    expect(screen.queryByTestId('rest-timer-spacer')).not.toBeInTheDocument();
+  });
+
+  it('#9 starts the clock at the first logged set, not when the routine auto-loads', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      // Local-time instants so every step stays on the same calendar day.
+      const at = (h: number, m: number) => new Date(2026, 11, 21, h, m);
+      vi.setSystemTime(at(8, 0));
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      repo.getWeeklyRoutines.mockResolvedValue(routinesWithTodayPreset());
+      const today = format(new Date(), 'yyyy-MM-dd');
+
+      const first = renderTraining();
+      await screen.findByText('Bench Press');
+      // Seeding the routine at page open does not start the workout.
+      expect(readWorkoutDraft('user-abc', today)?.startedAt ?? null).toBeNull();
+
+      // 11 hours later the first set is logged: that is the start.
+      vi.setSystemTime(at(19, 0));
+      const firstSetIso = new Date().toISOString();
+      await user.click(screen.getByRole('button', { name: /complete set 1/i }));
+      expect(screen.getByText(/1\/3 sets/i)).toBeInTheDocument();
+      expect(readWorkoutDraft('user-abc', today)?.startedAt).toBe(firstSetIso);
+
+      // Reload 10 minutes later keeps the stamped start.
+      first.unmount();
+      vi.setSystemTime(at(19, 10));
+      const second = renderTraining();
+      await screen.findByText('Bench Press');
+
+      await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+      expect(screen.getByText(/Time 10:00/)).toBeInTheDocument();
+      expect(screen.queryByText(/Time 6\d\d:/)).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Finish' }));
+      await waitFor(() => expect(repo.completeWorkout).toHaveBeenCalledTimes(1));
+      expect(repo.completeWorkout).toHaveBeenCalledWith(
+        'user-abc',
+        expect.any(String),
+        expect.objectContaining({ startedAt: firstSetIso }),
+      );
+
+      // Repeating the day starts unstamped; the clock starts at its first set.
+      vi.setSystemTime(at(20, 30));
+      await user.click(screen.getByRole('button', { name: 'Workout' }));
+      await user.click(await screen.findByRole('button', { name: /repeat today/i }));
+      await screen.findByText('Bench Press');
+      vi.setSystemTime(at(21, 0));
+      await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+      expect(screen.getByText(/Time 0:00/)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Keep going' }));
+
+      await user.click(screen.getByRole('button', { name: /complete set 1/i }));
+      vi.setSystemTime(at(21, 2));
+      await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+      expect(screen.getByText(/Time 2:00/)).toBeInTheDocument();
+      second.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#9 a reloaded workout starts when a cardio item is checked off', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const at = (h: number, m: number) => new Date(2026, 11, 21, h, m);
+      vi.setSystemTime(at(7, 0));
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      repo.getWorkoutHistory.mockResolvedValue([
+        {
+          id: 'h-cardio-only',
+          date: '2026-12-19',
+          loggedAt: '2026-12-19T18:00:00.000Z',
+          totalSets: 0,
+          completedSets: 0,
+          totalCardioMinutes: 20,
+          totalCardioMiles: 1.5,
+          exercises: [],
+          cardioExercises: [
+            {
+              equipment: { id: 'treadmill', name: 'Treadmill', category: 'Running', description: '' },
+              durationMinutes: 20,
+              distanceMiles: 1.5,
+            },
+          ],
+        },
+      ]);
+      const today = format(new Date(), 'yyyy-MM-dd');
+
+      renderTraining('/training?tab=history');
+      await user.click(await screen.findByRole('button', { name: /dec 19, 2026/i }));
+      await user.click(screen.getByRole('button', { name: /reload workout from/i }));
+      const cardioBox = await screen.findByRole('checkbox', { name: /mark treadmill done/i });
+      expect(readWorkoutDraft('user-abc', today)?.startedAt ?? null).toBeNull();
+
+      vi.setSystemTime(at(10, 0));
+      const checkedIso = new Date().toISOString();
+      await user.click(cardioBox);
+      expect(readWorkoutDraft('user-abc', today)?.startedAt).toBe(checkedIso);
+
+      vi.setSystemTime(at(10, 25));
+      await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+      expect(screen.getByText(/Time 25:00/)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#9 a cloud workout with nothing completed shows no elapsed time hours later', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(new Date(2026, 11, 21, 6, 0));
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      repo.getActiveWorkout.mockResolvedValue({
+        date: format(new Date(), 'yyyy-MM-dd'),
+        exercises: [
+          {
+            exercise: { id: 'bench-press', name: 'Bench Press', muscleGroup: 'Chest' },
+            targetSets: 1,
+            targetReps: 8,
+            targetWeight: 185,
+            sets: [{ reps: 8, weight: 185, rir: null, completed: false }],
+          },
+        ],
+        cardioExercises: [],
+      });
+
+      renderTraining();
+      await screen.findByText('Bench Press');
+      vi.setSystemTime(new Date(2026, 11, 21, 9, 0));
+      await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+      expect(screen.getByText(/Time 0:00/)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Finish' }));
+      await waitFor(() => expect(repo.completeWorkout).toHaveBeenCalledTimes(1));
+      expect(repo.completeWorkout.mock.calls[0][2]?.startedAt ?? null).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('#10 renders WorkoutHistory in kg when preferred_units is metric', async () => {
+    const user = userEvent.setup();
+    dbMock.getPreferredUnits.mockResolvedValue('metric');
+    repo.getWorkoutHistory.mockResolvedValue([
+      {
+        id: 'h-metric',
+        date: '2026-12-20',
+        loggedAt: '2026-12-20T18:00:00.000Z',
+        totalSets: 2,
+        completedSets: 2,
+        totalCardioMinutes: 0,
+        totalCardioMiles: 0,
+        cardioExercises: [],
+        exercises: [
+          {
+            exercise: { id: 'squat', name: 'Barbell Back Squat', muscleGroup: 'Legs' },
+            targetSets: 2,
+            targetReps: 10,
+            targetWeight: 135,
+            sets: [
+              { reps: 10, weight: 135, rir: 2, completed: true },
+              { reps: 10, weight: 155, rir: 1, completed: true },
+            ],
+          },
+        ],
+      },
+    ]);
+
+    renderTraining('/training?tab=history');
+    const rowButton = await screen.findByRole('button', { name: /dec 20, 2026/i });
+    await user.click(rowButton);
+
+    expect(await screen.findByText(/2 sets · best 10 × 70\.3 kg/i)).toBeInTheDocument();
+    expect(screen.queryByText(/\blb\b/)).not.toBeInTheDocument();
+  });
+
+  it('#25 reloaded cardio starts unchecked, does not count until checked, persists across remount, and only saves checked cardio on finish', async () => {
+    const user = userEvent.setup();
+    const historyWithCardio: WorkoutHistoryEntry = {
+      id: 'h-cardio',
+      date: '2026-12-19',
+      loggedAt: '2026-12-19T18:00:00.000Z',
+      totalSets: 2,
+      completedSets: 2,
+      totalCardioMinutes: 35,
+      totalCardioMiles: 2.5,
+      exercises: [
+        {
+          exercise: { id: 'bench-press', name: 'Bench Press', muscleGroup: 'Chest' },
+          targetSets: 2,
+          targetReps: 8,
+          targetWeight: 185,
+          sets: [
+            { reps: 8, weight: 185, rir: 2, completed: true },
+            { reps: 8, weight: 185, rir: 1, completed: true },
+          ],
+        },
+      ],
+      cardioExercises: [
+        {
+          equipment: { id: 'treadmill', name: 'Treadmill', category: 'Running', description: '' },
+          durationMinutes: 35,
+          distanceMiles: 2.5,
+        },
+      ],
+    };
+    repo.getWorkoutHistory.mockResolvedValue([historyWithCardio]);
+
+    const first = renderTraining('/training?tab=history');
+    await user.click(await screen.findByRole('button', { name: /dec 19, 2026/i }));
+    await user.click(screen.getByRole('button', { name: /reload workout from/i }));
+
+    // Reloaded cardio must start unchecked and NOT report 35 min cardio.
+    const cardioBox = await screen.findByRole('checkbox', { name: /mark treadmill done/i });
+    expect(cardioBox).not.toBeChecked();
+    expect(screen.queryByText(/35 min cardio/i)).not.toBeInTheDocument();
+
+    // Finish sheet also excludes unchecked cardio; finishing saves only checked cardio (empty array).
+    await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+    expect(screen.queryByText(/35 min cardio/i)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Keep going' }));
+
+    // Checking Done counts it and persists in local draft across remount.
+    await user.click(cardioBox);
+    expect(cardioBox).toBeChecked();
+    expect(screen.getByText(/35 min cardio/i)).toBeInTheDocument();
+
+    first.unmount();
+    renderTraining();
+    const restoredBox = await screen.findByRole('checkbox', { name: /mark treadmill done/i });
+    expect(restoredBox).toBeChecked();
+    expect(screen.getByText(/35 min cardio/i)).toBeInTheDocument();
+
+    // Uncheck again and finish -> final saveWorkoutState before completeWorkout omits unchecked cardio.
+    await user.click(restoredBox);
+    expect(restoredBox).not.toBeChecked();
+    repo.saveWorkoutState.mockClear();
+
+    await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+    await user.click(screen.getByRole('button', { name: 'Finish' }));
+    await waitFor(() => expect(repo.completeWorkout).toHaveBeenCalledTimes(1));
+
+    const lastSaveCall = repo.saveWorkoutState.mock.calls.at(-1);
+    expect(lastSaveCall?.[1]?.cardioExercises).toEqual([]);
+  });
+});
+
+describe('finish sheet volume units', () => {
+  function activeWithTwoBenchSets(): WorkoutState {
+    return {
+      date: format(new Date(), 'yyyy-MM-dd'),
+      exercises: [
+        {
+          exercise: { id: 'bench-press', name: 'Bench Press', muscleGroup: 'Chest' },
+          targetSets: 2,
+          targetReps: 8,
+          targetWeight: 185,
+          sets: [
+            { reps: 8, weight: 185, rir: 2, completed: true },
+            { reps: 8, weight: 185, rir: 1, completed: true },
+          ],
+        },
+      ],
+      cardioExercises: [],
+    };
+  }
+
+  it('shows Volume in kg for metric users', async () => {
+    const user = userEvent.setup();
+    dbMock.getPreferredUnits.mockResolvedValue('metric');
+    repo.getActiveWorkout.mockResolvedValue(activeWithTwoBenchSets());
+    renderTraining();
+    await screen.findByText('Bench Press');
+    await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+    const dialog = screen.getByRole('dialog', { name: /finish workout/i });
+    // 2 × 8 × 185 lb = 2960 lb ≈ 1343 kg.
+    expect(within(dialog).getByText('Volume 1343 kg')).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Volume .* lb/)).not.toBeInTheDocument();
+  });
+
+  it('keeps Volume in lb for US users', async () => {
+    const user = userEvent.setup();
+    repo.getActiveWorkout.mockResolvedValue(activeWithTwoBenchSets());
+    renderTraining();
+    await screen.findByText('Bench Press');
+    await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+    expect(screen.getByText('Volume 2960 lb')).toBeInTheDocument();
+  });
+});
+
+describe('finish never queues the cardio-stripped snapshot', () => {
+  function activeWithUncheckedCardio(): WorkoutState {
+    return {
+      date: format(new Date(), 'yyyy-MM-dd'),
+      exercises: [
+        {
+          exercise: { id: 'bench-press', name: 'Bench Press', muscleGroup: 'Chest' },
+          targetSets: 1,
+          targetReps: 8,
+          targetWeight: 185,
+          sets: [{ reps: 8, weight: 185, rir: 2, completed: true }],
+        },
+      ],
+      cardioExercises: [
+        {
+          equipment: { id: 'treadmill', name: 'Treadmill', category: 'Running', description: '' },
+          durationMinutes: 20,
+          distanceMiles: 1.5,
+          completed: false,
+        },
+      ],
+    };
+  }
+
+  const hasTreadmill = (snapshot: WorkoutState | undefined) =>
+    snapshot?.cardioExercises.some((ce) => ce.equipment.id === 'treadmill') === true;
+
+  function expectQueueHoldsOnlyFullSnapshots() {
+    const queued = getPendingWorkoutSaves('user-abc');
+    for (const item of queued) expect(hasTreadmill(item.snapshot)).toBe(true);
+    return queued;
+  }
+
+  it('keeps the session active and re-saves the full workout when the stripped save fails', async () => {
+    const user = userEvent.setup();
+    repo.getActiveWorkout.mockResolvedValue(activeWithUncheckedCardio());
+    // The full-workout flush succeeds; the stripped Finish save fails (offline).
+    repo.saveWorkoutState.mockImplementation(async (_userId: string, snapshot: WorkoutState) => {
+      if (!hasTreadmill(snapshot)) throw new Error('Failed to fetch');
+    });
+
+    renderTraining();
+    await screen.findByText('Bench Press');
+    await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+    await user.click(screen.getByRole('button', { name: 'Finish' }));
+
+    await waitFor(() => expect(screen.getAllByText(/failed to fetch/i).length).toBeGreaterThan(0));
+    expect(repo.completeWorkout).not.toHaveBeenCalled();
+    // Nothing stripped reached the offline queue.
+    expectQueueHoldsOnlyFullSnapshots();
+
+    // From here on every save fails, as it would offline.
+    const callsAtFailure = repo.saveWorkoutState.mock.calls.length;
+    repo.saveWorkoutState.mockImplementation(async () => {
+      throw new Error('Failed to fetch');
+    });
+    await waitFor(
+      () => expect(repo.saveWorkoutState.mock.calls.length).toBeGreaterThan(callsAtFailure),
+      { timeout: 3000 },
+    );
+    expect(hasTreadmill(repo.saveWorkoutState.mock.calls.at(-1)?.[1])).toBe(true);
+    await waitFor(() => expect(getPendingWorkoutSaves('user-abc')).toHaveLength(1));
+    expectQueueHoldsOnlyFullSnapshots();
+
+    // Retry replays the full workout, never the stripped one.
+    await user.click(screen.getByRole('button', { name: 'Keep going' }));
+    repo.saveWorkoutState.mockClear();
+    repo.saveWorkoutState.mockResolvedValue(undefined);
+    await user.click(await screen.findByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(repo.saveWorkoutState).toHaveBeenCalled());
+    for (const call of repo.saveWorkoutState.mock.calls) expect(hasTreadmill(call[1])).toBe(true);
+    expect(screen.getByRole('checkbox', { name: /mark treadmill done/i })).not.toBeChecked();
+  });
+
+  it('restores unchecked cardio in the cloud when completeWorkout fails after the stripped save', async () => {
+    const user = userEvent.setup();
+    repo.getActiveWorkout.mockResolvedValue(activeWithUncheckedCardio());
+    repo.completeWorkout.mockRejectedValueOnce(new Error('Workout could not be completed'));
+
+    renderTraining();
+    await screen.findByText('Bench Press');
+    await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+    await user.click(screen.getByRole('button', { name: 'Finish' }));
+
+    await waitFor(() => expect(screen.getByText(/could not be completed/i)).toBeInTheDocument());
+    // The stripped copy was written directly before completeWorkout ran.
+    const stripped = repo.saveWorkoutState.mock.calls.filter((call) => !hasTreadmill(call[1]));
+    expect(stripped).toHaveLength(1);
+    expectQueueHoldsOnlyFullSnapshots();
+
+    // The full workout is re-scheduled so the cloud regains the unchecked cardio.
+    const callsAtFailure = repo.saveWorkoutState.mock.calls.length;
+    await waitFor(
+      () => expect(repo.saveWorkoutState.mock.calls.length).toBeGreaterThan(callsAtFailure),
+      { timeout: 3000 },
+    );
+    expect(hasTreadmill(repo.saveWorkoutState.mock.calls.at(-1)?.[1])).toBe(true);
+    expectQueueHoldsOnlyFullSnapshots();
+    expect(screen.getByText('Bench Press')).toBeInTheDocument();
   });
 });

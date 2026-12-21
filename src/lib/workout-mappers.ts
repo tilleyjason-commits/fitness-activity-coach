@@ -1,5 +1,6 @@
 import { CARDIO_EQUIPMENT } from './fittrack-cardio';
 import { EXERCISES } from './fittrack-exercises';
+import { weightFromLb, weightUnitLabel, type UnitSystem } from './units';
 import type {
   CardioEquipment,
   CardioWorkoutExercise,
@@ -59,7 +60,7 @@ export function createCardioWorkoutExercise(
   durationMinutes: number,
   distanceMiles: number,
 ): CardioWorkoutExercise {
-  return { equipment, durationMinutes, distanceMiles };
+  return { equipment, durationMinutes, distanceMiles, completed: false };
 }
 
 /**
@@ -99,6 +100,7 @@ export function createWorkoutFromHistoryEntry(
       equipment: { ...cardioExercise.equipment },
       durationMinutes: cardioExercise.durationMinutes,
       distanceMiles: cardioExercise.distanceMiles,
+      completed: false,
     })),
   };
 }
@@ -394,16 +396,104 @@ export function getWorkoutTotals(workout: WorkoutState) {
     (sum, exercise) => sum + exercise.sets.filter((set) => set.completed).length,
     0,
   );
-  const totalCardioMinutes = workout.cardioExercises.reduce(
+  const completedCardio = workout.cardioExercises.filter((cardioExercise) => cardioExercise.completed === true);
+  const totalCardioMinutes = completedCardio.reduce(
     (sum, cardioExercise) => sum + cardioExercise.durationMinutes,
     0,
   );
-  const totalCardioMiles = workout.cardioExercises.reduce(
+  const totalCardioMiles = completedCardio.reduce(
     (sum, cardioExercise) => sum + (cardioExercise.distanceMiles ?? 0),
     0,
   );
 
-  return { totalSets, completedSets, totalCardioMinutes, totalCardioMiles };
+  return {
+    totalSets,
+    completedSets,
+    totalCardioMinutes,
+    totalCardioMiles,
+    totalCardioCount: workout.cardioExercises.length,
+    completedCardioCount: completedCardio.length,
+  };
+}
+
+export interface LoggedSetDisplay {
+  label: string;
+  detail: string;
+  isWarmup: boolean;
+}
+
+function formatSetLoad(set: SetRecord, units: UnitSystem, logType?: WorkoutExercise['logType']): string {
+  const unit = weightUnitLabel(units);
+  if (logType === 'duration' && set.durationSeconds != null) {
+    return `${set.durationSeconds}s`;
+  }
+  // Bodyweight sets have no load to show ('10 reps', not '10 × 0 lb').
+  if (logType === 'reps' || !set.weight) {
+    return `${set.reps} reps`;
+  }
+  const weight = weightFromLb(set.weight, units);
+  return `${set.reps} × ${weight} ${unit}`;
+}
+
+/** Per-set display lines for completed sets, preserving warm-up vs working distinction. */
+export function describeLoggedSets(
+  workoutExercise: WorkoutExercise,
+  units: UnitSystem = 'us',
+): LoggedSetDisplay[] {
+  let workingNumber = 0;
+  return workoutExercise.sets
+    .filter((set) => set.completed)
+    .map((set) => {
+      const isWarmup = set.setType === 'warmup';
+      const label = isWarmup ? 'Warm-up' : `Set ${++workingNumber}`;
+      const rir = set.rir !== null ? ` · RIR ${set.rir}` : '';
+      return {
+        label,
+        detail: `${formatSetLoad(set, units, workoutExercise.logType)}${rir}`,
+        isWarmup,
+      };
+    });
+}
+
+/**
+ * Concise summary built from actual completed sets in the user's preferred units.
+ * Falls back gracefully to planned targets for legacy rows that have no set detail.
+ */
+export function summarizeLoggedExercise(
+  workoutExercise: WorkoutExercise,
+  units: UnitSystem = 'us',
+): string {
+  const unit = weightUnitLabel(units);
+  if (workoutExercise.sets.length === 0) {
+    const targetWeight = weightFromLb(workoutExercise.targetWeight ?? 0, units);
+    return `${workoutExercise.targetSets} × ${workoutExercise.targetReps} · ${targetWeight} ${unit}`;
+  }
+
+  const completed = workoutExercise.sets.filter((set) => set.completed);
+  if (completed.length === 0) {
+    return `0/${workoutExercise.sets.length} sets completed`;
+  }
+
+  const working = completed.filter((set) => set.setType !== 'warmup');
+  const warmups = completed.filter((set) => set.setType === 'warmup');
+  const pool = working.length > 0 ? working : warmups;
+  const best = [...pool].sort((a, b) => {
+    if (workoutExercise.logType === 'duration') {
+      return (b.durationSeconds ?? 0) - (a.durationSeconds ?? 0);
+    }
+    return b.weight - a.weight || b.reps - a.reps;
+  })[0];
+
+  let countLabel: string;
+  if (working.length > 0 && warmups.length > 0) {
+    countLabel = `${working.length} working · ${warmups.length} warm-up`;
+  } else if (working.length > 0) {
+    countLabel = `${working.length} ${working.length === 1 ? 'set' : 'sets'}`;
+  } else {
+    countLabel = `${warmups.length} warm-up`;
+  }
+
+  return `${countLabel} · best ${formatSetLoad(best, units, workoutExercise.logType)}`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -550,7 +640,7 @@ function mapExerciseRows(data: LoadedWorkoutData): WorkoutExercise[] {
   }));
 }
 
-function mapCardioRows(data: LoadedWorkoutData): CardioWorkoutExercise[] {
+function mapCardioRows(data: LoadedWorkoutData, defaultCompleted?: boolean): CardioWorkoutExercise[] {
   return [...data.cardio]
     .sort((a, b) => a.sort_order - b.sort_order)
     .map((ce) => ({
@@ -562,14 +652,23 @@ function mapCardioRows(data: LoadedWorkoutData): CardioWorkoutExercise[] {
       },
       durationMinutes: ce.duration_minutes,
       distanceMiles: ce.distance_miles,
+      ...(defaultCompleted !== undefined ? { completed: defaultCompleted } : {}),
     }));
 }
 
 export function mapActiveWorkoutToState(data: LoadedWorkoutData): WorkoutState {
+  // A workout starts at the first completed set. save_workout never writes
+  // workout_sets.completed_at and the active row's started_at stays NULL until
+  // completion, while the row itself is created when the routine auto-loads.
+  // So a cloud restore without a local draft can only fall back to the row's
+  // created_at, and only once something is completed.
+  const hasCompletedSet = data.sets.some((s) => s.completed);
+  const startedAt = hasCompletedSet ? data.workout.created_at : null;
   return {
     date: data.workout.workout_date,
     exercises: mapExerciseRows(data),
-    cardioExercises: mapCardioRows(data),
+    cardioExercises: mapCardioRows(data, false),
+    ...(startedAt ? { startedAt } : {}),
   };
 }
 

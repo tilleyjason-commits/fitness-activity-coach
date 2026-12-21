@@ -55,6 +55,49 @@ describe('forgot password on the login page', () => {
   });
 });
 
+describe('password minimum length on signup vs sign-in', () => {
+  it('shows an inline 8-character hint on signup and blocks shorter passwords before submit', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <Login />
+      </MemoryRouter>,
+    );
+    await user.click(screen.getByRole('button', { name: /create an account/i }));
+
+    expect(screen.getByText(/at least 8 characters/i)).toBeInTheDocument();
+    const passwordInput = screen.getByLabelText(/^password$/i);
+    expect(passwordInput).toHaveAttribute('minLength', '8');
+
+    await user.type(screen.getByLabelText(/email/i), 'new@example.com');
+    await user.type(passwordInput, 'short77');
+    await user.click(screen.getByRole('button', { name: /create account/i }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/at least 8 characters/i);
+    expect(auth.signUp).not.toHaveBeenCalled();
+  });
+
+  it('allows existing accounts with shorter passwords to sign in without a length hint', async () => {
+    auth.signIn.mockResolvedValue(null);
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <Login />
+      </MemoryRouter>,
+    );
+
+    expect(screen.queryByText(/at least 8 characters/i)).not.toBeInTheDocument();
+    const passwordInput = screen.getByLabelText(/^password$/i);
+    expect(passwordInput).not.toHaveAttribute('minLength');
+
+    await user.type(screen.getByLabelText(/email/i), 'existing@example.com');
+    await user.type(passwordInput, '6chars');
+    await user.click(screen.getByRole('button', { name: /^sign in$/i }));
+
+    expect(auth.signIn).toHaveBeenCalledWith('existing@example.com', '6chars');
+  });
+});
+
 describe('reset password page', () => {
   function renderReset() {
     return render(
@@ -79,6 +122,15 @@ describe('reset password page', () => {
     auth.passwordRecovery = true;
     const user = userEvent.setup();
     renderReset();
+    expect(screen.getByText(/at least 8 characters/i)).toBeInTheDocument();
+    await user.type(screen.getByLabelText(/^new password/i), 'short77');
+    await user.type(screen.getByLabelText(/confirm/i), 'short77');
+    await user.click(screen.getByRole('button', { name: /save new password/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/at least 8 characters/i);
+    expect(auth.updatePassword).not.toHaveBeenCalled();
+
+    await user.clear(screen.getByLabelText(/^new password/i));
+    await user.clear(screen.getByLabelText(/confirm/i));
     await user.type(screen.getByLabelText(/^new password/i), 'correct-horse');
     await user.type(screen.getByLabelText(/confirm/i), 'different-one');
     await user.click(screen.getByRole('button', { name: /save new password/i }));

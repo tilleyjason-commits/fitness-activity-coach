@@ -135,6 +135,21 @@ describe('saveWorkoutState via save_workout RPC', () => {
     expect(fromMock).not.toHaveBeenCalled();
   });
 
+  it('strips local-only startedAt and cardio completed fields from the save_workout RPC payload', async () => {
+    const { saveWorkoutState } = await import('~/lib/workout-repo');
+    await saveWorkoutState('owner-a', {
+      ...WORKOUT,
+      startedAt: '2026-07-20T09:00:00.000Z',
+      cardioExercises: [{ ...WORKOUT.cardioExercises[0], completed: true }],
+    });
+
+    const [, payload] = rpcMock.mock.calls[0] as [string, Record<string, unknown>];
+    expect(payload).not.toHaveProperty('startedAt');
+    expect(payload).not.toHaveProperty('started_at');
+    const cardio = payload.p_cardio as Record<string, unknown>[];
+    expect(cardio[0]).not.toHaveProperty('completed');
+  });
+
   it('throws a visible error and performs no table writes when the RPC fails', async () => {
     const { saveWorkoutState } = await import('~/lib/workout-repo');
     rpcMock.mockImplementation(() =>
