@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import LogNutrition from '~/pages/LogNutrition';
 import LogTraining from '~/pages/LogTraining';
 import { createEmptyWeeklyRoutines } from '~/lib/workout-mappers';
 import type { Weekday } from '~/lib/types';
-import { format } from 'date-fns';
+import { format, subDays } from 'date-fns';
 
 const useDailyLogMock = vi.fn();
 vi.mock('~/hooks/useDailyLog', () => ({
@@ -31,7 +32,7 @@ vi.mock('~/lib/workout-repo', () => ({
 }));
 
 const today = format(new Date(), 'yyyy-MM-dd');
-const emptyHook = { log: null, loading: false, saving: false, error: null, save: vi.fn(), reload: vi.fn() };
+const emptyHook = { log: null, loading: false, saving: false, error: null, loadError: null, save: vi.fn(), reload: vi.fn() };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -336,5 +337,129 @@ describe('missed-session edit keeps saved exercises (blocker: Save deletes saved
     expect(saveButton).toBeDisabled();
     await user.click(saveButton);
     expect(replaceExerciseLogsMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('missed-session Save waits for this date\'s daily log (blocker: failed read wipes the day)', () => {
+  const yesterday = format(subDays(new Date(), 1), 'yyyy-MM-dd');
+  const LOG_A = { id: 'dl-A', log_date: today, training_session_type: 'Push', compound_rir: 2, isolation_rir: null, double_progression_followed: null, barbell_squat_done: false, barbell_ohp_done: false };
+  const BENCH_A = { id: 'ex-A', daily_log_id: 'dl-A', exercise_name: 'Bench A', sets_completed: 3, target_sets: null, reps_completed: 8, target_reps: null, weight_lb: 135, rir: 2, notes: null };
+  const LOAD_ERROR = 'Failed to load log';
+  // The day's row exists on the server, so an upsert after a failed read
+  // returns it: replacing its exercises with an empty grid would wipe them.
+  const saveExisting = vi.fn();
+  const NO_RELOAD = vi.fn();
+
+  beforeEach(() => {
+    saveExisting.mockResolvedValue({ id: 'dl-A', log_date: today });
+    getExerciseLogsMock.mockImplementation(async (ids: string[]) => (ids[0] === 'dl-A' ? [BENCH_A] : []));
+  });
+
+  function renderPage() {
+    return render(
+      <MemoryRouter initialEntries={['/log/training']}>
+        <LogTraining />
+      </MemoryRouter>,
+    );
+  }
+
+  it('a failed read shows an error with Retry, disables Save and never replaces exercises', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event');
+    const user = userEvent.setup();
+    useDailyLogMock.mockReturnValue({
+      ...emptyHook,
+      error: LOAD_ERROR,
+      loadError: LOAD_ERROR,
+      save: saveExisting,
+      reload: NO_RELOAD,
+    });
+
+    renderPage();
+    expect(await screen.findByText(/could not load this date/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+    const saveButton = screen.getByRole('button', { name: /save training/i });
+    expect(saveButton).toBeDisabled();
+    await user.click(saveButton);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(saveExisting).not.toHaveBeenCalled();
+    expect(replaceExerciseLogsMock).not.toHaveBeenCalled();
+  });
+
+  it('switching from a loaded date to one whose read fails never writes the first date rows', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event');
+    const user = userEvent.setup();
+    const saveB = vi.fn().mockResolvedValue({ id: 'dl-B', log_date: yesterday });
+    const hookA = { ...emptyHook, log: LOG_A, save: saveExisting };
+    // The previous hook kept the old row after a failed read for a new date.
+    const hookB = { ...emptyHook, log: LOG_A, error: LOAD_ERROR, loadError: LOAD_ERROR, save: saveB, reload: NO_RELOAD };
+    useDailyLogMock.mockImplementation((date: string) => (date === today ? hookA : hookB));
+
+    renderPage();
+    expect(await screen.findByDisplayValue('Bench A')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Date'), { target: { value: yesterday } });
+    expect(await screen.findByText(/could not load this date/i)).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('Bench A')).not.toBeInTheDocument();
+    const saveButton = screen.getByRole('button', { name: /save training/i });
+    expect(saveButton).toBeDisabled();
+    await user.click(saveButton);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(saveB).not.toHaveBeenCalled();
+    expect(replaceExerciseLogsMock).not.toHaveBeenCalled();
+  });
+
+  it('a row loaded for another date never enables Save, even without an error', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event');
+    const user = userEvent.setup();
+    const saveB = vi.fn().mockResolvedValue({ id: 'dl-B', log_date: yesterday });
+    const hookA = { ...emptyHook, log: LOG_A, save: saveExisting };
+    const hookStale = { ...emptyHook, log: LOG_A, save: saveB };
+    useDailyLogMock.mockImplementation((date: string) => (date === today ? hookA : hookStale));
+
+    renderPage();
+    expect(await screen.findByDisplayValue('Bench A')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Date'), { target: { value: yesterday } });
+    await waitFor(() => expect(useDailyLogMock).toHaveBeenCalledWith(yesterday));
+    await new Promise((r) => setTimeout(r, 20));
+    const saveButton = screen.getByRole('button', { name: /save training/i });
+    expect(saveButton).toBeDisabled();
+    await user.click(saveButton);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(saveB).not.toHaveBeenCalled();
+    expect(replaceExerciseLogsMock).not.toHaveBeenCalled();
+  });
+
+  it('Retry reloads the daily log, restores saved exercises and enables Save', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event');
+    const user = userEvent.setup();
+    const reloadSpy = vi.fn();
+    useDailyLogMock.mockImplementation(function useFakeDailyLog() {
+      const [loaded, setLoaded] = useState(false);
+      const reload = async () => {
+        reloadSpy();
+        setLoaded(true);
+      };
+      return loaded
+        ? { ...emptyHook, log: LOG_A, save: saveExisting, reload }
+        : { ...emptyHook, error: LOAD_ERROR, loadError: LOAD_ERROR, save: saveExisting, reload };
+    });
+
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: /retry/i }));
+
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(await screen.findByDisplayValue('Bench A')).toBeInTheDocument();
+    expect(screen.queryByText(/could not load this date/i)).not.toBeInTheDocument();
+    const saveButton = screen.getByRole('button', { name: /save training/i });
+    await waitFor(() => expect(saveButton).toBeEnabled());
+    await user.click(saveButton);
+    await waitFor(() => expect(replaceExerciseLogsMock).toHaveBeenCalled());
+    expect(replaceExerciseLogsMock.mock.calls.at(-1)?.[0]).toBe('dl-A');
+    const names = (replaceExerciseLogsMock.mock.calls.at(-1)?.[1] as Array<{ exercise_name: string }>).map(
+      (i) => i.exercise_name,
+    );
+    expect(names).toEqual(['Bench A']);
   });
 });

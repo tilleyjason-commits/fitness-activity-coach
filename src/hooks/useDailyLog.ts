@@ -15,6 +15,8 @@ interface UseDailyLogResult {
   loading: boolean;
   saving: boolean;
   error: string | null;
+  /** Non-null when the last read of this date's daily_logs row failed. */
+  loadError: string | null;
   /** Current date still has a queued save that has not reached the server. */
   pending: boolean;
   /** Upsert a partial patch onto the day's row (creates it if missing). */
@@ -45,6 +47,7 @@ export function useDailyLog(date: string): UseDailyLogResult {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   // Reads and flushes keep the generation they started with. A newer save,
   // selection, or read must be the only one allowed to publish.
@@ -57,12 +60,14 @@ export function useDailyLog(date: string): UseDailyLogResult {
     if (!scopeUser) {
       if (gen === readGen.current) {
         setLog(null);
+        setLoadError(null);
         setLoading(false);
       }
       return;
     }
     setLoading(true);
     setError(null);
+    setLoadError(null);
     try {
       const row = await getDailyLog(scopeUser, scopeDate);
       if (gen !== readGen.current) return;
@@ -72,7 +77,11 @@ export function useDailyLog(date: string): UseDailyLogResult {
       if (item?.lastError) setError(item.lastError);
     } catch (e) {
       if (gen !== readGen.current) return;
-      setError(e instanceof Error ? e.message : 'Failed to load log');
+      const message = e instanceof Error ? e.message : 'Failed to load log';
+      // Server state for this date is unknown: never keep an older row.
+      setLog(null);
+      setLoadError(message);
+      setError(message);
     } finally {
       if (gen === readGen.current) setLoading(false);
     }
@@ -147,5 +156,5 @@ export function useDailyLog(date: string): UseDailyLogResult {
     [userId, date],
   );
 
-  return { log, loading, saving, error, pending, save, reload };
+  return { log, loading, saving, error, loadError, pending, save, reload };
 }

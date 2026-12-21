@@ -270,3 +270,43 @@ describe('useDailyLog publish scope', () => {
     expect(result.current.error).toBeNull();
   });
 });
+
+describe('useDailyLog loadError', () => {
+  it('reports a failed read as loadError and clears it when a retry succeeds', async () => {
+    db.getDailyLog.mockRejectedValueOnce(new Error('network down'));
+    const { useDailyLog } = await import('~/hooks/useDailyLog');
+    const { result } = renderHook(() => useDailyLog(DATE));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    expect(result.current.loadError).not.toBeNull();
+    expect(result.current.log).toBeNull();
+
+    db.getDailyLog.mockResolvedValue(row({ weekly_weight_lb: 170 }));
+    await act(async () => {
+      await result.current.reload();
+    });
+
+    expect(result.current.loadError).toBeNull();
+    expect(result.current.log?.weekly_weight_lb).toBe(170);
+  });
+
+  it('a failed read for a new date never hands back the previous date row', async () => {
+    const dateA = '2026-11-18';
+    const dateB = '2026-11-19';
+    db.getDailyLog.mockImplementation(async (_user: string, date: string) => {
+      if (date === dateB) throw new Error('network down');
+      return row({ id: 'log-A', log_date: dateA });
+    });
+    const { useDailyLog } = await import('~/hooks/useDailyLog');
+    const { result, rerender } = renderHook(({ date }) => useDailyLog(date), {
+      initialProps: { date: dateA },
+    });
+    await waitFor(() => expect(result.current.log?.id).toBe('log-A'));
+    expect(result.current.loadError).toBeNull();
+
+    rerender({ date: dateB });
+    await waitFor(() => expect(result.current.loadError).not.toBeNull());
+
+    expect(result.current.log).toBeNull();
+  });
+});

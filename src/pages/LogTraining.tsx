@@ -94,14 +94,15 @@ function entriesFromRoutine(routine: DailyRoutine, savedExercises: ExerciseLog[]
 interface SavedExercisesState {
   logId: string | null;
   rows: ExerciseLog[];
-  status: 'loading' | 'loaded' | 'failed';
+  /** 'unknown': the day's daily_logs row itself is not known for this date. */
+  status: 'unknown' | 'loading' | 'loaded' | 'failed';
 }
 
 export default function LogTraining() {
   const navigate = useNavigate();
   const today = format(new Date(), 'yyyy-MM-dd');
   const [date, setDate] = useState(today);
-  const { log, loading, saving, error, save } = useDailyLog(date);
+  const { log, loading, saving, error, loadError, save, reload } = useDailyLog(date);
   const { user } = useAuth();
   const { profile } = useProfile();
   const [hasLiveWorkout, setHasLiveWorkout] = useState(false);
@@ -161,9 +162,14 @@ export default function LogTraining() {
   });
   const [savedAttempt, setSavedAttempt] = useState(0);
   const savedExercises = saved.rows;
+  // The day's row must be known for THIS date: loaded, or confirmed absent.
+  // After a failed read the row may still exist on the server, and a row
+  // left over from another date would send its exercises into this day.
+  const dailyLogKnown = !loadError && (log === null || log.log_date === date);
   // Save replaces the day's exercise_logs, so it is allowed only once every
   // saved row for this exact log is in the grid.
-  const savedReady = saved.status === 'loaded' && saved.logId === (log?.id ?? null);
+  const savedReady =
+    dailyLogKnown && saved.status === 'loaded' && saved.logId === (log?.id ?? null);
   const [compoundRir, setCompoundRir] = useState('');
   const [isolationRir, setIsolationRir] = useState('');
   const [doubleProgression, setDoubleProgression] = useState(false);
@@ -176,8 +182,11 @@ export default function LogTraining() {
     if (loading) return;
     const dateWeekday = format(parseISO(date), 'EEEE') as Weekday;
     const weekdayRoutine = configuredRoutines.find((r) => r.day === dateWeekday) ?? null;
+    // A failed read (or a row from another date) says nothing about this
+    // date: show none of it, and keep Save off until a read succeeds.
+    const logUnknown = Boolean(loadError) || (log !== null && log.log_date !== date);
 
-    if (!log) {
+    if (!log || logUnknown) {
       if (weekdayRoutine) {
         setSelectedDay(weekdayRoutine.day);
         setCustomSessionName('');
@@ -185,7 +194,7 @@ export default function LogTraining() {
         setSelectedDay(CUSTOM_SESSION);
         setCustomSessionName('');
       }
-      setSaved({ logId: null, rows: [], status: 'loaded' });
+      setSaved({ logId: null, rows: [], status: logUnknown ? 'unknown' : 'loaded' });
       setCompoundRir('');
       setIsolationRir('');
       setDoubleProgression(false);
@@ -229,7 +238,7 @@ export default function LogTraining() {
     return () => {
       active = false;
     };
-  }, [log, loading, date, configuredRoutines, savedAttempt]);
+  }, [log, loading, loadError, date, configuredRoutines, savedAttempt]);
 
   const activeRoutine =
     selectedDay === CUSTOM_SESSION
@@ -419,6 +428,21 @@ export default function LogTraining() {
             Add exercise
           </button>
         </div>
+        {loadError && (
+          <div className="card">
+            <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">
+              Could not load this date&apos;s training log. Saving is paused so saved exercises are
+              not overwritten.
+            </p>
+            <button
+              type="button"
+              onClick={() => void reload()}
+              className="min-h-11 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-800"
+            >
+              Retry
+            </button>
+          </div>
+        )}
         {saved.status === 'failed' && saved.logId === (log?.id ?? null) && (
           <div className="card">
             <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">
@@ -604,7 +628,12 @@ export default function LogTraining() {
         </div>
       </section>
 
-      {(error || saveError) && <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{error ?? saveError}</p>}
+      {/* A load failure has its own message and Retry above. */}
+      {((error && !loadError) || saveError) && (
+        <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">
+          {(loadError ? null : error) ?? saveError}
+        </p>
+      )}
 
       <button type="submit" disabled={saving || loading || !savedReady} className="btn-primary">
         {saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
