@@ -1,11 +1,72 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { downloadTrainingCsv } from '~/lib/export';
-import { createEmptyWeeklyRoutines } from '~/lib/workout-mappers';
 
-const fromMock = vi.fn();
+/**
+ * The export reads every table through the (mocked) Supabase client. The fake
+ * below behaves like hosted PostgREST: eq/in filters apply, `.range()` pages,
+ * and a request without `.range()` is silently capped at 1000 rows.
+ */
+
+type Row = Record<string, unknown>;
+const POSTGREST_MAX_ROWS = 1000;
+const tables: Record<string, Row[]> = {};
+const rangeCalls: Array<{ table: string; from: number; to: number }> = [];
+
+function tableBuilder(table: string) {
+  const filters: Array<(row: Row) => boolean> = [];
+  let range: [number, number] | null = null;
+  let mode: 'many' | 'maybeSingle' | 'single' = 'many';
+  const b: Record<string, unknown> = {};
+  const self = () => b;
+  b.select = self;
+  b.order = self;
+  b.limit = self;
+  b.eq = (column: string, value: unknown) => {
+    filters.push((row) => row[column] === value);
+    return b;
+  };
+  b.in = (column: string, values: unknown[]) => {
+    filters.push((row) => values.includes(row[column]));
+    return b;
+  };
+  b.gte = (column: string, value: string) => {
+    filters.push((row) => String(row[column]) >= value);
+    return b;
+  };
+  b.lte = (column: string, value: string) => {
+    filters.push((row) => String(row[column]) <= value);
+    return b;
+  };
+  b.range = (from: number, to: number) => {
+    range = [from, to];
+    rangeCalls.push({ table, from, to });
+    return b;
+  };
+  b.maybeSingle = () => {
+    mode = 'maybeSingle';
+    return b;
+  };
+  b.single = () => {
+    mode = 'single';
+    return b;
+  };
+  b.then = (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) => {
+    const rows = (tables[table] ?? []).filter((row) => filters.every((f) => f(row)));
+    let data: unknown;
+    if (mode !== 'many') {
+      data = rows[0] ?? null;
+    } else {
+      const [from, to] = range ?? [0, POSTGREST_MAX_ROWS - 1];
+      data = rows.slice(from, Math.min(to + 1, from + POSTGREST_MAX_ROWS));
+    }
+    return Promise.resolve({ data, error: null }).then(resolve, reject);
+  };
+  return b;
+}
+
 vi.mock('~/lib/supabase', () => ({
   supabase: {
-    from: (...a: unknown[]) => fromMock(...a),
+    from: (table: string) => tableBuilder(table),
     storage: {
       from: vi.fn(() => {
         throw new Error('Export must not call storage / createSignedUrl');
@@ -14,345 +75,345 @@ vi.mock('~/lib/supabase', () => ({
   },
 }));
 
-const db = {
-  getProfile: vi.fn(),
-  getLogsBetween: vi.fn(),
-  listSupplements: vi.fn(),
-};
-vi.mock('~/lib/db', () => ({
-  getProfile: (...a: unknown[]) => db.getProfile(...a),
-  getLogsBetween: (...a: unknown[]) => db.getLogsBetween(...a),
-  listSupplements: (...a: unknown[]) => db.listSupplements(...a),
+const getProfileMock = vi.fn();
+vi.mock('~/lib/db', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('~/lib/db')>()),
+  getProfile: (...a: unknown[]) => getProfileMock(...a),
 }));
 
-const workoutRepo = {
-  getWorkoutHistory: vi.fn(),
-  getWeeklyRoutines: vi.fn(),
-};
-vi.mock('~/lib/workout-repo', () => ({
-  getWorkoutHistory: (...a: unknown[]) => workoutRepo.getWorkoutHistory(...a),
-  getWeeklyRoutines: (...a: unknown[]) => workoutRepo.getWeeklyRoutines(...a),
-}));
-
-const planRepo = {
-  listMeasurements: vi.fn(),
-  listPlans: vi.fn(),
-  getPlan: vi.fn(),
-};
-vi.mock('~/lib/plan-repo', () => ({
-  listMeasurements: (...a: unknown[]) => planRepo.listMeasurements(...a),
-  listPlans: (...a: unknown[]) => planRepo.listPlans(...a),
-  getPlan: (...a: unknown[]) => planRepo.getPlan(...a),
-}));
-
-function queryBuilder(result: { data?: unknown; error?: { message: string } | null }) {
-  const b: Record<string, unknown> = {};
-  for (const m of ['select', 'eq', 'order', 'maybeSingle']) {
-    b[m] = vi.fn(() => b);
-  }
-  b.then = (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) =>
-    Promise.resolve({ data: null, error: null, ...result }).then(resolve, reject);
-  return b;
+function dailyLogRow(id: string, date: string, overrides: Row = {}): Row {
+  return {
+    id,
+    user_id: 'u1',
+    log_date: date,
+    day_of_week: 'Sunday',
+    training_done: true,
+    training_session_type: 'Upper',
+    compound_rir: 2,
+    isolation_rir: 1,
+    double_progression_followed: true,
+    barbell_squat_done: false,
+    barbell_ohp_done: false,
+    daily_calories: 2200,
+    daily_protein_g: 170,
+    daily_carbs_g: 230,
+    daily_fat_g: 60,
+    pre_gym_snack_time: '07:15',
+    post_gym_meal_time: '09:15',
+    snack_3pm_logged: true,
+    casein_taken: true,
+    dinner_logged: true,
+    dinner_plates: 1,
+    dinner_protein_first: true,
+    candy_cravings_today: 0,
+    creatine_taken: true,
+    beta_alanine_taken: false,
+    omega3_taken: false,
+    vitamin_d_taken: false,
+    magnesium_taken: false,
+    caffeine_mg: 200,
+    last_caffeine_time: '11:00',
+    caffeine_cutoff_respected: true,
+    bedtime: '22:00',
+    waketime: '06:00',
+    last_screen_time: '21:30',
+    early_wake: false,
+    sleep_quality: 4,
+    energy_score: 4,
+    stress_score: 2,
+    hunger_score: 2,
+    meals_count: 4,
+    compound_rest_sec: 150,
+    isolation_rest_sec: 90,
+    session_minutes: 65,
+    full_rom_followed: true,
+    last_deload_date: null,
+    weekly_weight_lb: 175,
+    weekly_waist_inches: 33.5,
+    notes: null,
+    created_at: `${date}T00:00:00Z`,
+    ...overrides,
+  };
 }
 
-describe('full CSV personal data export (#23)', () => {
-  let capturedBlob: Blob | null = null;
-  let capturedFilename = '';
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    capturedBlob = null;
-    capturedFilename = '';
-
-    vi.stubGlobal('URL', {
-      createObjectURL: vi.fn((blob: Blob) => {
-        capturedBlob = blob;
-        return 'blob:export';
-      }),
-      revokeObjectURL: vi.fn(),
-    });
-    const origCreate = document.createElement.bind(document);
-    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
-      const el = origCreate(tag);
-      if (tag === 'a') {
-        vi.spyOn(el, 'click').mockImplementation(() => {
-          capturedFilename = (el as HTMLAnchorElement).download;
-        });
-      }
-      return el;
-    });
-
-    db.getProfile.mockResolvedValue({
-      id: 'u1',
+function seedBaseTables() {
+  for (const key of Object.keys(tables)) delete tables[key];
+  tables.user_settings = [
+    { user_id: 'u1', preferred_units: 'kg', default_rest_timer_seconds: 120, theme: 'dark-neon' },
+  ];
+  tables.daily_logs = [
+    dailyLogRow('dl-1', '2026-12-20', { notes: '=HYPERLINK("http://evil.example","note")' }),
+  ];
+  tables.meal_logs = [
+    {
+      id: 'ml-1',
+      daily_log_id: 'dl-1',
+      meal_slot: 'breakfast',
+      meal_time: '07:30',
+      raw_input: 'eggs and oats',
+      total_calories: 520,
+      total_protein_g: 36,
+      total_carbs_g: 50,
+      total_fat_g: 18,
+      created_at: '2026-12-20T07:30:00Z',
+    },
+  ];
+  tables.meal_foods = [
+    {
+      id: 'mf-1',
+      meal_log_id: 'ml-1',
+      food_name: 'Whole eggs',
+      quantity: 3,
+      unit: 'large',
+      calories: 210,
+      protein_g: 18,
+      carbs_g: 1,
+      fat_g: 15,
+      confidence: 'high',
+      created_at: '2026-12-20T07:30:00Z',
+    },
+  ];
+  tables.user_supplements = [
+    {
+      id: 'sup-1',
       user_id: 'u1',
-      age: 34,
-      height_cm: 178,
-      weight_lb: 175,
-      bodyfat_pct: 18,
-      goal_weight_lb: 168,
-      goal_bodyfat_pct: 14,
-      training_years: 4,
-      training_time: '08:00',
-      coaching_flags: ['habit_casein'],
-    });
-    db.getLogsBetween.mockResolvedValue([
-      {
-        id: 'dl-1',
-        user_id: 'u1',
-        log_date: '2026-12-20',
-        day_of_week: 'Sunday',
-        training_done: true,
-        training_session_type: 'Upper',
-        compound_rir: 2,
-        isolation_rir: 1,
-        double_progression_followed: true,
-        barbell_squat_done: false,
-        barbell_ohp_done: false,
-        daily_calories: 2200,
-        daily_protein_g: 170,
-        daily_carbs_g: 230,
-        daily_fat_g: 60,
-        pre_gym_snack_time: '07:15',
-        post_gym_meal_time: '09:15',
-        snack_3pm_logged: true,
-        casein_taken: true,
-        dinner_logged: true,
-        dinner_plates: 1,
-        dinner_protein_first: true,
-        candy_cravings_today: 0,
-        creatine_taken: true,
-        beta_alanine_taken: false,
-        omega3_taken: false,
-        vitamin_d_taken: false,
-        magnesium_taken: false,
-        caffeine_mg: 200,
-        last_caffeine_time: '11:00',
-        caffeine_cutoff_respected: true,
-        bedtime: '22:00',
-        waketime: '06:00',
-        last_screen_time: '21:30',
-        early_wake: false,
-        sleep_quality: 4,
-        energy_score: 4,
-        stress_score: 2,
-        hunger_score: 2,
-        meals_count: 4,
-        compound_rest_sec: 150,
-        isolation_rest_sec: 90,
-        session_minutes: 65,
-        full_rom_followed: true,
-        last_deload_date: null,
-        weekly_weight_lb: 175,
-        weekly_waist_inches: 33.5,
-        notes: '=HYPERLINK("http://evil.example","note")',
-        created_at: '2026-12-20T00:00:00Z',
-      },
-    ]);
-    db.listSupplements.mockResolvedValue([
-      {
-        id: 'sup-1',
-        user_id: 'u1',
-        slug: 'creatine',
-        name: '+Creatine Mono',
-        dose_amount: 5,
-        dose_unit: 'g',
-        instructions: 'daily',
-        active: true,
-        sort_order: 0,
-        created_at: '2026-12-01T00:00:00Z',
-        updated_at: '2026-12-01T00:00:00Z',
-      },
-    ]);
-    workoutRepo.getWorkoutHistory.mockResolvedValue([
-      {
-        id: 'w1',
-        date: '2026-12-20',
-        loggedAt: '2026-12-20T10:00:00Z',
-        totalSets: 1,
-        completedSets: 1,
-        totalCardioMinutes: 20,
-        totalCardioMiles: 2,
-        exercises: [
-          {
-            exercise: { id: 'bench', name: 'Bench Press', muscleGroup: 'Chest' },
-            targetSets: 3,
-            targetReps: 8,
-            targetWeight: 185,
-            sets: [{ reps: 8, weight: 185, rir: 2, completed: true, setType: 'working' }],
-          },
-        ],
-        cardioExercises: [
-          {
-            equipment: { id: 'treadmill', name: 'Treadmill', category: 'Cardio', description: '' },
-            durationMinutes: 20,
-            distanceMiles: 2,
-          },
-        ],
-      },
-    ]);
-    const routines = createEmptyWeeklyRoutines();
-    routines.Monday = {
-      day: 'Monday',
+      slug: 'creatine',
+      name: '+Creatine Mono',
+      dose_amount: 5,
+      dose_unit: 'g',
+      instructions: 'daily',
+      active: true,
+      sort_order: 0,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    },
+  ];
+  tables.supplement_logs = [
+    {
+      id: 'sl-1',
+      user_id: 'u1',
+      supplement_id: 'sup-1',
+      log_date: '2026-12-20',
+      created_at: '2026-12-20T08:00:00Z',
+    },
+  ];
+  tables.workouts = [
+    {
+      id: 'w1',
+      user_id: 'u1',
+      workout_date: '2026-12-20',
+      status: 'completed',
+      created_at: '2026-12-20T09:00:00Z',
+      updated_at: '2026-12-20T10:00:00Z',
+    },
+  ];
+  tables.workout_exercises = [
+    {
+      id: 'we-1',
+      workout_id: 'w1',
+      exercise_id: 'bench',
+      exercise_name: 'Bench Press',
+      muscle_group: 'Chest',
+      target_sets: 3,
+      target_reps: 8,
+      target_weight: 185,
+      sort_order: 0,
+    },
+  ];
+  tables.workout_sets = [
+    {
+      id: 'ws-1',
+      workout_exercise_id: 'we-1',
+      set_number: 1,
+      reps: 8,
+      weight: 185,
+      rir: 2,
+      completed: true,
+      completed_at: '2026-12-20T09:10:00Z',
+      set_type: 'working',
+    },
+  ];
+  tables.workout_cardio = [
+    {
+      id: 'wc-1',
+      workout_id: 'w1',
+      equipment_id: 'treadmill',
+      equipment_name: 'Treadmill',
+      equipment_category: 'Cardio',
+      duration_minutes: 20,
+      distance_miles: 2,
+      sort_order: 0,
+    },
+  ];
+  tables.routines = [
+    {
+      id: 'r-mon',
+      user_id: 'u1',
+      day_of_week: 'Monday',
       name: 'Push',
-      exercises: [
-        {
-          exercise: { id: 'bench', name: 'Bench Press', muscleGroup: 'Chest' },
-          targetSets: 3,
-          targetReps: 8,
-          targetWeight: 185,
-          setTargets: [{ reps: 8, weight: 185 }],
-        },
-      ],
-      cardioExercises: [],
-    };
-    workoutRepo.getWeeklyRoutines.mockResolvedValue(routines);
-    planRepo.listMeasurements.mockResolvedValue([
-      {
-        id: 'm1',
-        measuredOn: '2026-12-20',
-        chestIn: 40,
-        armIn: 15,
-        thighIn: 23,
-        hipIn: 38,
-        neckIn: 15.5,
-        calfIn: 15,
-        notes: '-check waist',
-      },
-    ]);
-    planRepo.listPlans.mockResolvedValue([
-      {
-        id: 'p1',
-        name: '4-Day Upper/Lower',
-        focus: 'maintaining',
-        level: 'intermediate',
-        description: 'Balanced plan',
-        weekCount: 4,
-        currentWeek: 1,
-        active: true,
-      },
-    ]);
-    planRepo.getPlan.mockResolvedValue({
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    },
+  ];
+  tables.routine_items = [
+    {
+      id: 'ri-1',
+      routine_id: 'r-mon',
+      item_type: 'strength',
+      exercise_id: 'bench',
+      exercise_name: 'Bench Press',
+      muscle_group: 'Chest',
+      target_sets: 3,
+      target_reps: 8,
+      target_weight: 185,
+      set_targets: [{ reps: 8, weight: 185 }],
+      cardio_equipment_id: null,
+      cardio_equipment_name: null,
+      duration_minutes: null,
+      distance_miles: null,
+      sort_order: 0,
+    },
+  ];
+  tables.body_measurements = [
+    {
+      id: 'm1',
+      user_id: 'u1',
+      measured_on: '2026-12-20',
+      chest_in: 40,
+      arm_in: 15,
+      thigh_in: 23,
+      hip_in: 38,
+      neck_in: 15.5,
+      calf_in: 15,
+      notes: '-check waist',
+    },
+  ];
+  tables.training_plans = [
+    {
       id: 'p1',
+      user_id: 'u1',
       name: '4-Day Upper/Lower',
       focus: 'maintaining',
       level: 'intermediate',
       description: 'Balanced plan',
-      weekCount: 4,
-      currentWeek: 1,
+      week_count: 4,
+      current_week: 1,
       active: true,
-      days: [
-        {
-          weekIndex: 1,
-          dayIndex: 0,
-          weekday: 'Monday',
-          name: 'Upper 1',
-          restDay: false,
-          exercises: [
-            {
-              exerciseId: 'bench',
-              name: 'Bench Press',
-              muscleGroup: 'Chest',
-              equipment: 'Barbell',
-              logType: 'weight_reps',
-              restSeconds: 120,
-              supersetGroup: null,
-              notes: '@pause at chest',
-              sets: [
-                {
-                  setIndex: 1,
-                  setType: 'working',
-                  reps: 8,
-                  weight: 185,
-                  durationSeconds: null,
-                  restSeconds: 120,
-                },
-              ],
-            },
-          ],
-        },
-      ],
-    });
+    },
+  ];
+  tables.plan_days = [
+    {
+      id: 'pd-1',
+      plan_id: 'p1',
+      user_id: 'u1',
+      week_index: 1,
+      day_index: 0,
+      weekday: 'Monday',
+      name: 'Upper 1',
+      rest_day: false,
+      sort_order: 0,
+    },
+  ];
+  tables.plan_exercises = [
+    {
+      id: 'pe-1',
+      plan_day_id: 'pd-1',
+      user_id: 'u1',
+      exercise_id: 'bench',
+      exercise_name: 'Bench Press',
+      muscle_group: 'Chest',
+      equipment: 'Barbell',
+      log_type: 'weight_reps',
+      rest_seconds: 120,
+      superset_group: null,
+      notes: '@pause at chest',
+      sort_order: 0,
+    },
+  ];
+  tables.plan_sets = [
+    {
+      id: 'ps-1',
+      plan_exercise_id: 'pe-1',
+      user_id: 'u1',
+      set_index: 1,
+      set_type: 'working',
+      reps: 8,
+      weight: 185,
+      duration_seconds: null,
+      rest_seconds: 120,
+    },
+  ];
+  tables.progress_photos = [
+    { id: 'ph-1', user_id: 'u1', taken_on: '2026-12-20', caption: 'Front relaxed', storage_path: 'u1/photo-1.jpg' },
+  ];
+}
 
-    fromMock.mockImplementation((table: string) => {
-      switch (table) {
-        case 'user_settings':
-          return queryBuilder({
-            data: { preferred_units: 'kg', default_rest_timer_seconds: 120, theme: 'dark-neon' },
-          });
-        case 'meal_logs':
-          return queryBuilder({
-            data: [
-              {
-                id: 'ml-1',
-                daily_log_id: 'dl-1',
-                meal_slot: 'breakfast',
-                meal_time: '07:30',
-                raw_input: 'eggs and oats',
-                total_calories: 520,
-                total_protein_g: 36,
-                total_carbs_g: 50,
-                total_fat_g: 18,
-                created_at: '2026-12-20T07:30:00Z',
-              },
-            ],
-          });
-        case 'meal_foods':
-          return queryBuilder({
-            data: [
-              {
-                id: 'mf-1',
-                meal_log_id: 'ml-1',
-                food_name: 'Whole eggs',
-                quantity: 3,
-                unit: 'large',
-                calories: 210,
-                protein_g: 18,
-                carbs_g: 1,
-                fat_g: 15,
-                confidence: 'high',
-                created_at: '2026-12-20T07:30:00Z',
-              },
-            ],
-          });
-        case 'supplement_logs':
-          return queryBuilder({
-            data: [
-              {
-                id: 'sl-1',
-                user_id: 'u1',
-                supplement_id: 'sup-1',
-                log_date: '2026-12-20',
-                created_at: '2026-12-20T08:00:00Z',
-              },
-            ],
-          });
-        case 'progress_photos':
-          return queryBuilder({
-            data: [
-              {
-                taken_on: '2026-12-20',
-                caption: 'Front relaxed',
-                storage_path: 'u1/photo-1.jpg',
-              },
-            ],
-          });
-        default:
-          return queryBuilder({ data: [] });
-      }
-    });
+let capturedBlob: Blob | null = null;
+let capturedFilename = '';
+let revokeMock: ReturnType<typeof vi.fn>;
+
+async function exportCsv(): Promise<string> {
+  await downloadTrainingCsv('u1');
+  expect(capturedBlob).not.toBeNull();
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(reader.error ?? new Error('read failed'));
+    reader.readAsText(capturedBlob!);
   });
+}
 
+/** Data rows (header excluded) of one named CSV section. */
+function sectionRows(csv: string, name: string): string[] {
+  const block = csv.split('\n\n').find((part) => part.split('\n')[0] === name);
+  if (!block) throw new Error(`missing section ${name}`);
+  return block.split('\n').slice(2).filter((line) => line.length > 0);
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  rangeCalls.length = 0;
+  capturedBlob = null;
+  capturedFilename = '';
+  revokeMock = vi.fn();
+  vi.stubGlobal('URL', {
+    createObjectURL: vi.fn((blob: Blob) => {
+      capturedBlob = blob;
+      return 'blob:export';
+    }),
+    revokeObjectURL: revokeMock,
+  });
+  const origCreate = document.createElement.bind(document);
+  vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+    const el = origCreate(tag);
+    if (tag === 'a') {
+      vi.spyOn(el, 'click').mockImplementation(() => {
+        capturedFilename = (el as HTMLAnchorElement).download;
+      });
+    }
+    return el;
+  });
+  getProfileMock.mockResolvedValue({
+    id: 'u1',
+    user_id: 'u1',
+    age: 34,
+    height_cm: 178,
+    weight_lb: 175,
+    bodyfat_pct: 18,
+    goal_weight_lb: 168,
+    goal_bodyfat_pct: 14,
+    training_years: 4,
+    training_time: '08:00',
+    coaching_flags: ['habit_casein'],
+  });
+  seedBaseTables();
+});
+
+describe('full CSV personal data export (#23)', () => {
   it('exports all personal datasets, keeps filename, neutralizes formulas, and omits signed URLs', async () => {
-    await downloadTrainingCsv('u1');
+    const csv = await exportCsv();
 
     expect(capturedFilename).toBe('fitness-coach-export.csv');
-    expect(capturedBlob).not.toBeNull();
-    const csv = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result ?? ''));
-      reader.onerror = () => reject(reader.error ?? new Error('read failed'));
-      reader.readAsText(capturedBlob!);
-    });
 
     // Every required dataset section is present with its data.
     expect(csv).toContain('profile\n');
@@ -368,15 +429,17 @@ describe('full CSV personal data export (#23)', () => {
     expect(csv).toContain('measurements\n');
     expect(csv).toContain('progress_photos\n');
 
-    // Data from each new dataset appears.
+    // Data from each dataset appears.
     expect(csv).toContain('habit_casein');
     expect(csv).toContain('kg,120');
+    expect(csv).toContain('Bench Press');
     expect(csv).toContain('Treadmill');
     expect(csv).toContain('22:00'); // sleep bedtime in daily_logs
     expect(csv).toContain('Whole eggs');
     expect(csv).toContain("'+Creatine Mono");
     expect(csv).toContain('4-Day Upper/Lower');
     expect(csv).toContain('Push');
+    expect(csv).toContain('8x185');
     expect(csv).toContain('u1/photo-1.jpg');
     expect(csv).toContain('Front relaxed');
 
@@ -384,5 +447,94 @@ describe('full CSV personal data export (#23)', () => {
     expect(csv).toContain('"\'=HYPERLINK(""http://evil.example"",""note"")"');
     expect(csv).toContain("'-check waist");
     expect(csv).toContain("'@pause at chest");
+  });
+});
+
+describe('export pagination past the 1000-row PostgREST cap (blocker: silent truncation)', () => {
+  it('pages every dataset until a short page and exports every row', async () => {
+    const N = 1000 + 7;
+    const day = (i: number) => new Date(Date.UTC(2020, 0, 1) + i * 86_400_000).toISOString().slice(0, 10);
+    tables.daily_logs = Array.from({ length: N }, (_, i) => dailyLogRow(`dl-${i}`, day(i)));
+    tables.meal_logs = [{ ...tables.meal_logs[0], daily_log_id: 'dl-0' }];
+    tables.meal_foods = Array.from({ length: N }, (_, i) => ({
+      ...tables.meal_foods[0],
+      id: `mf-${i}`,
+      food_name: `food-${i}`,
+    }));
+    tables.supplement_logs = Array.from({ length: N }, (_, i) => ({
+      ...tables.supplement_logs[0],
+      id: `sl-${i}`,
+      log_date: day(i),
+    }));
+    tables.workout_sets = Array.from({ length: N }, (_, i) => ({
+      ...tables.workout_sets[0],
+      id: `ws-${i}`,
+      set_number: i + 1,
+    }));
+    tables.workout_cardio = Array.from({ length: N }, (_, i) => ({
+      ...tables.workout_cardio[0],
+      id: `wc-${i}`,
+      sort_order: i,
+    }));
+    tables.body_measurements = Array.from({ length: N }, (_, i) => ({
+      ...tables.body_measurements[0],
+      id: `m-${i}`,
+      measured_on: day(i),
+    }));
+    tables.plan_sets = Array.from({ length: N }, (_, i) => ({
+      ...tables.plan_sets[0],
+      id: `ps-${i}`,
+      set_index: i + 1,
+    }));
+    tables.progress_photos = Array.from({ length: N }, (_, i) => ({
+      ...tables.progress_photos[0],
+      id: `ph-${i}`,
+      storage_path: `u1/photo-${i}.jpg`,
+    }));
+
+    const csv = await exportCsv();
+
+    expect(sectionRows(csv, 'daily_logs')).toHaveLength(N);
+    expect(sectionRows(csv, 'meals')).toHaveLength(N);
+    expect(sectionRows(csv, 'supplement_logs')).toHaveLength(N);
+    expect(sectionRows(csv, 'workouts')).toHaveLength(N);
+    expect(sectionRows(csv, 'workout_cardio')).toHaveLength(N);
+    expect(sectionRows(csv, 'measurements')).toHaveLength(N);
+    expect(sectionRows(csv, 'training_plans')).toHaveLength(N);
+    expect(sectionRows(csv, 'progress_photos')).toHaveLength(N);
+    expect(csv).toContain(`food-${N - 1}`);
+    expect(csv).toContain(`u1/photo-${N - 1}.jpg`);
+
+    // A 1000-row first page is followed by a second, short page.
+    expect(rangeCalls.filter((c) => c.table === 'daily_logs')).toEqual([
+      { table: 'daily_logs', from: 0, to: 999 },
+      { table: 'daily_logs', from: 1000, to: 1999 },
+    ]);
+  });
+
+  it('reads every multi-row table with .range() so no request can be capped', async () => {
+    await exportCsv();
+    const paged = new Set(rangeCalls.map((c) => c.table));
+    for (const table of [
+      'workouts',
+      'workout_exercises',
+      'workout_sets',
+      'workout_cardio',
+      'daily_logs',
+      'meal_logs',
+      'meal_foods',
+      'user_supplements',
+      'supplement_logs',
+      'training_plans',
+      'plan_days',
+      'plan_exercises',
+      'plan_sets',
+      'routines',
+      'routine_items',
+      'body_measurements',
+      'progress_photos',
+    ]) {
+      expect(paged, table).toContain(table);
+    }
   });
 });

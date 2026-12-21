@@ -1,24 +1,27 @@
-import { getLogsBetween, getProfile, listSupplements } from '~/lib/db';
-import {
-  getPlan,
-  listMeasurements,
-  listPlans,
-  type BodyMeasurement,
-  type TrainingPlan,
-} from '~/lib/plan-repo';
+import { getProfile } from '~/lib/db';
+import { mapPlanRows, type BodyMeasurement, type TrainingPlan } from '~/lib/plan-repo';
 import { supabase } from '~/lib/supabase';
 import { toCsv } from '~/lib/training-surface';
-import { WEEKDAYS } from '~/lib/workout-mappers';
-import { getWeeklyRoutines, getWorkoutHistory } from '~/lib/workout-repo';
+import {
+  mapRoutineRowsToWeeklyRoutines,
+  mapWorkoutToHistoryEntry,
+  WEEKDAYS,
+} from '~/lib/workout-mappers';
 import type {
   DailyLog,
   MealFood,
   MealLog,
   Profile,
+  RoutineItemRow,
+  RoutineRow,
   SupplementLogRow,
   UserSupplement,
   WeeklyRoutines,
+  WorkoutCardioRow,
+  WorkoutExerciseRow,
   WorkoutHistoryEntry,
+  WorkoutRow,
+  WorkoutSetRow,
 } from '~/lib/types';
 
 export interface ExportUserSettings {
@@ -560,21 +563,216 @@ export function buildPersonalDataCsv(data: PersonalExportData): string {
   return `${sections.join('\n\n')}\n`;
 }
 
-/** Reads every user-owned dataset through the signed-in user's RLS policies (no signed URLs or photo bytes). */
+/** Hosted PostgREST caps every response at 1000 rows and truncates silently. */
+export const EXPORT_PAGE_SIZE = 1000;
+/** Keep `.in()` filters short enough for a URL; each chunk is paged too. */
+const IN_FILTER_CHUNK = 100;
+
+interface PageResponse {
+  data: unknown[] | null;
+  error: { message: string } | null;
+}
+
+/**
+ * Read every row of a query, one `.range(from, from + 999)` page at a time,
+ * until a short page comes back. `page` must apply a deterministic order that
+ * ends on a unique key (id) so rows never shift between pages.
+ */
+export async function fetchAllPages<T>(
+  page: (from: number, to: number) => PromiseLike<PageResponse>,
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (let from = 0; ; from += EXPORT_PAGE_SIZE) {
+    const { data, error } = await page(from, from + EXPORT_PAGE_SIZE - 1);
+    if (error) throw new Error(error.message);
+    const batch = (data ?? []) as T[];
+    rows.push(...batch);
+    if (batch.length < EXPORT_PAGE_SIZE) return rows;
+  }
+}
+
+/** fetchAllPages for child rows filtered by parent ids, chunking the id list. */
+async function fetchAllPagesIn<T>(
+  ids: string[],
+  page: (chunk: string[], from: number, to: number) => PromiseLike<PageResponse>,
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (let i = 0; i < ids.length; i += IN_FILTER_CHUNK) {
+    const chunk = ids.slice(i, i + IN_FILTER_CHUNK);
+    rows.push(...(await fetchAllPages<T>((from, to) => page(chunk, from, to))));
+  }
+  return rows;
+}
+
+async function fetchAllWorkoutHistory(userId: string): Promise<WorkoutHistoryEntry[]> {
+  const workouts = await fetchAllPages<WorkoutRow>((from, to) =>
+    supabase
+      .from('workouts')
+      .select('*')
+      .eq('user_id', userId)
+      .eq('status', 'completed')
+      .order('workout_date', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  if (workouts.length === 0) return [];
+  const workoutIds = workouts.map((w) => w.id);
+  const [exercises, cardio] = await Promise.all([
+    fetchAllPagesIn<WorkoutExerciseRow>(workoutIds, (chunk, from, to) =>
+      supabase
+        .from('workout_exercises')
+        .select('*')
+        .in('workout_id', chunk)
+        .order('sort_order', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPagesIn<WorkoutCardioRow>(workoutIds, (chunk, from, to) =>
+      supabase
+        .from('workout_cardio')
+        .select('*')
+        .in('workout_id', chunk)
+        .order('sort_order', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+  ]);
+  const sets = await fetchAllPagesIn<WorkoutSetRow>(
+    exercises.map((e) => e.id),
+    (chunk, from, to) =>
+      supabase
+        .from('workout_sets')
+        .select('*')
+        .in('workout_exercise_id', chunk)
+        .order('set_number', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+  );
+
+  return workouts.map((workout) => {
+    const own = exercises.filter((e) => e.workout_id === workout.id);
+    const ownIds = new Set(own.map((e) => e.id));
+    return mapWorkoutToHistoryEntry({
+      workout,
+      exercises: own,
+      sets: sets.filter((s) => ownIds.has(s.workout_exercise_id)),
+      cardio: cardio.filter((c) => c.workout_id === workout.id),
+    });
+  });
+}
+
+async function fetchAllPlans(userId: string): Promise<TrainingPlan[]> {
+  type Row = Record<string, unknown>;
+  const [plans, days, exercises, sets] = await Promise.all([
+    fetchAllPages<Row>((from, to) =>
+      supabase
+        .from('training_plans')
+        .select('id, name, focus, level, description, week_count, current_week, active')
+        .eq('user_id', userId)
+        .order('updated_at', { ascending: false })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPages<Row>((from, to) =>
+      supabase
+        .from('plan_days')
+        .select('id, plan_id, week_index, day_index, weekday, name, rest_day, sort_order')
+        .eq('user_id', userId)
+        .order('week_index', { ascending: true })
+        .order('day_index', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPages<Row>((from, to) =>
+      supabase
+        .from('plan_exercises')
+        .select(
+          'id, plan_day_id, exercise_id, exercise_name, muscle_group, equipment, log_type, rest_seconds, superset_group, notes, sort_order',
+        )
+        .eq('user_id', userId)
+        .order('sort_order', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPages<Row>((from, to) =>
+      supabase
+        .from('plan_sets')
+        .select('id, plan_exercise_id, set_index, set_type, reps, weight, duration_seconds, rest_seconds')
+        .eq('user_id', userId)
+        .order('set_index', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+  ]);
+  return plans.map((plan) => mapPlanRows(plan, days, exercises, sets));
+}
+
+async function fetchAllRoutines(userId: string): Promise<WeeklyRoutines> {
+  const routines = await fetchAllPages<RoutineRow>((from, to) =>
+    supabase
+      .from('routines')
+      .select('id, user_id, day_of_week, name, created_at, updated_at')
+      .eq('user_id', userId)
+      .order('day_of_week', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  const items = await fetchAllPagesIn<RoutineItemRow>(
+    routines.map((r) => r.id),
+    (chunk, from, to) =>
+      supabase
+        .from('routine_items')
+        .select('*')
+        .in('routine_id', chunk)
+        .order('sort_order', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+  );
+  return mapRoutineRowsToWeeklyRoutines(routines, items);
+}
+
+async function fetchAllMeasurements(userId: string): Promise<BodyMeasurement[]> {
+  const rows = await fetchAllPages<Record<string, unknown>>((from, to) =>
+    supabase
+      .from('body_measurements')
+      .select('id, measured_on, chest_in, arm_in, thigh_in, hip_in, neck_in, calf_in, notes')
+      .eq('user_id', userId)
+      .order('measured_on', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  return rows.map((row) => ({
+    id: String(row.id),
+    measuredOn: String(row.measured_on),
+    chestIn: row.chest_in as number | null,
+    armIn: row.arm_in as number | null,
+    thighIn: row.thigh_in as number | null,
+    hipIn: row.hip_in as number | null,
+    neckIn: row.neck_in as number | null,
+    calfIn: row.calf_in as number | null,
+    notes: String(row.notes ?? ''),
+  }));
+}
+
+/**
+ * Reads every user-owned dataset through the signed-in user's RLS policies
+ * (no signed URLs or photo bytes). Every multi-row dataset is paged, so the
+ * export is complete past PostgREST's 1000-row response cap.
+ */
 export async function fetchPersonalExportData(userId: string): Promise<PersonalExportData> {
   const [
     profile,
     settingsRes,
     workouts,
     dailyLogs,
-    mealLogsRes,
-    mealFoodsRes,
+    mealLogs,
+    mealFoods,
     supplements,
-    suppLogsRes,
-    planSummaries,
+    supplementLogs,
+    plans,
     routines,
     measurements,
-    photosRes,
+    photos,
   ] = await Promise.all([
     getProfile(userId),
     supabase
@@ -582,47 +780,81 @@ export async function fetchPersonalExportData(userId: string): Promise<PersonalE
       .select('preferred_units, default_rest_timer_seconds, theme, updated_at')
       .eq('user_id', userId)
       .maybeSingle(),
-    getWorkoutHistory(userId),
-    getLogsBetween(userId, '2000-01-01', '2100-01-01'),
-    supabase.from('meal_logs').select('*').order('created_at', { ascending: true }),
-    supabase.from('meal_foods').select('*').order('created_at', { ascending: true }),
-    listSupplements(userId),
-    supabase
-      .from('supplement_logs')
-      .select('*')
-      .eq('user_id', userId)
-      .order('log_date', { ascending: true }),
-    listPlans(),
-    getWeeklyRoutines(userId),
-    listMeasurements(),
-    supabase
-      .from('progress_photos')
-      .select('taken_on, caption, storage_path')
-      .eq('user_id', userId)
-      .order('taken_on', { ascending: false }),
+    fetchAllWorkoutHistory(userId),
+    fetchAllPages<DailyLog>((from, to) =>
+      supabase
+        .from('daily_logs')
+        .select('*')
+        .eq('user_id', userId)
+        .order('log_date', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPages<MealLog>((from, to) =>
+      supabase
+        .from('meal_logs')
+        .select('*')
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPages<MealFood>((from, to) =>
+      supabase
+        .from('meal_foods')
+        .select('*')
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPages<UserSupplement>((from, to) =>
+      supabase
+        .from('user_supplements')
+        .select('*')
+        .eq('user_id', userId)
+        .order('active', { ascending: false })
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPages<SupplementLogRow>((from, to) =>
+      supabase
+        .from('supplement_logs')
+        .select('*')
+        .eq('user_id', userId)
+        .order('log_date', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPlans(userId),
+    fetchAllRoutines(userId),
+    fetchAllMeasurements(userId),
+    fetchAllPages<ExportProgressPhoto>((from, to) =>
+      supabase
+        .from('progress_photos')
+        .select('taken_on, caption, storage_path')
+        .eq('user_id', userId)
+        .order('taken_on', { ascending: false })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
   ]);
 
   if (settingsRes.error) throw new Error(settingsRes.error.message);
-  if (mealLogsRes.error) throw new Error(mealLogsRes.error.message);
-  if (mealFoodsRes.error) throw new Error(mealFoodsRes.error.message);
-  if (suppLogsRes.error) throw new Error(suppLogsRes.error.message);
-  if (photosRes.error) throw new Error(photosRes.error.message);
-
-  const plans = await Promise.all(planSummaries.map((plan) => getPlan(plan.id)));
 
   return {
     profile,
     userSettings: (settingsRes.data as ExportUserSettings | null) ?? null,
     workouts,
     dailyLogs,
-    mealLogs: (mealLogsRes.data ?? []) as MealLog[],
-    mealFoods: (mealFoodsRes.data ?? []) as MealFood[],
+    mealLogs,
+    mealFoods,
     supplements,
-    supplementLogs: (suppLogsRes.data ?? []) as SupplementLogRow[],
+    supplementLogs,
     plans,
     routines,
     measurements,
-    photos: (photosRes.data ?? []) as ExportProgressPhoto[],
+    photos,
   };
 }
 
