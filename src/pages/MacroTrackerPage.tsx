@@ -55,6 +55,11 @@ const NO_MEAL_FOODS: MealFood[] = [];
 interface KeyedServerMeals {
   userId: string | undefined;
   date: string;
+  /**
+   * The daily_logs id the rows were successfully read for (null: no row, so
+   * no meals); undefined before a successful read or after a failed one.
+   */
+  dailyLogId: string | null | undefined;
   logs: MealLog[];
   foods: MealFood[];
 }
@@ -116,6 +121,7 @@ export default function MacroTrackerPage() {
   const [serverMeals, setServerMeals] = useState<KeyedServerMeals>(() => ({
     userId,
     date,
+    dailyLogId: undefined,
     logs: [],
     foods: [],
   }));
@@ -209,7 +215,7 @@ export default function MacroTrackerPage() {
 
       if (!targetDailyLogId) {
         if (isCurrent()) {
-          setServerMeals({ userId: scopeUser, date: scopeDate, logs: [], foods: [] });
+          setServerMeals({ userId: scopeUser, date: scopeDate, dailyLogId: null, logs: [], foods: [] });
           setPageError(null);
           setMealsLoading(false);
         }
@@ -221,12 +227,13 @@ export default function MacroTrackerPage() {
         const logs = await getMealLogs(targetDailyLogId);
         const foods = await getMealFoods(logs.map((m) => m.id));
         if (!isCurrent()) return;
-        setServerMeals({ userId: scopeUser, date: scopeDate, logs, foods });
+        setServerMeals({ userId: scopeUser, date: scopeDate, dailyLogId: targetDailyLogId, logs, foods });
       } catch (e) {
         if (!isCurrent()) return;
         logTechnicalError('meals-load', e);
         // Unknown server state: show no server rows rather than stale ones.
-        setServerMeals({ userId: scopeUser, date: scopeDate, logs: [], foods: [] });
+        // No dailyLogId: a failed read never counts as this key's first load.
+        setServerMeals({ userId: scopeUser, date: scopeDate, dailyLogId: undefined, logs: [], foods: [] });
         setPageError(friendlyErrorMessage(e, 'load'));
       } finally {
         if (isCurrent()) setMealsLoading(false);
@@ -536,6 +543,29 @@ export default function MacroTrackerPage() {
   // Only real read failures count; useDailyLog's `error` also carries the
   // status of queued daily-log saves, which is not a reason to show Retry here.
   const loadError = pageError ?? dailyLogLoadError;
+
+  // The skeleton is only for the first load of a (user, date). Background
+  // reloads for the same key — after a save, clear, flush, Retry or Discard,
+  // or useDailyLog re-reading on its own — keep the cards mounted, so focus,
+  // drafts and in-progress edits survive. Server rows stay keyed by (user,
+  // date) above and the cards are keyed the same way, so a date or user change
+  // still never shows another key's meals.
+  const pageKey = `${userId ?? ''}|${date}`;
+  const [firstLoadDoneFor, setFirstLoadDoneFor] = useState<string | null>(null);
+  const firstLoadSettled =
+    !loading &&
+    !mealsLoading &&
+    !loadError &&
+    serverMealsCurrent &&
+    serverMeals.dailyLogId === dailyLogId;
+  if (firstLoadSettled) {
+    if (firstLoadDoneFor !== pageKey) setFirstLoadDoneFor(pageKey);
+  } else if (firstLoadDoneFor !== null && firstLoadDoneFor !== pageKey) {
+    setFirstLoadDoneFor(null);
+  }
+  const showSkeleton =
+    firstLoadDoneFor !== pageKey &&
+    (loading || mealsLoading || (!loadError && !firstLoadSettled));
   const today = format(new Date(), 'yyyy-MM-dd');
   const isToday = date === today;
   const selectedDate = new Date(`${date}T00:00:00`);
@@ -607,7 +637,7 @@ export default function MacroTrackerPage() {
         </div>
       )}
 
-      {loading || mealsLoading ? (
+      {showSkeleton ? (
         <div className="grid gap-3 lg:grid-cols-2" role="status" aria-live="polite" aria-label="Loading meals">
           {[0, 1, 2, 3].map((i) => (
             <SkeletonCard key={i} label="Loading meal slot" lines={['w-1/3', 'w-2/3']} />
