@@ -104,12 +104,17 @@ export function useDailyLog(date: string): UseDailyLogResult {
       }
       return null;
     }
-    if (!options?.silent) setLoading(true);
+    // A silent reload shows no loading state, so a known failure stays reported
+    // until a read succeeds: null here would claim the server state is known.
+    if (!options?.silent) {
+      setLoading(true);
+      setLoadError(null);
+    }
     setError(null);
-    setLoadError(null);
     try {
       const row = await getDailyLog(scopeUser, scopeDate);
       if (gen !== readGen.current) return null;
+      setLoadError(null);
       const item = pendingFor(scopeUser, scopeDate);
       setPending(Boolean(item));
       const published = item && row ? { ...row, ...item.patch } : row;

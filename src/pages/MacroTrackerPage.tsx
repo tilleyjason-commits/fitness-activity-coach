@@ -671,6 +671,7 @@ export default function MacroTrackerPage() {
                 slot={slot}
                 mealLog={mealLog}
                 foods={slotFoods}
+                serverStateKnown={firstLoadSettled}
                 slotTimes={slotTimes}
                 onCalculate={calculateMacros}
                 onCalculatePhoto={user ? (photo, mealSlot, signal) => (

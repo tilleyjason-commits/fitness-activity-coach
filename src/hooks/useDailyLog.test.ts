@@ -426,6 +426,27 @@ describe('useDailyLog loadError', () => {
     expect(result.current.log?.weekly_weight_lb).toBe(170);
   });
 
+  it('a silent reload keeps reporting the failed read until it succeeds', async () => {
+    db.getDailyLog.mockRejectedValueOnce(new Error('network down'));
+    const { useDailyLog } = await import('~/hooks/useDailyLog');
+    const { result } = renderHook(() => useDailyLog(DATE));
+    await waitFor(() => expect(result.current.loadError).not.toBeNull());
+
+    let resolveRead!: (value: null) => void;
+    db.getDailyLog.mockImplementationOnce(() => new Promise((resolve) => { resolveRead = resolve; }));
+    let pendingReload: Promise<unknown> = Promise.resolve();
+    act(() => {
+      pendingReload = result.current.reload({ silent: true });
+    });
+    expect(result.current.loadError).not.toBeNull();
+
+    await act(async () => {
+      resolveRead(null);
+      await pendingReload;
+    });
+    expect(result.current.loadError).toBeNull();
+  });
+
   it('a failed read for a new date never hands back the previous date row', async () => {
     const dateA = '2026-11-18';
     const dateB = '2026-11-19';
