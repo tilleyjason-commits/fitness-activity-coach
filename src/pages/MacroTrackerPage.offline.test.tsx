@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import { format } from 'date-fns';
+import { format, subDays } from 'date-fns';
 import MacroTrackerPage from '~/pages/MacroTrackerPage';
 import {
   clearMealSaveQueue,
@@ -317,7 +317,29 @@ describe('MacroTrackerPage offline resilience (Issue #6)', () => {
     await waitFor(() => expect(getPendingMealSaves(USER)).toHaveLength(0));
   });
 
-  it('clearing a locally queued-only meal offline dequeues it without calling deleteMeal', async () => {
+  it('clearing a locally queued-only meal (server known empty) dequeues it without calling deleteMeal', async () => {
+    enqueueMealSave(USER, TODAY, 'snack', SAMPLE_SNACK, 'offline');
+    // The page loaded fine (no snack on the server); only the replay is failing.
+    db.saveMeal.mockRejectedValue(new TypeError('Failed to fetch'));
+
+    const user = userEvent.setup();
+    renderMacros();
+
+    await waitFor(() => expect(db.saveMeal).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole('region', { name: 'Snack' })).getByRole('button', { name: /^Clear$/ }),
+      ).toBeInTheDocument(),
+    );
+    const snack = screen.getByRole('region', { name: 'Snack' });
+    await user.click(within(snack).getByRole('button', { name: /^Clear$/ }));
+
+    await waitFor(() => expect(getPendingMealSaves(USER)).toHaveLength(0));
+    expect(db.deleteMeal).not.toHaveBeenCalled();
+    expect(within(snack).getByRole('button', { name: 'Add Snack' })).toBeInTheDocument();
+  });
+
+  it('clearing a queued meal after a failed load still attempts the server delete and keeps it on failure', async () => {
     enqueueMealSave(USER, TODAY, 'snack', SAMPLE_SNACK, 'offline');
     db.getDailyLog.mockRejectedValue(new TypeError('Failed to fetch'));
     db.saveMeal.mockRejectedValue(new TypeError('Failed to fetch'));
@@ -328,9 +350,10 @@ describe('MacroTrackerPage offline resilience (Issue #6)', () => {
     const snack = await screen.findByRole('region', { name: 'Snack' });
     await user.click(within(snack).getByRole('button', { name: /^Clear$/ }));
 
-    await waitFor(() => expect(getPendingMealSaves(USER)).toHaveLength(0));
-    expect(db.deleteMeal).not.toHaveBeenCalled();
-    expect(within(snack).getByRole('button', { name: 'Add Snack' })).toBeInTheDocument();
+    // Server state is unknown, so Clear can't assume the queued copy is the
+    // only one: it tries the server, fails offline, and keeps the item.
+    expect(await within(snack).findByRole('alert')).toHaveTextContent(/offline|reconnect/i);
+    expect(getPendingMealSaves(USER)).toHaveLength(1);
   });
 
   it('does not apply user A\'s in-flight flush result after switching to user B', async () => {
@@ -387,5 +410,185 @@ describe('MacroTrackerPage offline resilience (Issue #6)', () => {
 
     await waitFor(() => expect(db.deleteMeal).toHaveBeenCalledWith(DAILY_LOG.id, 'snack'));
     expect(getPendingMealSaves(USER)).toEqual([]);
+  });
+});
+
+describe('MacroTrackerPage date change after a failed read (wrong-day writes)', () => {
+  const YESTERDAY = format(subDays(new Date(), 1), 'yyyy-MM-dd');
+  const BREAKFAST: QueuedMealInput = {
+    rawInput: 'Eggs',
+    mealTime: '08:00',
+    foods: [
+      {
+        food_name: 'Scrambled eggs',
+        quantity: 3,
+        unit: 'egg',
+        calories: 240,
+        protein_g: 18,
+        carbs_g: 2,
+        fat_g: 16,
+        confidence: null,
+      },
+    ],
+  };
+  let offline = false;
+
+  function setOffline(value: boolean) {
+    offline = value;
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, get: () => !value });
+  }
+
+  afterEach(() => {
+    delete (window.navigator as unknown as { onLine?: boolean }).onLine;
+  });
+
+  function wireServer() {
+    offline = false;
+    const breakfastRow = makeServerMealLog('breakfast', BREAKFAST);
+    const breakfastFoods = makeServerMealFoods(breakfastRow.id, BREAKFAST);
+    const failFetch = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    db.getDailyLog.mockImplementation(async (_user: string, d: string) => {
+      if (offline) failFetch();
+      if (d === TODAY) return DAILY_LOG;
+      if (d === YESTERDAY) {
+        return { ...DAILY_LOG, id: 'dl-yesterday', log_date: YESTERDAY } as DailyLog;
+      }
+      return null;
+    });
+    db.getMealLogs.mockImplementation(async (id: string) => {
+      if (offline) failFetch();
+      return id === DAILY_LOG.id ? [breakfastRow] : [];
+    });
+    db.getMealFoods.mockImplementation(async (ids: string[]) => {
+      if (offline) failFetch();
+      return ids.includes(breakfastRow.id) ? breakfastFoods : [];
+    });
+    db.saveMeal.mockImplementation(async () => {
+      if (offline) throw new Error('Meal save failed (save_meal): TypeError: Failed to fetch');
+    });
+    db.deleteMeal.mockImplementation(async () => {
+      if (offline) throw new Error('Meal delete failed (delete_meal): TypeError: Failed to fetch');
+    });
+  }
+
+  async function goToYesterdayOffline(
+    user: ReturnType<typeof userEvent.setup>,
+    beforeLeavingToday?: () => void,
+  ) {
+    // Re-query each time: the slot cards remount when the meal read finishes.
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole('region', { name: 'Breakfast' })).getByText(/Scrambled eggs/),
+      ).toBeInTheDocument(),
+    );
+    beforeLeavingToday?.();
+    setOffline(true);
+    await user.click(screen.getByRole('button', { name: 'Previous day' }));
+    await screen.findByRole('alert');
+  }
+
+  it('never shows or writes yesterday\'s queued meal against today\'s daily log', async () => {
+    wireServer();
+    const user = userEvent.setup();
+    renderMacros();
+    await goToYesterdayOffline(user);
+
+    // Today's breakfast must not appear under yesterday's header.
+    const breakfast = screen.getByRole('region', { name: 'Breakfast' });
+    expect(within(breakfast).queryByText(/Scrambled eggs/)).toBeNull();
+
+    // Add a lunch for yesterday while offline: it queues for yesterday.
+    const lunch = screen.getByRole('region', { name: 'Lunch' });
+    await user.click(within(lunch).getByRole('button', { name: 'Add Lunch' }));
+    await user.click(within(lunch).getByRole('button', { name: /add food manually/i }));
+    await user.type(within(lunch).getByLabelText('Food name'), 'Turkey wrap');
+    await user.type(within(lunch).getByLabelText(/^Cal$/), '450');
+    await user.click(within(lunch).getByRole('button', { name: /^Save$/ }));
+    await waitFor(() => {
+      expect(getPendingMealSaves(USER).map((item) => [item.date, item.slot])).toEqual([
+        [YESTERDAY, 'lunch'],
+      ]);
+    });
+
+    // Reconnect: the flush must resolve yesterday's own daily log.
+    setOffline(false);
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+    await waitFor(() => expect(getPendingMealSaves(USER)).toHaveLength(0));
+    expect(db.saveMeal).toHaveBeenCalledWith(
+      'dl-yesterday',
+      'lunch',
+      expect.objectContaining({ rawInput: '' }),
+      USER,
+    );
+    for (const call of db.saveMeal.mock.calls) {
+      expect(call[0]).not.toBe(DAILY_LOG.id);
+    }
+  });
+
+  it('Clear on a changed date never deletes today\'s meal', async () => {
+    wireServer();
+    const user = userEvent.setup();
+    renderMacros();
+    // Yesterday's breakfast was queued on this device while offline.
+    await goToYesterdayOffline(user, () =>
+      enqueueMealSave(USER, YESTERDAY, 'breakfast', SAMPLE_SNACK, 'offline'),
+    );
+
+    // Yesterday's queued breakfast is on screen; server state for yesterday is unknown.
+    const breakfast = screen.getByRole('region', { name: 'Breakfast' });
+    expect(within(breakfast).getByText(/1 bar Protein bar/)).toBeInTheDocument();
+    await user.click(within(breakfast).getByRole('button', { name: /^Clear$/ }));
+
+    // The server delete for yesterday fails offline: clear error, item kept.
+    expect(await within(breakfast).findByRole('alert')).toHaveTextContent(/offline|reconnect/i);
+    expect(db.deleteMeal).not.toHaveBeenCalledWith(DAILY_LOG.id, 'breakfast');
+    expect(getPendingMealSaves(USER).map((item) => [item.date, item.slot])).toEqual([
+      [YESTERDAY, 'breakfast'],
+    ]);
+  });
+
+  it('Retry waits for the daily-log reload before flushing queued meals', async () => {
+    enqueueMealSave(USER, TODAY, 'snack', SAMPLE_SNACK, 'offline');
+    db.getDailyLog.mockRejectedValue(new TypeError('Failed to fetch'));
+    db.saveMeal.mockRejectedValue(new TypeError('Failed to fetch'));
+    const user = userEvent.setup();
+    renderMacros();
+    await screen.findByRole('button', { name: /retry/i });
+    await waitFor(() => expect(db.getDailyLog.mock.calls.length).toBeGreaterThanOrEqual(2));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    let releaseRead!: (row: DailyLog) => void;
+    db.getDailyLog.mockReset();
+    db.getDailyLog
+      .mockImplementationOnce(
+        () => new Promise<DailyLog>((resolve) => {
+          releaseRead = resolve;
+        }),
+      )
+      .mockResolvedValue(DAILY_LOG);
+    db.saveMeal.mockReset();
+    db.saveMeal.mockResolvedValue(undefined);
+
+    await user.click(screen.getByRole('button', { name: /retry/i }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // Only the reload's read is in flight; the flush has not started.
+    expect(db.getDailyLog).toHaveBeenCalledTimes(1);
+    expect(db.saveMeal).not.toHaveBeenCalled();
+
+    await act(async () => {
+      releaseRead(DAILY_LOG);
+    });
+    await waitFor(() =>
+      expect(db.saveMeal).toHaveBeenCalledWith(DAILY_LOG.id, 'snack', SAMPLE_SNACK, USER),
+    );
+    await waitFor(() => expect(getPendingMealSaves(USER)).toHaveLength(0));
   });
 });

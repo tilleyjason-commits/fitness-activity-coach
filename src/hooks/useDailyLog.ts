@@ -12,6 +12,7 @@ import { friendlyErrorMessage, logTechnicalError } from '~/lib/user-errors';
 import type { DailyLog } from '~/lib/types';
 
 interface UseDailyLogResult {
+  /** The row for the current (user, date) only — never a previous key's row. */
   log: DailyLog | null;
   loading: boolean;
   saving: boolean;
@@ -22,7 +23,18 @@ interface UseDailyLogResult {
   pending: boolean;
   /** Upsert a partial patch onto the day's row (creates it if missing). */
   save: (patch: Partial<DailyLog>) => Promise<DailyLog | null>;
-  reload: (options?: { silent?: boolean }) => Promise<void>;
+  /**
+   * Re-read the row. Resolves with the row it published, or null when the read
+   * failed, found nothing, or was superseded by a newer read/key.
+   */
+  reload: (options?: { silent?: boolean }) => Promise<DailyLog | null>;
+}
+
+/** Loaded row tagged with the (user, date) it was loaded for. */
+interface KeyedLog {
+  userId: string | undefined;
+  date: string;
+  log: DailyLog | null;
 }
 
 function upsertForDate(userId: string, date: string, patch: Partial<DailyLog>): Promise<DailyLog> {
@@ -47,7 +59,12 @@ function pendingFor(userId: string, date: string) {
 export function useDailyLog(date: string): UseDailyLogResult {
   const { user } = useAuth();
   const userId = user?.id;
-  const [log, setLog] = useState<DailyLog | null>(null);
+  // The row is stored with its key and only returned while that key is
+  // current. A failed read for a new date (or a render after the date changed
+  // but before the next read) can never hand back the previous day's row, so
+  // callers cannot write against the wrong day's id.
+  const [keyed, setKeyed] = useState<KeyedLog>({ userId, date, log: null });
+  const log = keyed.userId === userId && keyed.date === date ? keyed.log : null;
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -57,38 +74,50 @@ export function useDailyLog(date: string): UseDailyLogResult {
   // selection, or read must be the only one allowed to publish.
   const readGen = useRef(0);
 
-  const reload = useCallback(async (options?: { silent?: boolean }) => {
+  const setLogFor = useCallback(
+    (scopeUser: string | undefined, scopeDate: string, next: DailyLog | null) => {
+      setKeyed({ userId: scopeUser, date: scopeDate, log: next });
+    },
+    [],
+  );
+
+  const reload = useCallback(async (options?: { silent?: boolean }): Promise<DailyLog | null> => {
     const gen = ++readGen.current;
     const scopeUser = userId;
     const scopeDate = date;
     if (!scopeUser) {
       if (gen === readGen.current) {
-        setLog(null);
+        setLogFor(scopeUser, scopeDate, null);
         setLoadError(null);
         setLoading(false);
       }
-      return;
+      return null;
     }
     if (!options?.silent) setLoading(true);
     setError(null);
     setLoadError(null);
     try {
       const row = await getDailyLog(scopeUser, scopeDate);
-      if (gen !== readGen.current) return;
+      if (gen !== readGen.current) return null;
       const item = pendingFor(scopeUser, scopeDate);
       setPending(Boolean(item));
-      setLog(item && row ? { ...row, ...item.patch } : row);
+      const published = item && row ? { ...row, ...item.patch } : row;
+      setLogFor(scopeUser, scopeDate, published);
       if (item?.lastError) setError(friendlyErrorMessage(item.lastError, 'save-queued'));
+      return published;
     } catch (e) {
-      if (gen !== readGen.current) return;
+      if (gen !== readGen.current) return null;
       logTechnicalError('daily-log-load', e);
       const friendly = friendlyErrorMessage(e, 'load');
+      // Server state for this date is unknown: never keep an older row.
+      setLogFor(scopeUser, scopeDate, null);
       setLoadError(friendly);
       setError(friendly);
+      return null;
     } finally {
       if (gen === readGen.current) setLoading(false);
     }
-  }, [userId, date]);
+  }, [userId, date, setLogFor]);
 
   useEffect(() => {
     void reload();
@@ -119,7 +148,11 @@ export function useDailyLog(date: string): UseDailyLogResult {
         if (item) {
           setPending(true);
           if (item.lastError) setError(friendlyErrorMessage(item.lastError, 'save-queued'));
-          setLog((current) => (current ? { ...current, ...item.patch } : current));
+          setKeyed((current) =>
+            current.userId === scopeUser && current.date === scopeDate && current.log
+              ? { ...current, log: { ...current.log, ...item.patch } }
+              : current,
+          );
           return;
         }
         setPending(false);
@@ -154,7 +187,7 @@ export function useDailyLog(date: string): UseDailyLogResult {
         if (gen !== readGen.current) return saved;
         const item = pendingFor(scopeUser, scopeDate);
         setPending(Boolean(item));
-        setLog(item ? { ...saved, ...item.patch } : saved);
+        setLogFor(scopeUser, scopeDate, item ? { ...saved, ...item.patch } : saved);
         if (item?.lastError) setError(friendlyErrorMessage(item.lastError, 'save-queued'));
         return saved;
       } catch (e) {
@@ -169,7 +202,7 @@ export function useDailyLog(date: string): UseDailyLogResult {
         if (gen === readGen.current) setSaving(false);
       }
     },
-    [userId, date],
+    [userId, date, setLogFor],
   );
 
   return { log, loading, saving, error, loadError, pending, save, reload };

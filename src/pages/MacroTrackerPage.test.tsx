@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
+import { format } from 'date-fns';
 import MacroTrackerPage from '~/pages/MacroTrackerPage';
 import type { DailyLog, MealFood, MealLog } from '~/lib/types';
 
@@ -30,7 +31,13 @@ vi.mock('~/lib/db', () => ({
   calculatePhotoMacros: vi.fn(),
 }));
 
-const dailyLog = { id: 'dl-1' } as DailyLog;
+// The page only trusts a daily log that is the signed-in user's row for the
+// selected date (today on first render).
+const dailyLog = {
+  id: 'dl-1',
+  user_id: 'user-1',
+  log_date: format(new Date(), 'yyyy-MM-dd'),
+} as DailyLog;
 
 vi.mock('~/hooks/useDailyLog', () => ({
   useDailyLog: () => ({

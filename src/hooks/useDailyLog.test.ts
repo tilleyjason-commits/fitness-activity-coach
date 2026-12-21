@@ -127,6 +127,40 @@ describe('useDailyLog publish scope', () => {
     expect(result.current.log?.weekly_weight_lb).toBe(150);
   });
 
+  it('drops the previous date\'s row when the read for a newly selected date fails', async () => {
+    const dateA = '2026-11-18';
+    const dateB = '2026-11-17';
+    db.getDailyLog.mockImplementation(async (_user: string, date: string) => {
+      if (date === dateA) return row({ id: 'log-a', log_date: dateA });
+      throw new TypeError('Failed to fetch');
+    });
+    const { useDailyLog } = await import('~/hooks/useDailyLog');
+    const { result, rerender } = renderHook(({ date }) => useDailyLog(date), {
+      initialProps: { date: dateA },
+    });
+    await waitFor(() => expect(result.current.log?.id).toBe('log-a'));
+
+    rerender({ date: dateB });
+    // Never hand back day A's row (or its id) while day B is selected.
+    expect(result.current.log).toBeNull();
+    await waitFor(() => expect(result.current.loadError).not.toBeNull());
+    expect(result.current.log).toBeNull();
+  });
+
+  it('drops the row when a reload of the same date fails', async () => {
+    db.getDailyLog.mockResolvedValueOnce(row({ id: 'log-a' }));
+    const { useDailyLog } = await import('~/hooks/useDailyLog');
+    const { result } = renderHook(() => useDailyLog(DATE));
+    await waitFor(() => expect(result.current.log?.id).toBe('log-a'));
+
+    db.getDailyLog.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await act(async () => {
+      await result.current.reload({ silent: true });
+    });
+    expect(result.current.loadError).not.toBeNull();
+    expect(result.current.log).toBeNull();
+  });
+
   it('keeps a still-pending current-date sync visible when replay writes one field then fails', async () => {
     enqueueDailyLogSave(USER, DATE, { weekly_weight_lb: 200 });
     let releaseFirst: (row: DailyLog) => void = () => {};

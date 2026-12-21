@@ -45,6 +45,22 @@ import { DayMacroSummary } from '~/components/DayMacroSummary';
 import { SkeletonCard } from '~/components/Skeleton';
 
 const MAX_RECENTS_PER_SLOT = 3;
+const NO_MEAL_LOGS: MealLog[] = [];
+const NO_MEAL_FOODS: MealFood[] = [];
+
+interface KeyedServerMeals {
+  userId: string | undefined;
+  date: string;
+  logs: MealLog[];
+  foods: MealFood[];
+}
+
+/** A daily_logs id together with the (user, date) it belongs to. */
+interface KeyedDailyLogId {
+  id: string;
+  userId: string;
+  date: string;
+}
 
 function mealLabel(log: MealLog, foods: MealFood[]): string {
   if (log.raw_input?.trim()) return log.raw_input;
@@ -94,8 +110,17 @@ export default function MacroTrackerPage() {
   } = useDailyLog(date);
   const { profile } = useProfile();
 
-  const [serverMealLogs, setServerMealLogs] = useState<MealLog[]>([]);
-  const [serverMealFoods, setServerMealFoods] = useState<MealFood[]>([]);
+  const [serverMeals, setServerMeals] = useState<KeyedServerMeals>(() => ({
+    userId,
+    date,
+    logs: [],
+    foods: [],
+  }));
+  // Server rows are only shown/used for the (user, date) they were read for,
+  // so a date change or failed read never shows one day's meals under another.
+  const serverMealsCurrent = serverMeals.userId === userId && serverMeals.date === date;
+  const serverMealLogs = serverMealsCurrent ? serverMeals.logs : NO_MEAL_LOGS;
+  const serverMealFoods = serverMealsCurrent ? serverMeals.foods : NO_MEAL_FOODS;
   const [pendingMeals, setPendingMeals] = useState<QueuedMealSave[]>(() =>
     userId ? getPendingMealSaves(userId) : [],
   );
@@ -115,11 +140,28 @@ export default function MacroTrackerPage() {
   activeUserRef.current = userId;
   const activeDateRef = useRef(date);
   activeDateRef.current = date;
-  const dailyLogId = log?.id ?? null;
-  const dailyLogIdRef = useRef<string | null>(dailyLogId);
-  dailyLogIdRef.current = dailyLogId;
+  // Only trust the daily log's id when the row really is the current user's
+  // row for the selected date. useDailyLog already drops rows from another
+  // key; this is the second guard for any write that reaches for the id.
+  const dailyLogId =
+    log && userId && log.user_id === userId && log.log_date === date ? log.id : null;
+  const dailyLogKeyRef = useRef<KeyedDailyLogId | null>(null);
+  dailyLogKeyRef.current = dailyLogId && userId ? { id: dailyLogId, userId, date } : null;
   const serverLogsRef = useRef<MealLog[]>(serverMealLogs);
   serverLogsRef.current = serverMealLogs;
+  // Server state for the selected date is unknown after a failed read: Clear
+  // must not assume a queued meal is the only copy.
+  const serverStateUnknownRef = useRef(false);
+  serverStateUnknownRef.current = Boolean(pageError || dailyLogLoadError);
+
+  /** The loaded daily log id, only when it belongs to (scopeUser, forDate). */
+  const currentDailyLogIdFor = useCallback((scopeUser: string, forDate: string): string | null => {
+    const current = dailyLogKeyRef.current;
+    if (!current) return null;
+    if (current.userId !== scopeUser || current.date !== forDate) return null;
+    if (activeUserRef.current !== scopeUser || activeDateRef.current !== forDate) return null;
+    return current.id;
+  }, []);
 
   // Keep queued overlay synced whenever the active user or date changes.
   useEffect(() => {
@@ -164,8 +206,7 @@ export default function MacroTrackerPage() {
 
       if (!targetDailyLogId) {
         if (isCurrent()) {
-          setServerMealLogs([]);
-          setServerMealFoods([]);
+          setServerMeals({ userId: scopeUser, date: scopeDate, logs: [], foods: [] });
           setPageError(null);
           setMealsLoading(false);
         }
@@ -177,11 +218,12 @@ export default function MacroTrackerPage() {
         const logs = await getMealLogs(targetDailyLogId);
         const foods = await getMealFoods(logs.map((m) => m.id));
         if (!isCurrent()) return;
-        setServerMealLogs(logs);
-        setServerMealFoods(foods);
+        setServerMeals({ userId: scopeUser, date: scopeDate, logs, foods });
       } catch (e) {
         if (!isCurrent()) return;
         logTechnicalError('meals-load', e);
+        // Unknown server state: show no server rows rather than stale ones.
+        setServerMeals({ userId: scopeUser, date: scopeDate, logs: [], foods: [] });
         setPageError(friendlyErrorMessage(e, 'load'));
       } finally {
         if (isCurrent()) setMealsLoading(false);
@@ -203,13 +245,10 @@ export default function MacroTrackerPage() {
     (scopeUser: string) =>
       async (forDate: string): Promise<string> => {
         if (!scopeUser) throw new Error('Not signed in.');
-        if (
-          scopeUser === activeUserRef.current &&
-          forDate === activeDateRef.current &&
-          dailyLogIdRef.current
-        ) {
-          return dailyLogIdRef.current;
-        }
+        // Use the loaded id only when it is this user's row for forDate;
+        // otherwise resolve (or create) the row for the queued item's own date.
+        const loadedId = currentDailyLogIdFor(scopeUser, forDate);
+        if (loadedId) return loadedId;
         const existing = await getDailyLog(scopeUser, forDate);
         if (existing) return existing.id;
         const created = await upsertDailyLog(
@@ -225,7 +264,7 @@ export default function MacroTrackerPage() {
         }
         return created.id;
       },
-    [reload],
+    [currentDailyLogIdFor, reload],
   );
 
   const triggerFlush = useCallback(
@@ -247,7 +286,7 @@ export default function MacroTrackerPage() {
         // overwrite the freshly flushed meal.
         mealsGenRef.current += 1;
         try {
-          let targetId = dailyLogIdRef.current;
+          let targetId = currentDailyLogIdFor(scopeUser, currentDate);
           if (!targetId) {
             try {
               targetId = (await getDailyLog(scopeUser, currentDate))?.id ?? null;
@@ -267,7 +306,7 @@ export default function MacroTrackerPage() {
         setPendingMeals(getPendingMealSaves(scopeUser));
       }
     },
-    [ensureDailyLogIdFor, loadMeals, reload],
+    [currentDailyLogIdFor, ensureDailyLogIdFor, loadMeals, reload],
   );
 
   // Drain any queued meal saves on mount, reconnect, window focus, and tab resume.
@@ -348,7 +387,7 @@ export default function MacroTrackerPage() {
 
     mealsGenRef.current += 1;
     let deletedOnServer = false;
-    let resolvedDailyLogId = dailyLogIdRef.current;
+    let resolvedDailyLogId = currentDailyLogIdFor(scopeUser, scopeDate);
 
     try {
       await runExclusiveMealSlot(scopeUser, scopeDate, slot, async () => {
@@ -358,10 +397,13 @@ export default function MacroTrackerPage() {
           (item) => item.date === scopeDate && item.slot === slot,
         );
         const hasServerRow = serverLogsRef.current.some((m) => m.meal_slot === slot);
-        const queuedOnly = stillQueued && !hasServerRow;
+        // After a failed read the server may hold this slot even though no row
+        // is on screen, so only a known-empty server makes the meal queued-only.
+        const queuedOnly = stillQueued && !hasServerRow && !serverStateUnknownRef.current;
 
         if (!queuedOnly) {
           if (!resolvedDailyLogId) {
+            // Resolve the row for the date being cleared, never another day's.
             resolvedDailyLogId = (await getDailyLog(scopeUser, scopeDate))?.id ?? null;
           }
           if (resolvedDailyLogId) {
@@ -384,14 +426,18 @@ export default function MacroTrackerPage() {
     }
   }
 
-  function handleRetryLoad() {
+  async function handleRetryLoad() {
+    const scopeUser = userId;
+    const scopeDate = date;
     setPageError(null);
-    void reload();
-    if (dailyLogIdRef.current) {
-      void loadMeals(dailyLogIdRef.current);
+    // Re-read the daily log first so nothing below acts on the old state.
+    const row = await reload();
+    if (activeUserRef.current !== scopeUser || activeDateRef.current !== scopeDate) return;
+    if (row && scopeUser && row.user_id === scopeUser && row.log_date === scopeDate) {
+      await loadMeals(row.id);
     }
-    if (userId && hasPendingMealSaves(userId)) {
-      void triggerFlush(true);
+    if (scopeUser && hasPendingMealSaves(scopeUser)) {
+      await triggerFlush(true);
     }
   }
 
@@ -514,7 +560,7 @@ export default function MacroTrackerPage() {
           <p className="text-sm text-red-600 dark:text-red-400">{loadError}</p>
           <button
             type="button"
-            onClick={handleRetryLoad}
+            onClick={() => void handleRetryLoad()}
             className="flex shrink-0 items-center gap-1 rounded-lg bg-red-100 px-3 py-1.5 text-xs font-semibold text-red-700 transition-colors hover:bg-red-200 dark:bg-red-900/40 dark:text-red-300 dark:hover:bg-red-900/60"
           >
             <RefreshCw className="h-3.5 w-3.5" aria-hidden />
