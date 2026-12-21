@@ -17,6 +17,14 @@ const EXACT_USER_PREFIXES = [
   'fac-profile-complete-v1:',
 ] as const;
 
+/**
+ * Written just before the delete_own_account RPC so a lost response cannot
+ * strand this user's device data. Removed when device cleanup completes or the
+ * RPC is confirmed to have failed. Not an owned key: it must outlive a partial
+ * cleanup so the next attempt (SIGNED_OUT / app start) can finish the job.
+ */
+const PENDING_DELETION_PREFIX = 'fac-pending-account-deletion-v1:';
+
 const NESTED_USER_PREFIXES = [
   'fac-workout-source-day-v1:',
   'fac-prefilled-v1:',
@@ -63,7 +71,7 @@ function ownedKeysRemain(userId: string): boolean {
 }
 
 export function clearDeletedAccountDeviceData(userId: string): DeviceCleanupResult {
-  if (userId.length === 0 || userId.includes(':') || userId.includes('/')) {
+  if (!isValidUserId(userId)) {
     return { disposition: 'incomplete' };
   }
   try {
@@ -84,11 +92,63 @@ export function clearDeletedAccountDeviceData(userId: string): DeviceCleanupResu
       else localStorage.setItem(key, next);
     }
     if (ownedKeysRemain(userId)) return { disposition: 'incomplete' };
+    localStorage.removeItem(`${PENDING_DELETION_PREFIX}${userId}`);
     return { disposition: 'cleared' };
   } catch {
     return { disposition: 'incomplete' };
   }
 }
+
+function isValidUserId(userId: string): boolean {
+  return userId.length > 0 && !userId.includes(':') && !userId.includes('/');
+}
+
+/** Returns false when the marker could not be written (storage blocked or full). */
+export function markPendingAccountDeletion(userId: string): boolean {
+  if (!isValidUserId(userId)) return false;
+  try {
+    localStorage.setItem(`${PENDING_DELETION_PREFIX}${userId}`, new Date().toISOString());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearPendingAccountDeletion(userId: string): void {
+  try {
+    localStorage.removeItem(`${PENDING_DELETION_PREFIX}${userId}`);
+  } catch {
+    // Storage blocked: the marker stays and is re-checked later.
+  }
+}
+
+export function hasPendingAccountDeletion(userId: string): boolean {
+  try {
+    return localStorage.getItem(`${PENDING_DELETION_PREFIX}${userId}`) !== null;
+  } catch {
+    return false;
+  }
+}
+
+export function listPendingAccountDeletions(): string[] {
+  const ids: string[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(PENDING_DELETION_PREFIX)) {
+        const id = key.slice(PENDING_DELETION_PREFIX.length);
+        if (isValidUserId(id)) ids.push(id);
+      }
+    }
+  } catch {
+    return [];
+  }
+  return ids;
+}
+
+export const ACCOUNT_DELETED_NOTICE = 'Your account has been deleted.';
+export const ACCOUNT_DELETED_CLEANUP_WARNING =
+  'Your account was deleted, but some data stored on this device could not be cleared. Clear site data in your browser settings if this is a shared device.';
 
 /**
  * In-memory one-shot notice handoff across the AuthGuard redirect to /login

@@ -1,15 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { storageList, storageRemove, rpcMock, getSessionMock } = vi.hoisted(() => ({
+const { storageList, storageRemove, rpcMock, getSessionMock, getUserMock } = vi.hoisted(() => ({
   storageList: vi.fn(),
   storageRemove: vi.fn(),
   rpcMock: vi.fn(),
   getSessionMock: vi.fn(),
+  getUserMock: vi.fn(),
 }));
+
+const MARKER = 'fac-pending-account-deletion-v1:uid-1';
 
 vi.mock('./supabase', () => ({
   supabase: {
-    auth: { getSession: getSessionMock },
+    auth: { getSession: getSessionMock, getUser: getUserMock },
     storage: {
       from: () => ({
         list: storageList,
@@ -24,6 +27,8 @@ import { deleteOwnAccount } from './plan-repo';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
+  getUserMock.mockResolvedValue({ data: { user: { id: 'uid-1' } }, error: null });
   getSessionMock.mockResolvedValue({ data: { session: { user: { id: 'uid-1' } } } });
   storageList.mockResolvedValue({ data: [], error: null });
   storageRemove.mockResolvedValue({ data: [], error: null });
@@ -102,10 +107,82 @@ describe('deleteOwnAccount', () => {
     await expect(p2).rejects.not.toThrow(/storage tables/i);
   });
 
-  it('maps thrown network errors to plain user copy', async () => {
+  it('removes the pending-deletion marker when the RPC is refused with a database code', async () => {
+    rpcMock.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'photos_remaining' } });
+    await expect(deleteOwnAccount('uid-1')).rejects.toThrow(/photos/i);
+    expect(localStorage.getItem(MARKER)).toBeNull();
+    expect(getUserMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('deleteOwnAccount when the RPC response is lost', () => {
+  it('writes the pending-deletion marker before calling the RPC', async () => {
+    let markerDuringRpc: string | null = null;
+    rpcMock.mockImplementationOnce(async () => {
+      markerDuringRpc = localStorage.getItem(MARKER);
+      return { data: null, error: null };
+    });
+    await deleteOwnAccount('uid-1');
+    expect(markerDuringRpc).not.toBeNull();
+  });
+
+  it('completes when the RPC throws but getUser reports user_not_found', async () => {
     rpcMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    getUserMock.mockResolvedValueOnce({
+      data: { user: null },
+      error: { name: 'AuthApiError', status: 403, code: 'user_not_found', message: 'User from sub claim in JWT does not exist' },
+    });
+
+    await expect(deleteOwnAccount('uid-1')).resolves.toBeUndefined();
+    expect(getUserMock).toHaveBeenCalledTimes(1);
+    // The marker stays until device cleanup runs (Settings or the safety net).
+    expect(localStorage.getItem(MARKER)).not.toBeNull();
+  });
+
+  it('treats a PostgREST transport error (no code) the same way', async () => {
+    rpcMock.mockResolvedValueOnce({
+      data: null,
+      error: { message: 'TypeError: Failed to fetch', details: '', hint: '', code: '' },
+    });
+    getUserMock.mockResolvedValueOnce({
+      data: { user: null },
+      error: { name: 'AuthApiError', status: 404, message: 'Not found' },
+    });
+
+    await expect(deleteOwnAccount('uid-1')).resolves.toBeUndefined();
+  });
+
+  it('is a real failure with plain copy when getUser shows the user still exists', async () => {
+    rpcMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    getUserMock.mockResolvedValueOnce({ data: { user: { id: 'uid-1' } }, error: null });
+
     const p = deleteOwnAccount('uid-1');
     await expect(p).rejects.toThrow(/could not delete your account/i);
     await expect(p).rejects.not.toThrow(/Failed to fetch/i);
+    expect(localStorage.getItem(MARKER)).toBeNull();
+  });
+
+  it('keeps the marker and shows plain copy when getUser cannot answer either', async () => {
+    rpcMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    getUserMock.mockResolvedValueOnce({
+      data: { user: null },
+      error: { name: 'AuthRetryableFetchError', status: 0, message: 'Failed to fetch' },
+    });
+
+    const p = deleteOwnAccount('uid-1');
+    await expect(p).rejects.toThrow(/could not delete your account/i);
+    await expect(p).rejects.not.toThrow(/Failed to fetch/i);
+    expect(localStorage.getItem(MARKER)).not.toBeNull();
+  });
+
+  it('does not read an invalid-token answer as a deleted account', async () => {
+    rpcMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    getUserMock.mockResolvedValueOnce({
+      data: { user: null },
+      error: { name: 'AuthApiError', status: 403, code: 'bad_jwt', message: 'invalid JWT' },
+    });
+
+    await expect(deleteOwnAccount('uid-1')).rejects.toThrow(/could not delete your account/i);
+    expect(localStorage.getItem(MARKER)).not.toBeNull();
   });
 });

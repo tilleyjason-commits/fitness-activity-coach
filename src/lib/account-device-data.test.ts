@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearDeletedAccountDeviceData } from './account-device-data';
+import {
+  clearDeletedAccountDeviceData,
+  clearPendingAccountDeletion,
+  hasPendingAccountDeletion,
+  listPendingAccountDeletions,
+  markPendingAccountDeletion,
+} from './account-device-data';
 
 beforeEach(() => {
   localStorage.clear();
@@ -103,5 +109,45 @@ describe('clearDeletedAccountDeviceData', () => {
   it('reports incomplete for invalid user ids', () => {
     expect(clearDeletedAccountDeviceData('')).toEqual({ disposition: 'incomplete' });
     expect(clearDeletedAccountDeviceData('a:b')).toEqual({ disposition: 'incomplete' });
+  });
+});
+
+describe('pending account deletion marker', () => {
+  it('is removed by a completed cleanup, for that user only', () => {
+    expect(markPendingAccountDeletion('user-a')).toBe(true);
+    expect(markPendingAccountDeletion('user-b')).toBe(true);
+    expect(listPendingAccountDeletions().sort()).toEqual(['user-a', 'user-b']);
+
+    expect(clearDeletedAccountDeviceData('user-a')).toEqual({ disposition: 'cleared' });
+
+    expect(hasPendingAccountDeletion('user-a')).toBe(false);
+    expect(hasPendingAccountDeletion('user-b')).toBe(true);
+  });
+
+  it('survives an incomplete cleanup so a later attempt can finish', () => {
+    markPendingAccountDeletion('user-a');
+    localStorage.setItem('fac-meal-favorites-v1:user-a', '[]');
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new Error('storage blocked');
+    });
+
+    expect(clearDeletedAccountDeviceData('user-a')).toEqual({ disposition: 'incomplete' });
+    vi.restoreAllMocks();
+    expect(hasPendingAccountDeletion('user-a')).toBe(true);
+  });
+
+  it('is not written for invalid ids and reports a blocked write', () => {
+    expect(markPendingAccountDeletion('a/b')).toBe(false);
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota');
+    });
+    expect(markPendingAccountDeletion('user-a')).toBe(false);
+  });
+
+  it('clears only the named marker', () => {
+    markPendingAccountDeletion('user-a');
+    markPendingAccountDeletion('user-b');
+    clearPendingAccountDeletion('user-a');
+    expect(listPendingAccountDeletions()).toEqual(['user-b']);
   });
 });

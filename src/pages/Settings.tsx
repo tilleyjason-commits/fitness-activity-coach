@@ -29,7 +29,12 @@ import type { Profile } from '~/lib/types';
 import { PageHeader } from '~/components/PageHeader';
 import { downloadTrainingCsv } from '~/lib/export';
 import { deleteOwnAccount } from '~/lib/plan-repo';
-import { clearDeletedAccountDeviceData, setPostLogoutNotice } from '~/lib/account-device-data';
+import {
+  ACCOUNT_DELETED_CLEANUP_WARNING,
+  ACCOUNT_DELETED_NOTICE,
+  clearDeletedAccountDeviceData,
+  setPostLogoutNotice,
+} from '~/lib/account-device-data';
 import { ToggleRow } from '~/components/ToggleRow';
 
 const REMINDER_CATEGORY_LABELS: Record<ReminderCategory, string> = {
@@ -248,12 +253,10 @@ export default function Settings() {
     setAccountDeleted(true);
     const cleanup = clearDeletedAccountDeviceData(user.id);
     if (cleanup.disposition !== 'cleared') {
-      const warning =
-        'Your account was deleted, but some data stored on this device could not be cleared. Clear site data in your browser settings if this is a shared device.';
-      setAccountNotice(warning);
-      setPostLogoutNotice(warning, 'warning');
+      setAccountNotice(ACCOUNT_DELETED_CLEANUP_WARNING);
+      setPostLogoutNotice(ACCOUNT_DELETED_CLEANUP_WARNING, 'warning');
     } else {
-      setPostLogoutNotice('Your account has been deleted.', 'info');
+      setPostLogoutNotice(ACCOUNT_DELETED_NOTICE, 'info');
     }
 
     try {

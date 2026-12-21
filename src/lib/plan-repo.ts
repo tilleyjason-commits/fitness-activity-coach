@@ -1,4 +1,6 @@
 import { supabase } from './supabase';
+import { clearPendingAccountDeletion, markPendingAccountDeletion } from './account-device-data';
+import { lookupAccount } from './pending-account-deletion';
 import { encodeProgressPhoto, PHOTO_MAX_SOURCE_BYTES } from './progress-photo';
 import type { PlanDayDraft, PlanFocus, PlanLevel } from './training-surface';
 
@@ -432,8 +434,31 @@ export async function deleteOwnAccount(userId?: string): Promise<void> {
       }
     }
 
-    const { error } = await supabase.rpc('delete_own_account');
-    if (error) {
+    // Persist the intent first: if the RPC commits but its response is lost,
+    // the next SIGNED_OUT or app start can still clean this device.
+    markPendingAccountDeletion(uid);
+
+    let rpcError: { code?: string | null; message?: string | null } | null = null;
+    let transportFailure = false;
+    try {
+      const { error } = await supabase.rpc('delete_own_account');
+      rpcError = error;
+      // PostgREST reports fetch failures as an error with an empty code.
+      transportFailure = Boolean(error) && !error?.code;
+    } catch {
+      transportFailure = true;
+    }
+
+    if (transportFailure) {
+      const lookup = await lookupAccount();
+      if (lookup.status === 'gone') return; // The deletion committed; only the response was lost.
+      if (lookup.status === 'exists' && lookup.userId === uid) clearPendingAccountDeletion(uid);
+      throw new AccountDeletionError('Could not delete your account right now. Check your connection and try again.');
+    }
+
+    if (rpcError) {
+      clearPendingAccountDeletion(uid);
+      const error = rpcError;
       if (error.message?.includes('photos_remaining')) {
         throw new AccountDeletionError('Some progress photos are still removing. Please wait a moment and try again.');
       }
