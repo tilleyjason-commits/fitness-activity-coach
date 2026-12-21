@@ -78,7 +78,10 @@ describe('Settings sign-out controls', () => {
     expect(signOutMock).toHaveBeenCalledExactlyOnceWith('global');
   });
 
-  it('surfaces a plain error alert when global sign-out fails', async () => {
+  it('surfaces a plain error alert when global sign-out fails and this device is still signed in', async () => {
+    // AuthContext only rejects when auth-js left the session in place (it
+    // failed before clearing anything). The cleared-session case is covered
+    // end to end in Settings.global-signout.test.tsx.
     signOutMock.mockRejectedValueOnce(new Error('Could not log out other devices. Check your connection and try again.'));
     const user = userEvent.setup();
     renderSettingsWithLogin();

@@ -1,14 +1,36 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { Navigate } from 'react-router-dom';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { useAuth } from '~/context/AuthContext';
 import { Logo } from '~/components/Logo';
-import { consumePostLogoutNotice } from '~/lib/account-device-data';
+import {
+  clearPostLogoutNotice,
+  peekPostLogoutNotice,
+  subscribePostLogoutNotice,
+  type PostLogoutNotice,
+} from '~/lib/account-device-data';
 import { isSupabaseConfigured } from '~/lib/supabase';
 
 type Mode = 'signin' | 'signup' | 'forgot';
 
 const SIGNUP_MIN_PASSWORD_LENGTH = 8;
+
+/**
+ * Shows the one-shot post-logout notice. Reads it without side effects during
+ * render (StrictMode renders twice) and clears the handoff in an effect. It
+ * subscribes because the notice can be set after /login mounted: auth-js emits
+ * SIGNED_OUT before a failed global sign-out returns.
+ */
+function usePostLogoutNotice(): PostLogoutNotice | null {
+  const pending = useSyncExternalStore(subscribePostLogoutNotice, peekPostLogoutNotice, peekPostLogoutNotice);
+  const [shown, setShown] = useState<PostLogoutNotice | null>(pending);
+  useEffect(() => {
+    if (!pending) return;
+    setShown(pending);
+    clearPostLogoutNotice(pending);
+  }, [pending]);
+  return pending ?? shown;
+}
 
 export default function Login() {
   const { user, loading, signIn, signUp, resetPassword } = useAuth();
@@ -17,7 +39,7 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [postLogout] = useState(() => consumePostLogoutNotice());
+  const postLogout = usePostLogoutNotice();
   const [submitting, setSubmitting] = useState(false);
 
   if (!loading && user) return <Navigate to="/" replace />;

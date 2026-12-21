@@ -93,15 +93,52 @@ export function clearDeletedAccountDeviceData(userId: string): DeviceCleanupResu
 /**
  * In-memory one-shot notice handoff across the AuthGuard redirect to /login
  * after account deletion (never relies on localStorage, which may have failed).
+ *
+ * Subscribable: auth-js can emit SIGNED_OUT (and so mount /login) before the
+ * code that sets a notice runs, so Login must see a notice set after it mounted.
  */
-let postLogoutNotice: { text: string; tone: 'info' | 'warning' } | null = null;
+export interface PostLogoutNotice {
+  readonly text: string;
+  readonly tone: 'info' | 'warning';
+}
+
+export const GLOBAL_SIGNOUT_PARTIAL_NOTICE =
+  'This device is signed out, but other devices could not be signed out. Sign in and use Log out everywhere again.';
+
+let postLogoutNotice: PostLogoutNotice | null = null;
+const noticeListeners = new Set<() => void>();
+
+function emitNoticeChange(): void {
+  for (const listener of noticeListeners) listener();
+}
 
 export function setPostLogoutNotice(text: string, tone: 'info' | 'warning' = 'info'): void {
   postLogoutNotice = { text, tone };
+  emitNoticeChange();
 }
 
-export function consumePostLogoutNotice(): { text: string; tone: 'info' | 'warning' } | null {
-  const current = postLogoutNotice;
+/** Reads the pending notice without clearing it (safe to call during render). */
+export function peekPostLogoutNotice(): PostLogoutNotice | null {
+  return postLogoutNotice;
+}
+
+/** Clears the pending notice; with an argument, only if it is still that notice. */
+export function clearPostLogoutNotice(expected?: PostLogoutNotice): void {
+  if (postLogoutNotice === null) return;
+  if (expected && postLogoutNotice !== expected) return;
   postLogoutNotice = null;
+  emitNoticeChange();
+}
+
+export function subscribePostLogoutNotice(listener: () => void): () => void {
+  noticeListeners.add(listener);
+  return () => {
+    noticeListeners.delete(listener);
+  };
+}
+
+export function consumePostLogoutNotice(): PostLogoutNotice | null {
+  const current = postLogoutNotice;
+  clearPostLogoutNotice();
   return current;
 }

@@ -4,10 +4,12 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
+import { GLOBAL_SIGNOUT_PARTIAL_NOTICE, setPostLogoutNotice } from '~/lib/account-device-data';
 import { stabilizeSession } from '~/lib/auth-session';
 import { supabase } from '~/lib/supabase';
 
@@ -45,6 +47,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [stalled, setStalled] = useState(false);
   const [passwordRecovery, setPasswordRecovery] = useState(LOADED_FROM_RECOVERY_LINK);
+  const sessionRef = useRef<Session | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -62,6 +65,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .getSession()
       .then(({ data }) => {
         if (!active) return;
+        sessionRef.current = data.session;
         setSession(data.session);
         setLoading(false);
         setStalled(false);
@@ -78,6 +82,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
 
     const { data: subscription } = supabase.auth.onAuthStateChange((event, next) => {
+      // Updated synchronously (auth-js awaits listeners) so signOut can tell
+      // whether this device's session was cleared before the call returned.
+      sessionRef.current = next;
       // The recovery link signs the user in with a one-time session. Flag it so
       // the app sends them to the new-password form instead of the dashboard.
       if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true);
@@ -128,6 +135,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // in place so the same user's unsynced saves are still there on next login.
     const result = await supabase.auth.signOut({ scope });
     if (scope === 'global' && result?.error) {
+      // auth-js clears this device's session (emitting SIGNED_OUT) before it
+      // returns most /logout errors, so AuthGuard has already left Settings.
+      // Hand the failure to /login instead of throwing into an unmounted page.
+      if (sessionRef.current === null) {
+        setPostLogoutNotice(GLOBAL_SIGNOUT_PARTIAL_NOTICE, 'warning');
+        return;
+      }
       throw new Error('Could not log out other devices. Check your connection and try again.');
     }
   }, []);
