@@ -1803,3 +1803,249 @@ describe('finish never queues the cardio-stripped snapshot', () => {
     expect(screen.getByText('Bench Press')).toBeInTheDocument();
   });
 });
+
+describe('finish races and midnight', () => {
+  const PAST_BENCH: WorkoutHistoryEntry = {
+    id: 'h1',
+    date: '2026-12-14',
+    loggedAt: '2026-12-14T18:00:00.000Z',
+    totalSets: 3,
+    completedSets: 3,
+    totalCardioMinutes: 0,
+    totalCardioMiles: 0,
+    exercises: [
+      {
+        exercise: { id: 'ohp', name: 'Overhead Press', muscleGroup: 'Shoulders' },
+        targetSets: 3,
+        targetReps: 8,
+        targetWeight: 105,
+        sets: [
+          { reps: 7, weight: 105, rir: 1, completed: true },
+          { reps: 7, weight: 105, rir: 1, completed: true },
+          { reps: 7, weight: 105, rir: 1, completed: true },
+        ],
+      },
+    ],
+    cardioExercises: [],
+  };
+
+  /** Today's preset plus an untouched exercise late history could prefill. */
+  function presetWithPress(): WeeklyRoutines {
+    const weekly = routinesWithTodayPreset();
+    weekly[getTodayWeekday()].exercises.push({
+      exercise: { id: 'ohp', name: 'Overhead Press', muscleGroup: 'Shoulders' },
+      targetSets: 3,
+      targetReps: 8,
+      targetWeight: 95,
+    });
+    return weekly;
+  }
+
+  /** Every weekday has its own exercise, so a day change is visible. */
+  function routineEveryDay(): WeeklyRoutines {
+    const weekly = createEmptyWeeklyRoutines();
+    for (const day of TRAINING_DAYS) {
+      weekly[day] = {
+        day,
+        name: `${day} plan`,
+        exercises: [
+          {
+            exercise: { id: `lift-${day}`, name: `${day} Lift`, muscleGroup: 'Chest' },
+            targetSets: 3,
+            targetReps: 8,
+            targetWeight: 100,
+          },
+        ],
+        cardioExercises: [],
+      };
+    }
+    return weekly;
+  }
+
+  function deferHistory() {
+    let resolveHistory!: (entries: WorkoutHistoryEntry[]) => void;
+    repo.getWorkoutHistory
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveHistory = resolve; }))
+      .mockResolvedValue([]);
+    return (entries: WorkoutHistoryEntry[]) => resolveHistory(entries);
+  }
+
+  function resumeApp() {
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+  }
+
+  // 2026-12-21 is a Monday.
+  const MON = (h: number, m: number) => new Date(2026, 11, 21, h, m);
+  const TUE = (h: number, m: number) => new Date(2026, 11, 22, h, m);
+
+  it('history that loads while Finish is completing never saves another workout', async () => {
+    const user = userEvent.setup();
+    repo.getWeeklyRoutines.mockResolvedValue(presetWithPress());
+    const resolveHistory = deferHistory();
+    let resolveComplete!: () => void;
+    repo.completeWorkout.mockImplementation(() => new Promise<void>((resolve) => { resolveComplete = resolve; }));
+
+    renderTraining();
+    await screen.findByText('Overhead Press');
+    await user.click(screen.getAllByRole('button', { name: /complete set 1/i })[0]);
+    await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+    await user.click(screen.getByRole('button', { name: 'Finish' }));
+    await waitFor(() => expect(repo.completeWorkout).toHaveBeenCalledTimes(1));
+    const savesAtCompletion = repo.saveWorkoutState.mock.calls.length;
+
+    await act(async () => { resolveHistory([PAST_BENCH]); });
+    await act(async () => { resolveComplete(); });
+    // Longer than the 1.2 s autosave debounce.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1500)); });
+
+    expect(repo.saveWorkoutState).toHaveBeenCalledTimes(savesAtCompletion);
+    expect(getPendingWorkoutSaves('user-abc')).toHaveLength(0);
+  });
+
+  it('applies that late history if Finish fails and the workout stays active', async () => {
+    const user = userEvent.setup();
+    repo.getWeeklyRoutines.mockResolvedValue(presetWithPress());
+    const resolveHistory = deferHistory();
+    let rejectComplete!: (error: Error) => void;
+    repo.completeWorkout.mockImplementation(() => new Promise<void>((_resolve, reject) => { rejectComplete = reject; }));
+
+    renderTraining();
+    await screen.findByText('Overhead Press');
+    await user.click(screen.getAllByRole('button', { name: /complete set 1/i })[0]);
+    await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+    await user.click(screen.getByRole('button', { name: 'Finish' }));
+    await waitFor(() => expect(repo.completeWorkout).toHaveBeenCalledTimes(1));
+    await act(async () => { resolveHistory([PAST_BENCH]); });
+    await act(async () => { rejectComplete(new Error('server down')); });
+
+    await waitFor(
+      () => {
+        const last = repo.saveWorkoutState.mock.calls.at(-1)?.[1] as WorkoutState;
+        expect(last.exercises[0].sets[0].completed).toBe(true);
+        expect(last.exercises[1].sets[0].weight).toBe(105);
+      },
+      { timeout: 3000 },
+    );
+  });
+
+  it('keeps a started workout past midnight and finishes it on the day it started', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(MON(23, 30));
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      repo.getWeeklyRoutines.mockResolvedValue(routineEveryDay());
+      renderTraining();
+      await screen.findByText('Monday Lift');
+      await user.click(screen.getByRole('button', { name: /complete set 1/i }));
+
+      vi.setSystemTime(TUE(0, 20));
+      resumeApp();
+      await user.click(screen.getByRole('button', { name: /complete set 2/i }));
+      expect(screen.getByText('Monday Lift')).toBeInTheDocument();
+      expect(screen.getByText(/2\/3 sets/i)).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+      expect(screen.getByText(/Time 50:0\d/)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Finish' }));
+      await waitFor(() => expect(repo.completeWorkout).toHaveBeenCalledTimes(1));
+      expect(repo.completeWorkout.mock.calls[0][1]).toBe('2026-12-21');
+      for (const [, snapshot] of repo.saveWorkoutState.mock.calls as Array<[string, WorkoutState]>) {
+        expect(snapshot.date).toBe('2026-12-21');
+      }
+
+      // With that workout finished, the page moves on to the new day.
+      await user.click(screen.getByRole('button', { name: 'Workout' }));
+      expect(await screen.findByText('Tuesday Lift')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('restores a workout started before midnight when the app reloads after it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(MON(23, 30));
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      repo.getWeeklyRoutines.mockResolvedValue(routineEveryDay());
+      const first = renderTraining();
+      await screen.findByText('Monday Lift');
+      await user.click(screen.getByRole('button', { name: /complete set 1/i }));
+      first.unmount();
+
+      vi.setSystemTime(TUE(0, 20));
+      renderTraining();
+      expect(await screen.findByText('Monday Lift')).toBeInTheDocument();
+      expect(screen.getByText(/1\/3 sets/i)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
+      await user.click(screen.getByRole('button', { name: 'Finish' }));
+      await waitFor(() => expect(repo.completeWorkout).toHaveBeenCalledTimes(1));
+      expect(repo.completeWorkout.mock.calls[0][1]).toBe('2026-12-21');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens the new day once a forgotten workout is more than 12 hours old', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(MON(18, 0));
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      repo.getWeeklyRoutines.mockResolvedValue(routineEveryDay());
+      const first = renderTraining();
+      await screen.findByText('Monday Lift');
+      await user.click(screen.getByRole('button', { name: /complete set 1/i }));
+      first.unmount();
+
+      vi.setSystemTime(TUE(11, 0));
+      renderTraining();
+      expect(await screen.findByText('Tuesday Lift')).toBeInTheDocument();
+      expect(screen.queryByText('Monday Lift')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rolls an untouched workout over to the new day when the app is reopened', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(MON(20, 0));
+      repo.getWeeklyRoutines.mockResolvedValue(routineEveryDay());
+      renderTraining();
+      await screen.findByText('Monday Lift');
+
+      vi.setSystemTime(TUE(7, 0));
+      resumeApp();
+      expect(await screen.findByText('Tuesday Lift')).toBeInTheDocument();
+      expect(screen.queryByText('Monday Lift')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('switching day after midnight starts the chosen routine on the new date', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(MON(23, 30));
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      repo.getWeeklyRoutines.mockResolvedValue(routineEveryDay());
+      renderTraining();
+      await screen.findByText('Monday Lift');
+      await user.click(screen.getByRole('button', { name: /complete set 1/i }));
+
+      vi.setSystemTime(TUE(0, 20));
+      resumeApp();
+      await user.click(screen.getByRole('button', { name: 'Switch day' }));
+      await user.click(screen.getByRole('button', { name: 'Start Friday' }));
+      await user.click(screen.getByRole('button', { name: 'Replace' }));
+
+      expect(await screen.findByText('Friday Lift')).toBeInTheDocument();
+      await waitFor(() => expect(readWorkoutDraft('user-abc', '2026-12-22')?.exercises[0].exercise.name).toBe('Friday Lift'));
+      await user.click(await screen.findByRole('button', { name: /complete set 1/i }));
+      expect(screen.getByText('Friday Lift')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

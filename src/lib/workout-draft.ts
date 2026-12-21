@@ -101,6 +101,29 @@ export function readWorkoutDraft(userId: string, date: string): WorkoutState | n
   }
 }
 
+/**
+ * How long a started workout keeps its own date after midnight. Past this it
+ * is a forgotten session, and the page opens the new day instead.
+ */
+const SESSION_CARRYOVER_MS = 12 * 60 * 60 * 1000;
+
+/** True when the workout has started and is recent enough to still be running. */
+export function isSessionInProgress(workout: WorkoutState, nowMs: number): boolean {
+  if (!workout.startedAt) return false;
+  const startedMs = Date.parse(workout.startedAt);
+  return Number.isFinite(startedMs) && nowMs - startedMs < SESSION_CARRYOVER_MS;
+}
+
+/** Date of a started, still-recent local draft (e.g. a reload after midnight). */
+export function readInProgressDraftDate(userId: string, nowMs: number): string | null {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(workoutDraftKey(userId)) ?? 'null');
+    return isWorkoutState(parsed) && isSessionInProgress(parsed, nowMs) ? parsed.date : null;
+  } catch {
+    return null;
+  }
+}
+
 export function readPendingWorkoutPrefill(userId: string, workout: WorkoutState): Map<string, string> {
   try {
     const raw: unknown = JSON.parse(localStorage.getItem(workoutDraftKey(userId)) ?? 'null');
