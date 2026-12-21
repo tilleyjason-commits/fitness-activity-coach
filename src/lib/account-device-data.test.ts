@@ -22,11 +22,13 @@ describe('clearDeletedAccountDeviceData', () => {
     localStorage.setItem('fac-workout-draft-v1:user-a', JSON.stringify({ date: '2026-12-21' }));
     localStorage.setItem('fac-reminder-prefs-v1:user-a', JSON.stringify({ enabled: true }));
     localStorage.setItem('fac-profile-complete-v1:user-a', '1');
+    localStorage.setItem('fac-supplement-offline-queue-v1:user-a', JSON.stringify([{ userId: 'user-a' }]));
     // Deleted user's nested keys
     localStorage.setItem('fac-workout-source-day-v1:user-a:2026-12-20', 'Monday');
     localStorage.setItem('fac-prefilled-v1:user-a:2026-12-20', JSON.stringify(['bench']));
 
     // Another user's keys (must be preserved)
+    localStorage.setItem('fac-supplement-offline-queue-v1:user-b', JSON.stringify([{ userId: 'user-b' }]));
     localStorage.setItem('fac-meal-favorites-v1:user-b', JSON.stringify([{ id: 'fav-b' }]));
     localStorage.setItem('fac-workout-draft-v1:user-b', JSON.stringify({ date: '2026-12-21' }));
     localStorage.setItem('fac-profile-complete-v1:user-b', '1');
@@ -51,7 +53,10 @@ describe('clearDeletedAccountDeviceData', () => {
     expect(localStorage.getItem('fac-workout-source-day-v1:user-a:2026-12-20')).toBeNull();
     expect(localStorage.getItem('fac-prefilled-v1:user-a:2026-12-20')).toBeNull();
 
+    expect(localStorage.getItem('fac-supplement-offline-queue-v1:user-a')).toBeNull();
+
     // Other user's keys and device prefs remain intact
+    expect(localStorage.getItem('fac-supplement-offline-queue-v1:user-b')).not.toBeNull();
     expect(localStorage.getItem('fac-meal-favorites-v1:user-b')).not.toBeNull();
     expect(localStorage.getItem('fac-workout-draft-v1:user-b')).not.toBeNull();
     expect(localStorage.getItem('fac-profile-complete-v1:user-b')).toBe('1');
@@ -75,6 +80,10 @@ describe('clearDeletedAccountDeviceData', () => {
       JSON.stringify([{ id: 'm1', userId: 'user-a' }]),
     );
     localStorage.setItem(
+      'fac-supplement-offline-queue-quarantine-v1',
+      JSON.stringify([{ id: 's1', userId: 'user-a' }, { id: 's2', userId: 'user-b' }]),
+    );
+    localStorage.setItem(
       'fac-daily-log-offline-queue-quarantine-v1',
       'not-valid-json',
     );
@@ -91,6 +100,9 @@ describe('clearDeletedAccountDeviceData', () => {
       { id: '3' },
     ]);
     expect(localStorage.getItem('fac-meal-offline-queue-quarantine-v1')).toBeNull();
+    expect(JSON.parse(localStorage.getItem('fac-supplement-offline-queue-quarantine-v1') ?? '[]')).toEqual([
+      { id: 's2', userId: 'user-b' },
+    ]);
     expect(localStorage.getItem('fac-daily-log-offline-queue-quarantine-v1')).toBe('not-valid-json');
     expect(JSON.parse(localStorage.getItem('fac-workout-offline-queue-v1') ?? '[]')).toEqual([
       { id: 'leg2', userId: 'user-b' },
