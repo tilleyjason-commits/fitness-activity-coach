@@ -41,7 +41,7 @@ import {
   needsWeight,
 } from '~/lib/workout-mappers';
 import { getWorkoutHistory } from '~/lib/workout-repo';
-import { startWorkoutSession, WorkoutInProgressError } from '~/lib/workout-start';
+import { assertNoLoggedWork, startWorkoutSession, WorkoutInProgressError } from '~/lib/workout-start';
 import type { CloudWorkout } from '~/lib/workout-sync';
 
 const FOCI: PlanFocus[] = ['bulking', 'maintaining', 'cutting', 'sport'];
@@ -150,7 +150,16 @@ function PlansEditor() {
   const [question, setQuestion] = useState<Question | null>(null);
   const confirm = useInlineConfirm();
   const [startError, setStartError] = useState<string | null>(null);
-  const [inProgress, setInProgress] = useState<CloudWorkout | null>(null);
+  /** The workout a start would replace, and the new one if it was already filled in. */
+  const [inProgress, setInProgress] = useState<{ current: CloudWorkout; filled: WorkoutState | null } | null>(null);
+  // A start that is still waiting must not go through after the user has left.
+  const openRef = useRef(true);
+  useEffect(() => {
+    openRef.current = true;
+    return () => {
+      openRef.current = false;
+    };
+  }, []);
   const startButtonRef = useRef<HTMLButtonElement>(null);
   /** Only shown while the days and week it was made from are on screen. */
   const [preview, setPreview] = useState<(WeekPreview & { days: PlanDayDraft[]; week: number }) | null>(null);
@@ -429,7 +438,7 @@ function PlansEditor() {
 
   const canStart = !day.restDay && day.exercises.length > 0;
 
-  async function handleStart(replacing?: CloudWorkout) {
+  async function handleStart(replacing?: { current: CloudWorkout; filled: WorkoutState | null }) {
     if (!user || !canStart) return;
     const today = format(new Date(), 'yyyy-MM-dd');
     const workout: WorkoutState = {
@@ -460,11 +469,17 @@ function PlansEditor() {
     };
     setBusy('starting');
     setStartError(null);
+    // Unless midnight passed while the question was open.
+    let filled = replacing?.filled?.date === today ? replacing.filled : null;
     try {
-      await startWorkoutSession(user.id, await withLastWeights(user.id, workout), null, replacing);
-      navigate('/training');
+      // First what this device already knows, so the question needs no wait.
+      if (!replacing) assertNoLoggedWork(user.id, today);
+      filled ??= await withLastWeights(user.id, workout);
+      if (!openRef.current) return;
+      await startWorkoutSession(user.id, filled, null, replacing?.current);
+      if (openRef.current) navigate('/training');
     } catch (e) {
-      if (e instanceof WorkoutInProgressError) setInProgress(e.current);
+      if (e instanceof WorkoutInProgressError) setInProgress({ current: e.current, filled });
       else {
         if (replacing) closeInProgress();
         logTechnicalError('plans', e);
@@ -760,7 +775,7 @@ function PlansEditor() {
           {startError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{startError}</p>}
           {inProgress && (
             <ReplaceWorkoutConfirm
-              current={inProgress}
+              current={inProgress.current}
               busy={busy === 'starting'}
               onConfirm={() => void handleStart(inProgress)}
               onCancel={closeInProgress}

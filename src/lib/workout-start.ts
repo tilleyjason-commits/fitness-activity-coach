@@ -25,6 +25,12 @@ export class WorkoutInProgressError extends Error {
   }
 }
 
+/** Throws WorkoutInProgressError when this device has logged sets for the date. */
+export function assertNoLoggedWork(userId: string, date: string): void {
+  const draft = readWorkoutDraft(userId, date);
+  if (draft && hasCompletedWork(draft)) throw new WorkoutInProgressError(draft);
+}
+
 /**
  * Start a workout from outside the workout page (Plans, Routines).
  *
@@ -42,8 +48,8 @@ export async function startWorkoutSession(
   routineDay: Weekday | null,
   replacing?: CloudWorkout,
 ): Promise<void> {
+  if (!replacing) assertNoLoggedWork(userId, workout.date);
   const draft = readWorkoutDraft(userId, workout.date);
-  if (!replacing && draft && hasCompletedWork(draft)) throw new WorkoutInProgressError(draft);
 
   const save = (workoutToStart: WorkoutState, replaces?: CloudWorkout) =>
     saveWorkoutAheadOfQueue(userId, workoutToStart, (snapshot) =>

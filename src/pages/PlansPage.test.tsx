@@ -2,11 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { format } from 'date-fns';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import PlansPage from '~/pages/PlansPage';
 import { PlanChangedError, type PlanSummary, type TrainingPlan } from '~/lib/plan-repo';
 import { isWorkoutFromHistory, persistWorkoutDraft } from '~/lib/workout-draft';
 import type { PlanDayDraft } from '~/lib/training-surface';
+import type { WorkoutState } from '~/lib/types';
+import { WorkoutConflictError } from '~/lib/workout-sync';
 
 const auth = vi.hoisted(() => ({ user: { id: 'user-1' } }));
 vi.mock('~/context/AuthContext', () => ({ useAuth: () => ({ user: auth.user }) }));
@@ -76,9 +78,23 @@ function plan(id: string, name: string, overrides: Partial<TrainingPlan> = {}): 
   };
 }
 
+const loggedToday = (): WorkoutState => ({
+  date: format(new Date(), 'yyyy-MM-dd'),
+  cardioExercises: [],
+  exercises: [{
+    exercise: { id: 'row', name: 'Row', muscleGroup: 'Back' },
+    targetSets: 1,
+    targetReps: 8,
+    targetWeight: 50,
+    sets: [{ reps: 8, weight: 50, rir: null, completed: true }],
+  }],
+});
+
 const page = () => (
   <MemoryRouter initialEntries={['/plans']}>
+    <Link to="/other">Leave</Link>
     <Routes>
+      <Route path="/other" element={<p>Other page</p>} />
       <Route path="/plans" element={<PlansPage />} />
       <Route path="/training" element={<p>Training page</p>} />
     </Routes>
@@ -271,17 +287,7 @@ describe('while a question is open', () => {
 
   it('freezes the page while asking to replace a workout in progress', async () => {
     const user = userEvent.setup();
-    persistWorkoutDraft('user-1', {
-      date: format(new Date(), 'yyyy-MM-dd'),
-      cardioExercises: [],
-      exercises: [{
-        exercise: { id: 'row', name: 'Row', muscleGroup: 'Back' },
-        targetSets: 1,
-        targetReps: 8,
-        targetWeight: 50,
-        sets: [{ reps: 8, weight: 50, rir: null, completed: true }],
-      }],
-    });
+    persistWorkoutDraft('user-1', loggedToday());
     renderPage();
     await user.click(await screen.findByRole('button', { name: 'Start this day' }));
     const question = await screen.findByRole('alertdialog', { name: /replace the workout in progress/i });
@@ -504,6 +510,73 @@ describe('starting a day', () => {
       expect(started()).toMatchObject({ targetReps: 8, targetWeight: 135 });
     });
 
+    const history = [{
+      date: '2020-01-06',
+      exercises: [{
+        exercise: { id: 'alpha lift' },
+        sets: [{ reps: 6, weight: 135, rir: 1, completed: true, setType: 'working' }],
+      }],
+    }];
+
+    it('drops the start when the user leaves while history loads', async () => {
+      const user = userEvent.setup();
+      let answer = () => {};
+      repo.getWorkoutHistory.mockReturnValue(new Promise((resolve) => {
+        answer = () => resolve(history);
+      }));
+      renderPage();
+      await user.click(await screen.findByRole('button', { name: 'Start this day' }));
+      await waitFor(() => expect(repo.getWorkoutHistory).toHaveBeenCalled());
+      await user.click(screen.getByRole('link', { name: 'Leave' }));
+      answer();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(repo.saveWorkoutState).not.toHaveBeenCalled();
+      expect(screen.getByText('Other page')).toBeInTheDocument();
+    });
+
+    it('does not pull the user back after leaving during the save', async () => {
+      const user = userEvent.setup();
+      let finish = () => {};
+      repo.saveWorkoutState.mockReturnValue(new Promise<void>((resolve) => {
+        finish = resolve;
+      }));
+      renderPage();
+      await user.click(await screen.findByRole('button', { name: 'Start this day' }));
+      await waitFor(() => expect(repo.saveWorkoutState).toHaveBeenCalled());
+      await user.click(screen.getByRole('link', { name: 'Leave' }));
+      finish();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(screen.getByText('Other page')).toBeInTheDocument();
+    });
+
+    it('asks about a workout on this device before loading history', async () => {
+      const user = userEvent.setup();
+      persistWorkoutDraft('user-1', loggedToday());
+      repo.getWorkoutHistory.mockResolvedValue(history);
+      renderPage();
+      await user.click(await screen.findByRole('button', { name: 'Start this day' }));
+      const question = await screen.findByRole('alertdialog', { name: /replace the workout in progress/i });
+      expect(repo.getWorkoutHistory).not.toHaveBeenCalled();
+      await user.click(within(question).getByRole('button', { name: 'Replace' }));
+      await screen.findByText('Training page');
+      expect(weights()).toEqual([0, 135]);
+    });
+
+    it('loads history once when the workout in progress is on another device', async () => {
+      const user = userEvent.setup();
+      const remote = { ...loggedToday(), sessionId: 'other', version: 3 };
+      repo.getWorkoutHistory.mockResolvedValue(history);
+      repo.saveWorkoutState.mockImplementationOnce(async (_user: string, local: WorkoutState) => {
+        throw new WorkoutConflictError({ kind: 'conflict', local, remote }, 'ask');
+      });
+      renderPage();
+      await user.click(await screen.findByRole('button', { name: 'Start this day' }));
+      await user.click(await screen.findByRole('button', { name: 'Replace' }));
+      await screen.findByText('Training page');
+      expect(repo.getWorkoutHistory).toHaveBeenCalledTimes(1);
+      expect(repo.saveWorkoutState.mock.calls.at(-1)?.[1].exercises[0].sets[1].weight).toBe(135);
+    });
+
     it('still starts when history cannot be loaded', async () => {
       const user = userEvent.setup();
       repo.getWorkoutHistory.mockRejectedValue(new Error('Failed to fetch'));
@@ -526,6 +599,14 @@ describe('starting a day', () => {
 
   it('does not load history when every working set has a weight', async () => {
     const user = userEvent.setup();
+    const [first] = server.a.days[0].exercises;
+    first.sets[0].weight = 0; // A warm-up.
+    server.a.days[0].exercises.push({
+      ...first,
+      exerciseId: 'plank',
+      logType: 'duration',
+      sets: [{ ...first.sets[1], weight: 0, durationSeconds: 60 }],
+    });
     renderPage();
     await user.click(await screen.findByRole('button', { name: 'Start this day' }));
     await screen.findByText('Training page');
