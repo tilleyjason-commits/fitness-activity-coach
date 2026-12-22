@@ -326,6 +326,10 @@ export interface WorkoutState {
   cardioExercises: CardioWorkoutExercise[];
   date: string;
   startedAt?: string | null;
+  /** The workouts row id, chosen by the client. Absent on older drafts. */
+  sessionId?: string;
+  /** A routine that loaded by itself and has not been touched by the user. */
+  autoSeeded?: boolean;
 }
 
 export interface WorkoutHistoryEntry extends WorkoutState {
@@ -385,6 +389,9 @@ export interface WorkoutRow {
   started_at?: string | null;
   created_at: string;
   updated_at: string;
+  version?: number;
+  last_writer?: string | null;
+  auto_seeded?: boolean;
 }
 
 export interface WorkoutExerciseRow {

@@ -27,6 +27,7 @@ vi.mock('~/context/AuthContext', () => ({
 
 const repo = {
   getActiveWorkout: vi.fn(),
+  getWorkoutSession: vi.fn(),
   getWorkoutHistory: vi.fn(),
   getWeeklyRoutines: vi.fn(),
   getRestTimerDefaultSeconds: vi.fn(),
@@ -38,6 +39,7 @@ const repo = {
 };
 vi.mock('~/lib/workout-repo', () => ({
   getActiveWorkout: (...a: unknown[]) => repo.getActiveWorkout(...a),
+  getWorkoutSession: (...a: unknown[]) => repo.getWorkoutSession(...a),
   getWorkoutHistory: (...a: unknown[]) => repo.getWorkoutHistory(...a),
   getWeeklyRoutines: (...a: unknown[]) => repo.getWeeklyRoutines(...a),
   getRestTimerDefaultSeconds: (...a: unknown[]) => repo.getRestTimerDefaultSeconds(...a),
@@ -92,6 +94,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   repo.getActiveWorkout.mockResolvedValue(null);
+  repo.getWorkoutSession.mockResolvedValue(null);
   repo.getWorkoutHistory.mockResolvedValue([]);
   repo.getWeeklyRoutines.mockResolvedValue(createEmptyWeeklyRoutines());
   repo.getRestTimerDefaultSeconds.mockResolvedValue(90);
@@ -1450,7 +1453,7 @@ describe('smoke-test workout fixes (#7, #8, #9, #10, #25)', () => {
       await waitFor(() => expect(repo.completeWorkout).toHaveBeenCalledTimes(1));
       expect(repo.completeWorkout).toHaveBeenCalledWith(
         'user-abc',
-        expect.any(String),
+        expect.objectContaining({ exercises: expect.any(Array) }),
         expect.objectContaining({ startedAt: firstSetIso }),
       );
 
@@ -1645,17 +1648,15 @@ describe('smoke-test workout fixes (#7, #8, #9, #10, #25)', () => {
     expect(restoredBox).toBeChecked();
     expect(screen.getByText(/35 min cardio/i)).toBeInTheDocument();
 
-    // Uncheck again and finish -> final saveWorkoutState before completeWorkout omits unchecked cardio.
+    // Uncheck again and finish -> the completed contents omit unchecked cardio.
     await user.click(restoredBox);
     expect(restoredBox).not.toBeChecked();
-    repo.saveWorkoutState.mockClear();
 
     await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
     await user.click(screen.getByRole('button', { name: 'Finish' }));
     await waitFor(() => expect(repo.completeWorkout).toHaveBeenCalledTimes(1));
 
-    const lastSaveCall = repo.saveWorkoutState.mock.calls.at(-1);
-    expect(lastSaveCall?.[1]?.cardioExercises).toEqual([]);
+    expect(repo.completeWorkout.mock.calls[0][1].cardioExercises).toEqual([]);
   });
 });
 
@@ -1735,13 +1736,11 @@ describe('finish never queues the cardio-stripped snapshot', () => {
     return queued;
   }
 
-  it('keeps the session active and re-saves the full workout when the stripped save fails', async () => {
+  it('keeps the session active and re-saves the full workout when Finish fails offline', async () => {
     const user = userEvent.setup();
     repo.getActiveWorkout.mockResolvedValue(activeWithUncheckedCardio());
-    // The full-workout flush succeeds; the stripped Finish save fails (offline).
-    repo.saveWorkoutState.mockImplementation(async (_userId: string, snapshot: WorkoutState) => {
-      if (!hasTreadmill(snapshot)) throw new Error('Failed to fetch');
-    });
+    // The full-workout flush succeeds; the Finish itself fails (offline).
+    repo.completeWorkout.mockRejectedValue(new Error('Failed to fetch'));
 
     renderTraining();
     await screen.findByText('Bench Press');
@@ -1749,7 +1748,7 @@ describe('finish never queues the cardio-stripped snapshot', () => {
     await user.click(screen.getByRole('button', { name: 'Finish' }));
 
     await waitFor(() => expect(screen.getAllByText(/failed to fetch/i).length).toBeGreaterThan(0));
-    expect(repo.completeWorkout).not.toHaveBeenCalled();
+    expect(hasTreadmill(repo.completeWorkout.mock.calls[0][1])).toBe(false);
     // Nothing stripped reached the offline queue.
     expectQueueHoldsOnlyFullSnapshots();
 
@@ -1776,7 +1775,7 @@ describe('finish never queues the cardio-stripped snapshot', () => {
     expect(screen.getByRole('checkbox', { name: /mark treadmill done/i })).not.toBeChecked();
   });
 
-  it('restores unchecked cardio in the cloud when completeWorkout fails after the stripped save', async () => {
+  it('never saves the stripped copy to the active workout when completeWorkout fails', async () => {
     const user = userEvent.setup();
     repo.getActiveWorkout.mockResolvedValue(activeWithUncheckedCardio());
     repo.completeWorkout.mockRejectedValueOnce(new Error('Workout could not be completed'));
@@ -1787,12 +1786,12 @@ describe('finish never queues the cardio-stripped snapshot', () => {
     await user.click(screen.getByRole('button', { name: 'Finish' }));
 
     await waitFor(() => expect(screen.getByText(/could not be completed/i)).toBeInTheDocument());
-    // The stripped copy was written directly before completeWorkout ran.
+    // Contents and completion are one request, so no reduced copy was saved first.
     const stripped = repo.saveWorkoutState.mock.calls.filter((call) => !hasTreadmill(call[1]));
-    expect(stripped).toHaveLength(1);
+    expect(stripped).toHaveLength(0);
     expectQueueHoldsOnlyFullSnapshots();
 
-    // The full workout is re-scheduled so the cloud regains the unchecked cardio.
+    // The full workout is re-scheduled, in case only the reply was lost.
     const callsAtFailure = repo.saveWorkoutState.mock.calls.length;
     await waitFor(
       () => expect(repo.saveWorkoutState.mock.calls.length).toBeGreaterThan(callsAtFailure),
@@ -1950,7 +1949,7 @@ describe('finish races and midnight', () => {
       expect(screen.getByText(/Time 50:0\d/)).toBeInTheDocument();
       await user.click(screen.getByRole('button', { name: 'Finish' }));
       await waitFor(() => expect(repo.completeWorkout).toHaveBeenCalledTimes(1));
-      expect(repo.completeWorkout.mock.calls[0][1]).toBe('2026-12-21');
+      expect(repo.completeWorkout.mock.calls[0][1].date).toBe('2026-12-21');
       for (const [, snapshot] of repo.saveWorkoutState.mock.calls as Array<[string, WorkoutState]>) {
         expect(snapshot.date).toBe('2026-12-21');
       }
@@ -1981,7 +1980,7 @@ describe('finish races and midnight', () => {
       await user.click(screen.getByRole('button', { name: 'Finish Workout' }));
       await user.click(screen.getByRole('button', { name: 'Finish' }));
       await waitFor(() => expect(repo.completeWorkout).toHaveBeenCalledTimes(1));
-      expect(repo.completeWorkout.mock.calls[0][1]).toBe('2026-12-21');
+      expect(repo.completeWorkout.mock.calls[0][1].date).toBe('2026-12-21');
     } finally {
       vi.useRealTimers();
     }

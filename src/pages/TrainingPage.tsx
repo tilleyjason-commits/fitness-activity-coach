@@ -22,6 +22,7 @@ import {
   getRestTimerDefaultSeconds,
   getWeeklyRoutines,
   getWorkoutHistory,
+  getWorkoutSession,
   hasCompletedWorkout,
   saveRestTimerDefaultSeconds,
   saveRoutine,
@@ -30,14 +31,16 @@ import {
 import {
   flushWorkoutSaveQueue,
   getPendingWorkoutSaves,
-  hasPendingWorkoutSaves,
   dequeueWorkoutSave,
+  adoptLegacySave,
+  enqueueWorkoutSave,
+  isLegacySaveCoveredByDraft,
   runExclusiveWorkoutDate,
+  saveWorkoutAheadOfQueue,
   saveWorkoutWithOfflineQueue,
 } from '~/lib/workout-offline-queue';
 import { statusAfterOfflineFlush } from '~/lib/offline-flush-status';
 import {
-  chooseWorkoutToRestore,
   clearWorkoutDraft,
   isSessionInProgress,
   isWorkoutFromHistory,
@@ -48,7 +51,23 @@ import {
   readWorkoutDraft,
   readWorkoutSourceDay,
   readPendingWorkoutPrefill,
+  replaceWorkoutDraft,
 } from '~/lib/workout-draft';
+import {
+  adoptCloudBase,
+  getDeviceId,
+  getSyncBase,
+  hasCompletedWork,
+  newSessionId,
+  planRestore,
+  stripCloud,
+  withSessionId,
+  WorkoutConflictError,
+  workoutContentHash,
+  type WorkoutConflict,
+} from '~/lib/workout-sync';
+import { friendlyErrorMessage, logTechnicalError } from '~/lib/user-errors';
+import { WorkoutConflictDialog } from '~/components/WorkoutConflictDialog';
 import {
   applyCompletedSetToRoutine,
   createCardioWorkoutExercise,
@@ -93,6 +112,9 @@ import type {
 
 type TrainingMode = 'workout' | 'history';
 
+/** `replacementId` stays the same across retries, so a lost reply cannot duplicate the workout. */
+type PendingConflict = WorkoutConflict & { replacementId: string };
+
 type PendingReplace =
   | { kind: 'routine'; routine: DailyRoutine }
   | { kind: 'history'; entry: WorkoutHistoryEntry };
@@ -104,11 +126,6 @@ function routinesWithExercises(weekly: WeeklyRoutines | null, excludeDay?: strin
   );
 }
 
-function hasCompletedWork(workout: WorkoutState): boolean {
-  const totals = getWorkoutTotals(workout);
-  return totals.completedSets > 0 || totals.completedCardioCount > 0;
-}
-
 /** The workout starts at its first completed set or checked-off cardio item. */
 function stampStart(workout: WorkoutState, nowIso: string): WorkoutState {
   return workout.startedAt ? workout : { ...workout, startedAt: nowIso };
@@ -116,6 +133,19 @@ function stampStart(workout: WorkoutState, nowIso: string): WorkoutState {
 
 function calendarDay(): string {
   return format(new Date(), 'yyyy-MM-dd');
+}
+
+/**
+ * Past midnight only a running workout keeps the page on its own day. The
+ * server's start time is when the row was created, which can be that morning,
+ * so a copy taken from it keeps the start this device recorded.
+ */
+function keepOnItsDay(copy: WorkoutState, running: WorkoutState | null): WorkoutState {
+  const now = Date.now();
+  return copy.date !== calendarDay() && running?.date === copy.date &&
+    isSessionInProgress(running, now) && !isSessionInProgress(copy, now)
+    ? { ...copy, startedAt: running.startedAt }
+    : copy;
 }
 
 /**
@@ -195,6 +225,15 @@ export default function TrainingPage() {
     searchParams.get('tab') === 'history' ? 'history' : 'workout',
   );
   const [workout, setWorkout] = useState<WorkoutState | null>(null);
+  const workoutRef = useRef<WorkoutState | null>(null);
+  workoutRef.current = workout;
+  // Two copies of a workout that both hold changes, waiting for the user.
+  // One per day; asked one after the other.
+  const [conflicts, setConflicts] = useState<PendingConflict[]>([]);
+  const conflict = conflicts[0] ?? null;
+  const [conflictBusy, setConflictBusy] = useState(false);
+  const [conflictError, setConflictError] = useState<string | null>(null);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
   // The day this page is working on. A started workout keeps its own date past
   // midnight, including after a reload, so it is logged and finished on the
   // day it began. Everything else follows the calendar.
@@ -278,6 +317,30 @@ export default function TrainingPage() {
   const autosaveRef = useRef<AutosaveController<WorkoutStateType> | null>(null);
   const routineAutosaveRef = useRef<AutosaveController<DailyRoutine> | null>(null);
   const flushEpochRef = useRef(0);
+  // The autosaver reports failures as text, so the typed refusal is kept here.
+  const lastConflictRef = useRef<WorkoutConflictError | null>(null);
+  // How often each workout's contents were swapped for another copy.
+  const switchCountsRef = useRef(new Map<string, number>());
+  // Days with an unanswered question. Current at once, unlike `conflicts`.
+  const openQuestionsRef = useRef(new Set<string>());
+  const switchCount = useCallback(
+    (sessionId: string | undefined) => switchCountsRef.current.get(sessionId ?? '') ?? 0,
+    [],
+  );
+  function voidEarlierSaves(...sessionIds: (string | undefined)[]) {
+    for (const id of new Set(sessionIds)) {
+      if (id) switchCountsRef.current.set(id, switchCount(id) + 1);
+    }
+  }
+  function resetAutosave() {
+    dirtyRef.current = false;
+    autosaveRef.current?.reset();
+    // Queue results are shown without going through the controller.
+    setAutosaveState({ status: 'idle', error: null });
+  }
+  // Id of the workout being finished. Finish settles its own refusals.
+  const finishingIdRef = useRef<string | null>(null);
+  const onConflictRef = useRef<(error: WorkoutConflictError) => void>(() => undefined);
   const [autosaveState, setAutosaveState] = useState<AutosaveState>({
     status: 'idle',
     error: null,
@@ -285,7 +348,9 @@ export default function TrainingPage() {
 
   function publishQueuedFlush(userId: string, queuedDates: ReadonlySet<string>) {
     const date = displayedWorkoutDateRef.current;
-    const pendingToday = getPendingWorkoutSaves(userId).filter((item) => item.snapshot.date === date);
+    const pendingToday = getPendingWorkoutSaves(userId).filter(
+      (item) => item.snapshot.date === date && !item.choiceId,
+    );
     const queuedError = pendingToday.find((item) => item.lastError)?.lastError ?? null;
     const live = autosaveRef.current?.getState().status ?? null;
     if (pendingToday.length > 0 && !queuedError) {
@@ -302,6 +367,100 @@ export default function TrainingPage() {
     if (next) setAutosaveState(next);
   }
 
+  /**
+   * saveWorkoutState, plus handing a refusal to the page while it is open.
+   *
+   * `since` is the workout's switch count when the save was requested. A save
+   * can wait in line while the page switches to another copy; it must then
+   * neither overwrite that copy nor ask about it again.
+   */
+  const saveSnapshot = useCallback(async (
+    userId: string,
+    snapshot: WorkoutState,
+    since = switchCount(snapshot.sessionId),
+  ) => {
+    const epoch = flushEpochRef.current;
+    const superseded = () => since !== switchCount(snapshot.sessionId);
+    // While the question is open the copy must stay queued; afterwards it was
+    // either saved by the answer or discarded by it.
+    const dropped = () =>
+      new WorkoutConflictError(
+        { kind: 'conflict', local: snapshot, remote: null },
+        openQuestionsRef.current.has(snapshot.date) ? 'ask' : 'take-remote',
+      );
+    if (superseded()) throw dropped();
+    const finishing = () => Boolean(finishingIdRef.current && finishingIdRef.current === snapshot.sessionId);
+    // Finish must judge its own save, not one that was refused before it.
+    if (finishing()) lastConflictRef.current = null;
+    try {
+      await saveWorkoutState(userId, snapshot);
+    } catch (e) {
+      // Any failure: a plain network error would put this copy back in the queue.
+      if (superseded()) throw dropped();
+      if (e instanceof WorkoutConflictError && epoch === flushEpochRef.current) {
+        if (finishing()) lastConflictRef.current = e;
+        else onConflictRef.current(e);
+      }
+      throw e;
+    }
+  }, [switchCount]);
+
+  const askAbout = useCallback((next: WorkoutConflict) => {
+    openQuestionsRef.current.add(next.local.date);
+    let choiceId = newSessionId();
+    if (user) {
+      choiceId = getPendingWorkoutSaves(user.id)
+        .find((item) => item.snapshot.date === next.local.date)?.choiceId ?? choiceId;
+      try {
+        // The draft only covers its own day. Queued, the question comes back
+        // on any later day if the app closes before it is answered.
+        enqueueWorkoutSave(user.id, next.local, 'This workout was changed on another device.', choiceId);
+      } catch (e) {
+        logTechnicalError('workout-conflict', e);
+      }
+    }
+    setConflictError(null);
+    setConflicts((current) => {
+      const index = current.findIndex((item) => item.local.date === next.local.date);
+      if (index === -1) return [...current, { ...next, replacementId: choiceId }];
+      return current.map((item, i) => (i === index ? { ...next, replacementId: item.replacementId } : item));
+    });
+  }, [user]);
+
+  /** Ask again about a past day, against what the server has by now. */
+  const reopenQuestion = useCallback(async (
+    userId: string,
+    snapshot: WorkoutState,
+    isCurrent: () => boolean,
+  ) => {
+    const { date, sessionId } = snapshot;
+    const [active, completed] = await Promise.all([
+      getActiveWorkout(userId, date),
+      hasCompletedWorkout(userId, date),
+    ]);
+    const own = sessionId && active?.sessionId !== sessionId ? await getWorkoutSession(userId, sessionId) : null;
+    if (!isCurrent()) return;
+    const plan = planRestore({
+      cloud: active,
+      draft: snapshot,
+      own,
+      base: sessionId ? getSyncBase(userId, sessionId) : null,
+      deviceId: getDeviceId(),
+      completedToday: completed,
+      unanswered: true,
+    });
+    if (plan.use === 'ask') askAbout(plan.conflict);
+    // No rival is left, but a past day's workout cannot be opened to finish it.
+    else if (plan.use === 'draft' && !plan.clean) askAbout({ kind: 'gone', local: snapshot, remote: null });
+    else dequeueWorkoutSave(userId, date);
+  }, [askAbout]);
+
+  function closeConflict(date: string) {
+    openQuestionsRef.current.delete(date);
+    setConflictError(null);
+    setConflicts((current) => current.filter((item) => item.local.date !== date));
+  }
+
   function retrySave() {
     const controller = autosaveRef.current;
     controller?.retry();
@@ -309,8 +468,8 @@ export default function TrainingPage() {
     const userId = user.id;
     const epoch = flushEpochRef.current;
     const date = displayedWorkoutDateRef.current;
-    if (!getPendingWorkoutSaves(userId).some((item) => item.snapshot.date === date)) return;
-    void flushWorkoutSaveQueue(userId, (snapshot) => saveWorkoutState(userId, snapshot)).then(() => {
+    if (!getPendingWorkoutSaves(userId).some((item) => item.snapshot.date === date && !item.choiceId)) return;
+    void flushWorkoutSaveQueue(userId, (snapshot) => saveSnapshot(userId, snapshot)).then(() => {
       if (epoch !== flushEpochRef.current || autosaveRef.current !== controller) return;
       publishQueuedFlush(userId, new Set([date]));
     });
@@ -321,15 +480,28 @@ export default function TrainingPage() {
     const userId = user.id;
     const epoch = ++flushEpochRef.current;
     const controller = createAutosaveController<WorkoutStateType>(
-      (snapshot) => saveWorkoutWithOfflineQueue(userId, snapshot, (next) => saveWorkoutState(userId, next)),
+      (snapshot) => {
+        const since = switchCount(snapshot.sessionId);
+        return saveWorkoutWithOfflineQueue(userId, snapshot, (next) =>
+          next === snapshot ? saveSnapshot(userId, next, since) : saveSnapshot(userId, next));
+      },
       { debounceMs: 1200 },
     );
+    const openDate = readInProgressDraftDate(userId, Date.now()) ?? calendarDay();
+    const openDraft = readWorkoutDraft(userId, openDate);
+    const coveredDate = isLegacySaveCoveredByDraft(userId, openDraft) ? openDraft.date : undefined;
+    const pending = getPendingWorkoutSaves(userId);
+    // Unanswered questions from earlier visits. loadWorkout handles its own day.
+    for (const item of pending) {
+      if (!item.choiceId || item.snapshot.date === openDate) continue;
+      reopenQuestion(userId, item.snapshot, () => epoch === flushEpochRef.current).catch((e) =>
+        // It stays queued for the next visit.
+        logTechnicalError('workout-conflict', e));
+    }
     // Drain any offline-queued saves from earlier sessions for this user only.
-    if (hasPendingWorkoutSaves(userId)) {
-      const queuedDates = new Set(
-        getPendingWorkoutSaves(userId).map((item) => item.snapshot.date),
-      );
-      void flushWorkoutSaveQueue(userId, (snapshot) => saveWorkoutState(userId, snapshot)).then(() => {
+    const queuedDates = new Set(pending.filter((item) => !item.choiceId).map((item) => item.snapshot.date));
+    if (queuedDates.size > 0) {
+      void flushWorkoutSaveQueue(userId, (snapshot) => saveSnapshot(userId, snapshot), coveredDate).then(() => {
         if (epoch !== flushEpochRef.current || autosaveRef.current !== controller) return;
         publishQueuedFlush(userId, queuedDates);
       });
@@ -349,15 +521,18 @@ export default function TrainingPage() {
       { debounceMs: 400 },
     );
     routineAutosaveRef.current = routineController;
+    const openQuestions = openQuestionsRef.current;
     return () => {
       flushEpochRef.current += 1;
+      setConflicts([]);
+      openQuestions.clear();
       unsubscribe();
       controller.dispose();
       autosaveRef.current = null;
       routineController.dispose();
       routineAutosaveRef.current = null;
     };
-  }, [user]);
+  }, [user, saveSnapshot, switchCount, reopenQuestion]);
 
   const loadWorkout = useCallback(async () => {
     const requestId = ++loadWorkoutRequestRef.current;
@@ -373,6 +548,15 @@ export default function TrainingPage() {
         getPreferredUnits(user.id).catch(() => 'us' as UnitSystem),
       ]);
       if (requestId !== loadWorkoutRequestRef.current) return;
+      const unanswered = getPendingWorkoutSaves(user.id)
+        .find((item) => item.choiceId && item.snapshot.date === today);
+      const draft = readWorkoutDraft(user.id, today) ?? unanswered?.snapshot ?? null;
+      const draftId = draft?.sessionId;
+      // The draft's own row, when it is not the active one: finished, or gone?
+      const own = draftId && (!active || (active.sessionId && active.sessionId !== draftId))
+        ? await getWorkoutSession(user.id, draftId)
+        : null;
+      if (requestId !== loadWorkoutRequestRef.current) return;
       dirtyRef.current = false;
       setRestDefaultSeconds(restDefault);
       setUnits(preferredUnits);
@@ -384,19 +568,41 @@ export default function TrainingPage() {
       setTodayRoutine(routinePreset);
       setWeeklyRoutines(routines);
 
-      const draft = readWorkoutDraft(user.id, today);
-      const restored = chooseWorkoutToRestore({
+      const plan = planRestore({
         cloud: active,
         draft,
+        own,
+        base: draftId ? getSyncBase(user.id, draftId) : null,
+        deviceId: getDeviceId(),
         completedToday: alreadyCompleted,
+        unanswered: unanswered !== undefined,
       });
+      if (plan.use === 'cloud') adoptCloudBase(user.id, plan.workout);
+      if (plan.use === 'draft' && plan.rebase) adoptCloudBase(user.id, plan.rebase);
+      const restored = plan.use === 'none'
+        ? null
+        : keepOnItsDay(withSessionId(stripCloud(plan.workout)), draft);
+      if (plan.use === 'ask') askAbout(plan.conflict);
+      else if (unanswered) {
+        // The question settled itself. Unsaved edits stay queued until saved.
+        if (plan.use === 'draft' && !plan.clean && restored) enqueueWorkoutSave(user.id, restored);
+        else dequeueWorkoutSave(user.id, today);
+      }
+      if (isLegacySaveCoveredByDraft(user.id, draft)) {
+        if (restored?.sessionId) adoptLegacySave(user.id, draft.date, restored.sessionId);
+        else dequeueWorkoutSave(user.id, draft.date);
+      }
 
       if (!restored && !alreadyCompleted && routinePreset) {
         // Auto-populate the workout from today's routine preset — but never
         // after a completed workout: repeating a day is an explicit action.
         // The workout has not started yet: startedAt is stamped by the first
         // completed set or checked-off cardio item.
-        const seeded: WorkoutState = replaceWorkoutWithRoutine(routinePreset, today);
+        const seeded: WorkoutState = {
+          ...replaceWorkoutWithRoutine(routinePreset, today),
+          sessionId: newSessionId(),
+          autoSeeded: true,
+        };
         suppressRoutineLearningRef.current = false;
         setSourceDay(routinePreset.day);
         sourceRoutineRef.current = routinePreset;
@@ -411,7 +617,7 @@ export default function TrainingPage() {
       } else {
         // Only exact, locally tracked machine-created snapshots may still
         // prefill. Legacy drafts, cloud restores, and edited exercises win.
-        const fromDraft = Boolean(draft && restored === draft);
+        const fromDraft = plan.use === 'draft' || plan.use === 'ask';
         pendingPrefillRef.current = restored && fromDraft
           ? readPendingWorkoutPrefill(user.id, restored) : new Map();
         if (restored) {
@@ -433,7 +639,10 @@ export default function TrainingPage() {
         const restoredWithStart = restored
           ? ((restored.startedAt ?? null) === resolvedStartedAt ? restored : { ...restored, startedAt: resolvedStartedAt })
           : null;
-        if (restoredWithStart && restoredWithStart !== restored) {
+        if (restoredWithStart && !fromDraft) {
+          // Otherwise an outdated draft would pass for newer edits next time.
+          replaceWorkoutDraft(user.id, restoredWithStart);
+        } else if (restoredWithStart) {
           persistWorkoutDraft(user.id, restoredWithStart, pendingPrefillRef.current);
         }
         setWorkout(restoredWithStart);
@@ -455,14 +664,15 @@ export default function TrainingPage() {
             }
           }
         } else {
+          // A draft of a workout finished or replaced elsewhere must not return.
+          if (draft) clearWorkoutDraft(user.id);
           suppressRoutineLearningRef.current = false;
           setSourceDay(null);
           sourceRoutineRef.current = null;
         }
-        if (fromDraft) {
-          // Local edits beat a stale cloud snapshot; schedule a catch-up save.
-          dirtyRef.current = true;
-        }
+        // Edits the server has not seen yet need a catch-up save. An unchanged
+        // copy does not, and an open question must be answered first.
+        if (plan.use === 'draft' && !plan.clean) dirtyRef.current = true;
       }
     } catch (e) {
       if (requestId !== loadWorkoutRequestRef.current) return;
@@ -470,7 +680,7 @@ export default function TrainingPage() {
     } finally {
       if (requestId === loadWorkoutRequestRef.current) setLoading(false);
     }
-  }, [user, today, markPrefilled]);
+  }, [user, today, markPrefilled, askAbout]);
 
   const loadHistory = useCallback(async () => {
     if (!user) return;
@@ -490,6 +700,129 @@ export default function TrainingPage() {
     void loadHistory();
   }, [loadWorkout, loadHistory]);
 
+  /** Drop this device's copy and show what the server has. */
+  function followServerCopy({ kind, local, remote }: WorkoutConflict) {
+    if (!user) return;
+    dequeueWorkoutSave(user.id, local.date);
+    voidEarlierSaves(local.sessionId, remote?.sessionId);
+    if (!isDisplayed(local)) return;
+    const shown = workoutRef.current;
+    resetAutosave();
+    clearWorkoutDraft(user.id);
+    setConfirmFinish(false);
+    setSyncNotice(
+      kind === 'finished'
+        ? 'This workout is already finished. It’s in your history.'
+        : kind === 'gone'
+          ? 'This workout was replaced on another device.'
+          : 'Updated with the newer version from your other device.',
+    );
+    if (kind === 'conflict' && remote) {
+      // Already in hand, so no reload: this has to work offline too.
+      loadWorkoutRequestRef.current += 1;
+      setLoading(false);
+      setLoadError(null);
+      const next = keepOnItsDay(withSessionId(stripCloud(remote)), shown);
+      adoptCloudBase(user.id, remote);
+      replaceWorkoutDraft(user.id, next);
+      pendingPrefillRef.current = new Map();
+      markPrefilled(next.date, exerciseSlotKeys(next.exercises));
+      suppressRoutineLearningRef.current = false;
+      setSourceDay(null);
+      sourceRoutineRef.current = null;
+      setFocusIndex(0);
+      setWorkout(next);
+      return;
+    }
+    setWorkout(null);
+    void loadWorkout();
+    if (kind === 'finished') void loadHistory();
+  }
+
+  function isDisplayed(snapshot: WorkoutState): boolean {
+    const shown = workoutRef.current;
+    return shown !== null && shown.date === snapshot.date && shown.sessionId === snapshot.sessionId;
+  }
+
+  onConflictRef.current = (error) => {
+    const { conflict: refused, resolution } = error;
+    const shown = workoutRef.current;
+    const displayed = shown !== null && isDisplayed(refused.local);
+    const edited = displayed && workoutContentHash(shown) !== workoutContentHash(refused.local);
+    // Edited while the save was in flight: the follow-up save decides instead.
+    const status = autosaveRef.current?.getState().status;
+    const followUp = dirtyRef.current || status === 'pending' || status === 'saving';
+    if (edited && (followUp || resolution === 'take-remote')) return;
+    if (resolution === 'take-remote') {
+      followServerCopy(refused);
+      return;
+    }
+    setConfirmFinish(false);
+    setDayPickerOpen(false);
+    setPendingReplace(null);
+    // The question replaces the save error, and nothing may be sent meanwhile.
+    if (displayed) {
+      voidEarlierSaves(shown.sessionId);
+      resetAutosave();
+    }
+    // A queued copy can be older than what is on screen.
+    askAbout(displayed ? { ...refused, local: shown } : refused);
+  };
+
+  async function keepThisDevicesCopy() {
+    if (!user || !conflict) return;
+    const { kind, remote } = conflict;
+    const displayed = isDisplayed(conflict.local);
+    const local = (displayed && workoutRef.current) || conflict.local;
+    // Overwrite exactly the version the user just saw, or save a new workout.
+    const replaces = kind === 'conflict' && remote?.sessionId ? remote : undefined;
+    const next: WorkoutState = {
+      ...local,
+      sessionId: replaces?.sessionId ?? conflict.replacementId,
+      autoSeeded: undefined,
+    };
+    setConflictBusy(true);
+    setConflictError(null);
+    if (displayed) voidEarlierSaves(local.sessionId, next.sessionId);
+    try {
+      if (!displayed && hasCompletedWork(next)) {
+        // Nothing opens a past day's active workout again, so finish it.
+        await runExclusiveWorkoutDate(user.id, next.date, async () => {
+          await completeWorkout(user.id, {
+            ...next,
+            cardioExercises: next.cardioExercises.filter((ce) => ce.completed === true),
+          }, { startedAt: next.startedAt }, replaces);
+          dequeueWorkoutSave(user.id, next.date);
+        });
+        void loadHistory();
+      } else {
+        await saveWorkoutAheadOfQueue(user.id, next, (snapshot) =>
+          saveWorkoutState(user.id, snapshot, snapshot === next ? replaces : undefined));
+      }
+      if (displayed) {
+        resetAutosave();
+        persistWorkoutDraft(user.id, next, pendingPrefillRef.current);
+        setWorkout(next);
+      }
+      closeConflict(local.date);
+    } catch (e) {
+      if (e instanceof WorkoutConflictError && e.resolution === 'ask') {
+        // Changed again in the meantime: show the newest version.
+        askAbout({ ...e.conflict, local });
+        setConflictError('The other version changed again. Check it and choose once more.');
+      } else if (e instanceof WorkoutConflictError) {
+        closeConflict(local.date);
+        dequeueWorkoutSave(user.id, local.date);
+        if (displayed) followServerCopy({ ...e.conflict, local: workoutRef.current ?? local });
+      } else {
+        logTechnicalError('workout-conflict', e);
+        setConflictError(friendlyErrorMessage(e, 'save'));
+      }
+    } finally {
+      setConflictBusy(false);
+    }
+  }
+
   // Every mutation marks the state dirty; the controller debounces, coalesces
   // and serializes the actual saves.
   // While Finish runs, nothing new is scheduled: a save landing after the
@@ -508,8 +841,9 @@ export default function TrainingPage() {
     if (!user) return;
     const persistNow = () => {
       if (workout) persistWorkoutDraft(user.id, workout, pendingPrefillRef.current);
-      void autosaveRef.current?.flush();
-      void routineAutosaveRef.current?.flush();
+      // A failure is already shown by the autosave status.
+      autosaveRef.current?.flush().catch(() => undefined);
+      routineAutosaveRef.current?.flush().catch(() => undefined);
     };
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') persistNow();
@@ -522,21 +856,38 @@ export default function TrainingPage() {
     };
   }, [user, workout]);
 
-  const mutateWorkout = useCallback((updater: (current: WorkoutState) => WorkoutState) => {
+  const mutateWorkout = useCallback((
+    updater: (current: WorkoutState) => WorkoutState,
+    { byUser = true }: { byUser?: boolean } = {},
+  ) => {
     setSaveError(null);
+    setSyncNotice(null);
     dirtyRef.current = true;
     setWorkout((prev) => {
       if (!prev) return prev;
-      const next = updater(prev);
+      let next = updater(prev);
+      // From the first edit on, another device may not replace it unasked.
+      if (byUser && next.autoSeeded) next = { ...next, autoSeeded: undefined };
       if (user) persistWorkoutDraft(user.id, next, pendingPrefillRef.current);
       return next;
     });
   }, [user]);
 
+  /**
+   * Replacing today's workout keeps its id, so the server sees an edit of that
+   * workout. Anything else, including a repeat after Finish, gets a new one.
+   */
+  function sessionIdForStart(startDate: string): string {
+    const current = workoutRef.current ?? (user ? readWorkoutDraft(user.id, startDate) : null);
+    return (current?.date === startDate && current.sessionId) || newSessionId();
+  }
+
   function startWorkout(routine?: DailyRoutine) {
     // A new workout belongs to the current day, even when it replaces one
     // that was carried past midnight.
     const startDate = calendarDay();
+    const sessionId = sessionIdForStart(startDate);
+    setSyncNotice(null);
     loadWorkoutRequestRef.current += 1;
     setSaveError(null);
     setShowSelector(false);
@@ -554,9 +905,12 @@ export default function TrainingPage() {
     setFocusIndex(0);
     restSecondsRef.current = 0;
     // Not started until the first completed set or checked-off cardio.
-    const next: WorkoutState = routine
-      ? replaceWorkoutWithRoutine(routine, startDate)
-      : { exercises: [], cardioExercises: [], date: startDate };
+    const next: WorkoutState = {
+      ...(routine
+        ? replaceWorkoutWithRoutine(routine, startDate)
+        : { exercises: [], cardioExercises: [], date: startDate }),
+      sessionId,
+    };
     pendingPrefillRef.current = new Map(
       exerciseSlotKeys(next.exercises).map((slot, index) => [slot, JSON.stringify(next.exercises[index])]),
     );
@@ -590,7 +944,11 @@ export default function TrainingPage() {
     suppressRoutineLearningRef.current = true;
     restSecondsRef.current = 0;
     // Not started until the first completed set or checked-off cardio.
-    const next: WorkoutState = createWorkoutFromHistoryEntry(entry, startDate);
+    const next: WorkoutState = {
+      ...createWorkoutFromHistoryEntry(entry, startDate),
+      sessionId: sessionIdForStart(startDate),
+    };
+    setSyncNotice(null);
     // Suppress newer-session auto-prefill for all reloaded slots so delayed
     // history or a remount never overwrites the chosen historical session.
     prefilledExerciseIdsRef.current.clear();
@@ -607,7 +965,9 @@ export default function TrainingPage() {
   }
 
   function requestReloadFromHistory(entry: WorkoutHistoryEntry) {
-    const progress = workout ? getWorkoutTotals(workout) : null;
+    // History can be ready before the workout is: check the stored draft too.
+    const current = workout ?? (user ? readWorkoutDraft(user.id, calendarDay()) : null);
+    const progress = current ? getWorkoutTotals(current) : null;
     if (progress && (progress.completedSets > 0 || progress.completedCardioCount > 0)) {
       setDayPickerOpen(false);
       setPendingReplace({ kind: 'history', entry });
@@ -752,8 +1112,9 @@ export default function TrainingPage() {
   // Restored snapshots and exercises the user has edited are authoritative;
   // neither persistent nor in-memory guards depend on a completed set.
   useEffect(() => {
-    // Not while Finish runs: the workout being completed is final.
-    if (!user || !workout || loading || finishing || historyLoading || historyError) return;
+    // Not while Finish runs: the workout being completed is final. Nor while a
+    // question is open: changing a copy would save it before the answer.
+    if (!user || !workout || loading || finishing || historyLoading || historyError || conflict) return;
     const done = readPrefilledExerciseIds(user.id, workout.date);
     const slots = exerciseSlotKeys(workout.exercises);
     const pending = new Set(slots.filter((slot, index) => {
@@ -765,8 +1126,10 @@ export default function TrainingPage() {
     if (pending.size === 0) return;
     markPrefilled(workout.date, pending);
     const next = applyPreviousSessionToWorkout(workout, history, pending);
-    if (next !== workout) mutateWorkout((current) => applyPreviousSessionToWorkout(current, history, pending));
-  }, [user, workout, history, loading, finishing, historyLoading, historyError, mutateWorkout, markPrefilled]);
+    if (next !== workout) {
+      mutateWorkout((current) => applyPreviousSessionToWorkout(current, history, pending), { byUser: false });
+    }
+  }, [user, workout, history, loading, finishing, historyLoading, historyError, conflict, mutateWorkout, markPrefilled]);
 
   const removeExercise = useCallback(
     (exIdx: number) => {
@@ -837,13 +1200,33 @@ export default function TrainingPage() {
   async function handleFinishWorkout() {
     if (!user || !workout) return;
     setFinishing(true);
+    finishingIdRef.current = workout.sessionId ?? null;
+    lastConflictRef.current = null;
     setSaveError(null);
+    const fullWorkout = workout;
+    /**
+     * True when the workout turned out to be finished already with everything
+     * on this screen, e.g. because the reply to an earlier Finish was lost.
+     */
+    const settleFailure = (e: unknown): boolean => {
+      finishingIdRef.current = null;
+      const refusal = e instanceof WorkoutConflictError ? e : lastConflictRef.current;
+      lastConflictRef.current = null;
+      if (refusal?.conflict.kind === 'finished' && refusal.resolution === 'take-remote') return true;
+      setFinishing(false);
+      if (refusal) {
+        onConflictRef.current(
+          new WorkoutConflictError({ ...refusal.conflict, local: fullWorkout }, refusal.resolution),
+        );
+      }
+      if (!refusal) setSaveError(e instanceof Error ? e.message : 'Failed to finish workout');
+      return false;
+    };
     // Only checked cardio items are written to the completed workout
     // (workout_cardio has no DB completed column). This reduced copy must
-    // never go through autosave or the offline queue: save_workout replaces
+    // never go through autosave or the offline queue: a save replaces
     // every cardio row, so a later replay would delete unchecked cardio from
     // a workout that is still active.
-    const fullWorkout = workout;
     // The row being completed is the workout's own date, not the clock's.
     const workoutDate = fullWorkout.date;
     const workoutToComplete: WorkoutState = {
@@ -860,33 +1243,33 @@ export default function TrainingPage() {
       await routineAutosaveRef.current?.flush();
     } catch (e) {
       // The full snapshot stays with the autosaver/queue for Retry.
-      setSaveError(e instanceof Error ? e.message : 'Failed to finish workout');
-      setFinishing(false);
-      return;
+      if (!settleFailure(e)) return;
     }
     try {
       await runExclusiveWorkoutDate(user.id, workoutDate, async () => {
-        await saveWorkoutState(user.id, workoutToComplete);
-        await completeWorkout(user.id, workoutDate, {
+        // The final contents and the completion are one transaction.
+        await completeWorkout(user.id, workoutToComplete, {
           startedAt: effectiveStartedAt,
           restSeconds: restSecondsRef.current,
           exertion,
         });
         // The workout is final. Dequeue only after in-flight saves for this
-        // date have settled, so a stale flush cannot recreate an active row.
+        // date have settled, so a stale flush cannot replay it.
         dequeueWorkoutSave(user.id, workoutDate);
       });
     } catch (e) {
-      // The session stays active. The cloud copy may have lost unchecked
-      // cardio, so re-save the full workout through the normal autosaver.
-      // Schedule now in case the page closes; the autosave effect follows up
-      // with anything that changed once `finishing` clears.
-      dirtyRef.current = true;
-      autosaveRef.current?.schedule(fullWorkout);
-      setSaveError(e instanceof Error ? e.message : 'Failed to finish workout');
-      setFinishing(false);
-      return;
+      if (!settleFailure(e)) {
+        // The session stays active. If only the reply was lost, this save
+        // finds the workout completed and the page follows it.
+        if (!(e instanceof WorkoutConflictError)) {
+          dirtyRef.current = true;
+          autosaveRef.current?.schedule(fullWorkout);
+        }
+        return;
+      }
+      dequeueWorkoutSave(user.id, workoutDate);
     }
+    finishingIdRef.current = null;
     try {
       // overload_decisions is unique per (user, exercise, date): when both
       // copies of a duplicated exercise were accepted, keep the first copy's
@@ -975,6 +1358,12 @@ export default function TrainingPage() {
     <div>
       <PageHeader title="Workout" subtitle="Log sets as you lift" />
       <TrainingTabs active={mode} onSelect={setMode} />
+
+      {mode === 'workout' && syncNotice && (
+        <p role="status" className="mb-3 text-sm text-slate-500 dark:text-slate-400">
+          {syncNotice}
+        </p>
+      )}
 
       {mode === 'history' ? (
         <WorkoutHistory
@@ -1305,6 +1694,20 @@ export default function TrainingPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {conflict && !(conflict.local.date === today && (loading || loadError)) && (
+        <WorkoutConflictDialog
+          conflict={conflict}
+          otherDay={conflict.local.date !== today}
+          busy={conflictBusy}
+          error={conflictError}
+          onKeepLocal={() => void keepThisDevicesCopy()}
+          onUseRemote={() => {
+            closeConflict(conflict.local.date);
+            followServerCopy(conflict);
+          }}
+        />
       )}
 
       {confirmFinish && workout && (

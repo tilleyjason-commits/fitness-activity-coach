@@ -24,6 +24,7 @@ vi.mock('~/context/AuthContext', () => ({
 
 const repo = {
   getActiveWorkout: vi.fn(),
+  getWorkoutSession: vi.fn(),
   getWorkoutHistory: vi.fn(),
   getWeeklyRoutines: vi.fn(),
   getRestTimerDefaultSeconds: vi.fn(),
@@ -35,6 +36,7 @@ const repo = {
 };
 vi.mock('~/lib/workout-repo', () => ({
   getActiveWorkout: (...args: unknown[]) => repo.getActiveWorkout(...args),
+  getWorkoutSession: (...args: unknown[]) => repo.getWorkoutSession(...args),
   getWorkoutHistory: (...args: unknown[]) => repo.getWorkoutHistory(...args),
   getWeeklyRoutines: (...args: unknown[]) => repo.getWeeklyRoutines(...args),
   getRestTimerDefaultSeconds: (...args: unknown[]) => repo.getRestTimerDefaultSeconds(...args),
@@ -82,6 +84,7 @@ beforeEach(() => {
   localStorage.clear();
   authState.user = { id: 'user-abc' };
   repo.getActiveWorkout.mockResolvedValue(workout(today));
+  repo.getWorkoutSession.mockResolvedValue(null);
   repo.getWorkoutHistory.mockResolvedValue([]);
   repo.getWeeklyRoutines.mockResolvedValue(createEmptyWeeklyRoutines());
   repo.getRestTimerDefaultSeconds.mockResolvedValue(90);

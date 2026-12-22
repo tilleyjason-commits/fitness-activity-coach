@@ -82,12 +82,12 @@ describe('saveWorkoutState expected owner and per-request identity', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     localStorage.clear();
-    rpcMock.mockImplementation(() => rpcBuilder({ data: 'workout-uuid', error: null }));
+    rpcMock.mockImplementation(() => rpcBuilder({ data: { outcome: 'saved', version: 1 }, error: null }));
     getSessionMock.mockResolvedValue(sessionFor(OWNER, TOKEN_AT_CHECK));
     ({ saveWorkoutState } = await import('~/lib/workout-repo'));
   });
 
-  it('refuses a missing session before any save_workout RPC', async () => {
+  it('refuses a missing session before any sync_workout RPC', async () => {
     getSessionMock.mockResolvedValue({ data: { session: null }, error: null });
 
     await expect(saveWorkoutState(OWNER, WORKOUT)).rejects.toThrow(
@@ -98,7 +98,7 @@ describe('saveWorkoutState expected owner and per-request identity', () => {
     expect(fromMock).not.toHaveBeenCalled();
   });
 
-  it('refuses a session for a different account before any save_workout RPC', async () => {
+  it('refuses a session for a different account before any sync_workout RPC', async () => {
     getSessionMock.mockResolvedValue(sessionFor(OTHER, 'synthetic-other-token'));
 
     await expect(saveWorkoutState(OWNER, WORKOUT)).rejects.toThrow(
@@ -121,14 +121,14 @@ describe('saveWorkoutState expected owner and per-request identity', () => {
     getSessionMock.mockResolvedValue(session);
     rpcMock.mockImplementation(() => {
       session.data.session.access_token = TOKEN_MUTATED;
-      return rpcBuilder({ data: 'workout-uuid', error: null });
+      return rpcBuilder({ data: { outcome: 'saved', version: 1 }, error: null });
     });
 
     await saveWorkoutState(OWNER, WORKOUT);
 
     expect(rpcMock).toHaveBeenCalledTimes(1);
     const [fn, payload] = rpcMock.mock.calls[0] as [string, Record<string, unknown>];
-    expect(fn).toBe('save_workout');
+    expect(fn).toBe('sync_workout');
     expect(payload.p_workout_date).toBe('2026-07-20');
     expect(JSON.stringify(payload)).not.toMatch(/user_?id/i);
     expect(setHeaderMock).toHaveBeenCalledTimes(1);
@@ -154,7 +154,7 @@ describe('workout queue consumers and a missing active owner', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     localStorage.clear();
-    rpcMock.mockImplementation(() => rpcBuilder({ data: 'workout-uuid', error: null }));
+    rpcMock.mockImplementation(() => rpcBuilder({ data: { outcome: 'saved', version: 1 }, error: null }));
     ({ saveWorkoutState } = await import('~/lib/workout-repo'));
   });
 
@@ -168,7 +168,8 @@ describe('workout queue consumers and a missing active owner', () => {
     expect(result.remaining).toBe(1);
     expect(result.lastError).toBe('Workout save refused: no active session');
     expect(getPendingWorkoutSaves(OWNER)).toHaveLength(1);
-    expect(getPendingWorkoutSaves(OWNER)[0]?.snapshot).toEqual(WORKOUT);
+    // An older queue item gains a workout id, so a retry is recognized.
+    expect(getPendingWorkoutSaves(OWNER)[0]?.snapshot).toEqual({ ...WORKOUT, sessionId: expect.any(String) });
     expect(localStorage.getItem('fac-workout-offline-queue-quarantine-v1')).toBeNull();
     expect(rpcMock).not.toHaveBeenCalled();
   });

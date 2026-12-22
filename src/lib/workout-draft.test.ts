@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
-  chooseWorkoutToRestore,
   clearWorkoutDraft,
   isWorkoutFromHistory,
   persistWorkoutDraft,
@@ -190,49 +189,5 @@ describe('workout draft persistence', () => {
     persistWorkoutHistorySource('user-abc', today);
     clearWorkoutDraft('user-abc');
     expect(isWorkoutFromHistory('user-abc', today)).toBe(false);
-  });
-});
-
-describe('chooseWorkoutToRestore', () => {
-  const draft = workout();
-  const cloud = workout({
-    exercises: [
-      {
-        exercise: { id: 'bench-press', name: 'Bench Press', muscleGroup: 'Chest' },
-        targetSets: 2,
-        targetReps: 8,
-        targetWeight: 185,
-        sets: [
-          { reps: 8, weight: 185, rir: null, completed: false },
-          { reps: 8, weight: 185, rir: null, completed: false },
-        ],
-      },
-    ],
-  });
-
-  it('prefers the local draft over a stale cloud snapshot', () => {
-    expect(chooseWorkoutToRestore({ cloud, draft, completedToday: false })).toBe(draft);
-  });
-
-  it('uses the draft when the cloud has not caught up yet', () => {
-    expect(chooseWorkoutToRestore({ cloud: null, draft, completedToday: false })).toBe(draft);
-  });
-
-  it('does not resurrect an empty leftover draft after the workout was finished', () => {
-    const empty = workout({ exercises: [], cardioExercises: [] });
-    expect(chooseWorkoutToRestore({ cloud: null, draft: empty, completedToday: true })).toBeNull();
-  });
-
-  it('keeps a second-session draft after a completed workout if cloud has an active one', () => {
-    expect(chooseWorkoutToRestore({ cloud, draft, completedToday: true })).toBe(draft);
-  });
-
-  it('falls back to cloud when no draft exists', () => {
-    expect(chooseWorkoutToRestore({ cloud, draft: null, completedToday: false })).toBe(cloud);
-  });
-
-  it('does not let an empty started-blank draft hide a cloud workout', () => {
-    const empty = workout({ exercises: [], cardioExercises: [] });
-    expect(chooseWorkoutToRestore({ cloud, draft: empty, completedToday: false })).toBe(cloud);
   });
 });

@@ -657,7 +657,7 @@ function mapCardioRows(data: LoadedWorkoutData, defaultCompleted?: boolean): Car
 }
 
 export function mapActiveWorkoutToState(data: LoadedWorkoutData): WorkoutState {
-  // A workout starts at the first completed set. save_workout never writes
+  // A workout starts at the first completed set. sync_workout never writes
   // workout_sets.completed_at and the active row's started_at stays NULL until
   // completion, while the row itself is created when the routine auto-loads.
   // So a cloud restore without a local draft can only fall back to the row's

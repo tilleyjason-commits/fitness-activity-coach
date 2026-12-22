@@ -6,8 +6,10 @@ import { useAuth } from '~/context/AuthContext';
 import { PageHeader } from '~/components/PageHeader';
 import { TrainingTabs } from '~/components/TrainingTabs';
 import { ExerciseSelector } from '~/components/ExerciseSelector';
-import { getWeeklyRoutines, saveRoutine, saveWorkoutState } from '~/lib/workout-repo';
-import { saveWorkoutAheadOfQueue } from '~/lib/workout-offline-queue';
+import { ReplaceWorkoutConfirm } from '~/components/ReplaceWorkoutConfirm';
+import { getWeeklyRoutines, saveRoutine } from '~/lib/workout-repo';
+import { startWorkoutSession, WorkoutInProgressError } from '~/lib/workout-start';
+import type { CloudWorkout } from '~/lib/workout-sync';
 import {
   TRAINING_DAYS,
   getTodayWeekday,
@@ -43,6 +45,8 @@ export default function RoutinesPage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedFlash, setSavedFlash] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [inProgress, setInProgress] = useState<CloudWorkout | null>(null);
+  const startButtonRef = useRef<HTMLButtonElement>(null);
   const savedFlashTimeoutRef = useRef<number | null>(null);
 
   const loadRoutines = useCallback(async () => {
@@ -116,20 +120,20 @@ export default function RoutinesPage() {
     }
   }
 
-  async function handleStartWorkout() {
+  async function handleStartWorkout(replacing?: CloudWorkout) {
     if (!user) return;
     setStarting(true);
     setSaveError(null);
     try {
       const today = format(new Date(), 'yyyy-MM-dd');
-      await saveWorkoutAheadOfQueue(
-        user.id,
-        replaceWorkoutWithRoutine(editorRoutine(), today),
-        (snapshot) => saveWorkoutState(user.id, snapshot),
-      );
+      await startWorkoutSession(user.id, replaceWorkoutWithRoutine(editorRoutine(), today), replacing);
       navigate('/training');
     } catch (e) {
-      setSaveError(e instanceof Error ? e.message : 'Failed to start workout');
+      if (e instanceof WorkoutInProgressError) setInProgress(e.current);
+      else {
+        setInProgress(null);
+        setSaveError(e instanceof Error ? e.message : 'Failed to start workout');
+      }
       setStarting(false);
     }
   }
@@ -320,10 +324,23 @@ export default function RoutinesPage() {
             {savedFlash ? 'Saved' : `Save ${selectedDay} Routine`}
           </button>
 
+          {inProgress && (
+            <ReplaceWorkoutConfirm
+              current={inProgress}
+              busy={starting}
+              onConfirm={() => void handleStartWorkout(inProgress)}
+              onCancel={() => {
+                setInProgress(null);
+                startButtonRef.current?.focus();
+              }}
+            />
+          )}
+
           {itemCount > 0 && (
             <button
+              ref={startButtonRef}
               type="button"
-              onClick={handleStartWorkout}
+              onClick={() => void handleStartWorkout()}
               disabled={starting}
               className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/50 py-3 text-base font-semibold text-emerald-600 transition-colors hover:bg-emerald-500/10 disabled:opacity-50 dark:text-emerald-400"
             >

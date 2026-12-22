@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { format } from 'date-fns';
 import { Loader2 } from 'lucide-react';
 import { PageHeader } from '~/components/PageHeader';
+import { ReplaceWorkoutConfirm } from '~/components/ReplaceWorkoutConfirm';
 import { TrainingTabs } from '~/components/TrainingTabs';
 import { useAuth } from '~/context/AuthContext';
 import { EXERCISES } from '~/lib/fittrack-exercises';
@@ -29,9 +30,11 @@ import {
   type WeekChange,
   type ScoredSet,
 } from '~/lib/training-surface';
+import type { WorkoutState } from '~/lib/types';
 import { WEEKDAYS, createWorkoutExercise, getTodayWeekday } from '~/lib/workout-mappers';
-import { saveWorkoutState, getWorkoutHistory } from '~/lib/workout-repo';
-import { saveWorkoutAheadOfQueue } from '~/lib/workout-offline-queue';
+import { getWorkoutHistory } from '~/lib/workout-repo';
+import { startWorkoutSession, WorkoutInProgressError } from '~/lib/workout-start';
+import type { CloudWorkout } from '~/lib/workout-sync';
 
 const FOCI: PlanFocus[] = ['bulking', 'maintaining', 'cutting', 'sport'];
 const LEVELS: PlanLevel[] = ['beginner', 'intermediate', 'advanced'];
@@ -80,6 +83,10 @@ export default function PlansPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [inProgress, setInProgress] = useState<CloudWorkout | null>(null);
+  const startButtonRef = useRef<HTMLButtonElement>(null);
   const [preview, setPreview] = useState<WeekChange[] | null>(null);
   const [lastByExercise, setLastByExercise] = useState<Record<string, ScoredSet[]>>({});
   const [customName, setCustomName] = useState('');
@@ -175,10 +182,10 @@ export default function PlansPage() {
     }
   }
 
-  async function handleStart() {
+  async function handleStart(replacing?: CloudWorkout) {
     if (!user || !day || day.restDay) return;
     const today = format(new Date(), 'yyyy-MM-dd');
-    await saveWorkoutAheadOfQueue(user.id, {
+    const workout: WorkoutState = {
       date: today,
       cardioExercises: [],
       exercises: day.exercises.map((exercise) => {
@@ -202,8 +209,20 @@ export default function PlansPage() {
         }));
         return created;
       }),
-    }, (snapshot) => saveWorkoutState(user.id, snapshot));
-    navigate('/training');
+    };
+    setStarting(true);
+    setStartError(null);
+    try {
+      await startWorkoutSession(user.id, workout, replacing);
+      navigate('/training');
+    } catch (e) {
+      if (e instanceof WorkoutInProgressError) setInProgress(e.current);
+      else {
+        setInProgress(null);
+        setStartError(e instanceof Error ? e.message : 'Failed to start workout');
+      }
+      setStarting(false);
+    }
   }
 
   return (
@@ -447,10 +466,22 @@ export default function PlansPage() {
             <button type="button" className="min-h-11 rounded-xl border border-slate-300 px-3 text-sm font-semibold dark:border-slate-600" onClick={() => setPreview(previewNextWeek(plan.days, week, lastByExercise))}>
               Preview next week
             </button>
-            <button type="button" className="min-h-11 rounded-xl border border-slate-300 px-3 text-sm font-semibold dark:border-slate-600" onClick={() => void handleStart()}>
+            <button type="button" className="min-h-11 rounded-xl border border-slate-300 px-3 text-sm font-semibold dark:border-slate-600" ref={startButtonRef} disabled={starting} onClick={() => void handleStart()}>
               Start this day
             </button>
           </div>
+          {startError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{startError}</p>}
+          {inProgress && (
+            <ReplaceWorkoutConfirm
+              current={inProgress}
+              busy={starting}
+              onConfirm={() => void handleStart(inProgress)}
+              onCancel={() => {
+                setInProgress(null);
+                startButtonRef.current?.focus();
+              }}
+            />
+          )}
         </div>
       )}
     </div>

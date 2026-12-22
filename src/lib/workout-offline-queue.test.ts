@@ -7,6 +7,7 @@ import {
   quarantineWorkoutSaveQueue,
   saveWorkoutWithOfflineQueue,
 } from '~/lib/workout-offline-queue';
+import { WorkoutConflictError } from '~/lib/workout-sync';
 import type { WorkoutState } from '~/lib/types';
 
 const USER_A = 'user-a';
@@ -97,5 +98,28 @@ describe('workout offline queue', () => {
     const result = await flushWorkoutSaveQueue(USER_B, save);
     expect(result.flushed).toBe(0);
     expect(save).not.toHaveBeenCalled();
+  });
+});
+
+describe('saves the server refused', () => {
+  const refused = (resolution: 'ask' | 'take-remote') => async (local: WorkoutState) => {
+    throw new WorkoutConflictError({ kind: 'finished', local, remote: null }, resolution);
+  };
+  const snapshot: WorkoutState = { date: '2026-01-05', sessionId: 's1', exercises: [], cardioExercises: [] };
+
+  beforeEach(() => localStorage.clear());
+
+  it('drops a snapshot the server already covers, from both the flush and a live save', async () => {
+    enqueueWorkoutSave('user-refused', snapshot, 'offline');
+    expect(await flushWorkoutSaveQueue('user-refused', refused('take-remote'))).toMatchObject({
+      remaining: 0, lastError: null,
+    });
+    await expect(saveWorkoutWithOfflineQueue('user-refused', snapshot, refused('take-remote'))).rejects.toThrow();
+    expect(getPendingWorkoutSaves('user-refused')).toHaveLength(0);
+  });
+
+  it('keeps a snapshot the user still has to decide about', async () => {
+    enqueueWorkoutSave('user-refused', snapshot, 'offline');
+    expect(await flushWorkoutSaveQueue('user-refused', refused('ask'))).toMatchObject({ remaining: 1 });
   });
 });
