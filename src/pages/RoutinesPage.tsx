@@ -126,7 +126,8 @@ export default function RoutinesPage() {
     setSaveError(null);
     try {
       const today = format(new Date(), 'yyyy-MM-dd');
-      await startWorkoutSession(user.id, replaceWorkoutWithRoutine(editorRoutine(), today), replacing);
+      const routine = editorRoutine();
+      await startWorkoutSession(user.id, replaceWorkoutWithRoutine(routine, today), routine.day, replacing);
       navigate('/training');
     } catch (e) {
       if (e instanceof WorkoutInProgressError) setInProgress(e.current);

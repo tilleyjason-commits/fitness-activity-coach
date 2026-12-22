@@ -15,7 +15,8 @@ vi.mock('~/context/AuthContext', () => ({
   useAuth: () => AUTH_VALUE,
 }));
 
-vi.mock('~/lib/plan-repo', () => ({
+vi.mock('~/lib/plan-repo', async (importActual) => ({
+  ...(await importActual<typeof import('~/lib/plan-repo')>()),
   listPlans: vi.fn().mockResolvedValue([]),
   listCustomExercises: vi.fn().mockResolvedValue([]),
   getPlan: vi.fn(),

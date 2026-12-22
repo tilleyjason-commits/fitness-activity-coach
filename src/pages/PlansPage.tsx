@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { format } from 'date-fns';
+import { format, subDays } from 'date-fns';
 import { Loader2 } from 'lucide-react';
+import { ConfirmInline, useInlineConfirm } from '~/components/ConfirmInline';
 import { PageHeader } from '~/components/PageHeader';
 import { ReplaceWorkoutConfirm } from '~/components/ReplaceWorkoutConfirm';
 import { TrainingTabs } from '~/components/TrainingTabs';
@@ -11,6 +12,7 @@ import {
   getPlan,
   listCustomExercises,
   listPlans,
+  PlanChangedError,
   saveCustomExercise,
   savePlan,
   setActivePlan,
@@ -27,10 +29,10 @@ import {
   type PlanExerciseDraft,
   type PlanFocus,
   type PlanLevel,
-  type WeekChange,
-  type ScoredSet,
+  type WeekPreview,
 } from '~/lib/training-surface';
 import type { WorkoutState } from '~/lib/types';
+import { friendlyErrorMessage, logTechnicalError, type UserErrorContext } from '~/lib/user-errors';
 import { WEEKDAYS, createWorkoutExercise, getTodayWeekday } from '~/lib/workout-mappers';
 import { getWorkoutHistory } from '~/lib/workout-repo';
 import { startWorkoutSession, WorkoutInProgressError } from '~/lib/workout-start';
@@ -38,6 +40,14 @@ import type { CloudWorkout } from '~/lib/workout-sync';
 
 const FOCI: PlanFocus[] = ['bulking', 'maintaining', 'cutting', 'sport'];
 const LEVELS: PlanLevel[] = ['beginner', 'intermediate', 'advanced'];
+const MAX_WEEKS = 12;
+const SECONDARY =
+  'min-h-11 rounded-xl border border-slate-300 px-3 text-sm font-semibold disabled:opacity-50 dark:border-slate-600';
+
+function blankDay(weekIndex: number, dayIndex: number): PlanDayDraft {
+  const weekday = WEEKDAYS[dayIndex];
+  return { weekIndex, dayIndex, weekday, name: weekday, restDay: false, exercises: [] };
+}
 
 function blankPlan(): TrainingPlan {
   return {
@@ -49,15 +59,13 @@ function blankPlan(): TrainingPlan {
     weekCount: 4,
     currentWeek: 1,
     active: false,
-    days: WEEKDAYS.map((weekday, dayIndex) => ({
-      weekIndex: 1,
-      dayIndex,
-      weekday,
-      name: weekday,
-      restDay: dayIndex > 4,
-      exercises: [],
-    })),
+    updatedAt: null,
+    days: WEEKDAYS.map((_, dayIndex) => ({ ...blankDay(1, dayIndex), restDay: dayIndex > 4 })),
   };
+}
+
+function countExercises(day: PlanDayDraft): string {
+  return `${day.exercises.length} ${day.exercises.length === 1 ? 'exercise' : 'exercises'}`;
 }
 
 function workingSet(index: number): PlanExerciseDraft['sets'][number] {
@@ -71,59 +79,172 @@ function workingSet(index: number): PlanExerciseDraft['sets'][number] {
   };
 }
 
+/** A question asked before something is discarded, shown next to its trigger. */
+interface Question {
+  place: 'plans' | 'day' | 'actions';
+  title: string;
+  description: string;
+  confirmLabel: string;
+  cancelLabel?: string;
+  run: () => void;
+}
+
+type Busy = 'opening' | 'saving' | 'activating' | 'previewing' | 'starting';
+
+/** A fresh editor per account, so nothing open or in flight carries over. */
 export default function PlansPage() {
   const { user } = useAuth();
+  return <PlansEditor key={user?.id} />;
+}
+
+function PlansEditor() {
+  const { user } = useAuth();
+  const userId = user?.id;
   const navigate = useNavigate();
   const [plans, setPlans] = useState<PlanSummary[]>([]);
   const [plan, setPlan] = useState<TrainingPlan>(blankPlan);
+  // The copy last loaded or saved. Every edit makes a new object.
+  const [savedPlan, setSavedPlan] = useState<TrainingPlan>(plan);
+  // For a save that is confirmed later: it must include the newest edits.
+  const planRef = useRef(plan);
+  useEffect(() => {
+    planRef.current = plan;
+  }, [plan]);
   const [week, setWeek] = useState(1);
   const [dayIndex, setDayIndex] = useState(0);
   const [custom, setCustom] = useState<CustomExercise[]>([]);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [starting, setStarting] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
+  const [busy, setBusy] = useState<Busy | null>(null);
+  const [question, setQuestion] = useState<Question | null>(null);
+  const confirm = useInlineConfirm();
   const [startError, setStartError] = useState<string | null>(null);
   const [inProgress, setInProgress] = useState<CloudWorkout | null>(null);
   const startButtonRef = useRef<HTMLButtonElement>(null);
-  const [preview, setPreview] = useState<WeekChange[] | null>(null);
-  const [lastByExercise, setLastByExercise] = useState<Record<string, ScoredSet[]>>({});
+  /** Only shown while the days and week it was made from are on screen. */
+  const [preview, setPreview] = useState<(WeekPreview & { days: PlanDayDraft[]; week: number }) | null>(null);
   const [customName, setCustomName] = useState('');
+
+  const dirty = plan !== savedPlan;
+  const locked = busy !== null || confirm.open || inProgress !== null;
+  // The answer must apply to the plan and day the question was about, and
+  // edits made while another plan opens would be replaced by it.
+  const frozen = confirm.open || inProgress !== null || busy === 'opening' || busy === 'starting';
+  const shownPreview = preview && preview.days === plan.days && preview.week === week ? preview : null;
+
+  const showPlan = useCallback((next: TrainingPlan) => {
+    setPlan(next);
+    setSavedPlan(next);
+    setWeek(Math.min(next.currentWeek, next.weekCount));
+    setDayIndex(0);
+    setError(null);
+    setJustSaved(false);
+    setInProgress(null);
+    setStartError(null);
+  }, []);
+
+  function fail(e: unknown, context: UserErrorContext) {
+    logTechnicalError('plans', e);
+    setError(friendlyErrorMessage(e, context));
+  }
 
   const load = useCallback(async () => {
     setLoading(true);
-    setError(null);
+    setLoadError(null);
     try {
       const [summaries, customRows] = await Promise.all([listPlans(), listCustomExercises()]);
+      const first = summaries.find((item) => item.active) ?? summaries[0];
+      const next = first ? await getPlan(first.id) : blankPlan();
       setPlans(summaries);
       setCustom(customRows);
-      const active = summaries.find((item) => item.active) ?? summaries[0];
-      if (active) setPlan(await getPlan(active.id));
-      if (user) {
-        const history = await getWorkoutHistory(user.id);
-        const latest: Record<string, ScoredSet[]> = {};
-        for (const entry of history) {
-          for (const exercise of entry.exercises) {
-            if (latest[exercise.exercise.id]) continue;
-            const completed = exercise.sets.filter((set) => set.completed);
-            if (completed.length > 0) latest[exercise.exercise.id] = completed;
-          }
-        }
-        setLastByExercise(latest);
-      }
+      showPlan(next);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not load plans');
+      logTechnicalError('plans', e);
+      setLoadError(friendlyErrorMessage(e, 'load'));
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [showPlan]);
 
+  // By id: a refreshed session is a new user object and must not reload over edits.
   useEffect(() => {
-    void load();
-  }, [load, user]);
+    if (userId) void load();
+  }, [load, userId]);
 
-  const day = plan.days.find((item) => item.weekIndex === week && item.dayIndex === dayIndex);
+  function ask(trigger: HTMLButtonElement, next: Question) {
+    confirm.triggerRef.current = trigger;
+    setQuestion(next);
+    confirm.show();
+  }
+
+  /** Run now, or after the user agrees to drop unsaved changes. */
+  function leavePlan(
+    trigger: HTMLButtonElement,
+    place: Question['place'],
+    confirmLabel: string,
+    run: () => void,
+  ) {
+    if (!dirty) {
+      run();
+      return;
+    }
+    ask(trigger, {
+      place,
+      title: `Leave “${plan.name}” with unsaved changes?`,
+      description: 'Your changes since the last save will be lost.',
+      confirmLabel,
+      cancelLabel: 'Keep editing',
+      run,
+    });
+  }
+
+  function questionAt(place: Question['place']): ReactNode {
+    if (!confirm.open || question?.place !== place) return null;
+    return (
+      <ConfirmInline
+        title={question.title}
+        description={question.description}
+        confirmLabel={question.confirmLabel}
+        cancelLabel={question.cancelLabel}
+        onConfirm={() => {
+          confirm.dismiss();
+          question.run();
+        }}
+        onCancel={confirm.cancel}
+      />
+    );
+  }
+
+  async function openPlan(id: string) {
+    setBusy('opening');
+    setError(null);
+    try {
+      showPlan(await getPlan(id));
+    } catch (e) {
+      fail(e, 'load');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** Current plan list, or null when only the refresh failed. */
+  async function refreshPlans(): Promise<PlanSummary[] | null> {
+    try {
+      const summaries = await listPlans();
+      setPlans(summaries);
+      return summaries;
+    } catch (e) {
+      logTechnicalError('plans', e);
+      return null;
+    }
+  }
+
+  const dayAt = (weekIndex: number, index: number) =>
+    plan.days.find((item) => item.weekIndex === weekIndex && item.dayIndex === index) ?? blankDay(weekIndex, index);
+  const day = dayAt(week, dayIndex);
   const library = useMemo(() => {
     const catalog = [
       ...EXERCISES.map((exercise) => ({
@@ -154,46 +275,145 @@ export default function PlansPage() {
     }));
   }
 
-  function ensureWeek(nextWeek: number) {
-    setPlan((current) => {
-      const missing = WEEKDAYS.flatMap((weekday, index) => {
-        const exists = current.days.some((day) => day.weekIndex === nextWeek && day.dayIndex === index);
-        return exists
-          ? []
-          : [{ weekIndex: nextWeek, dayIndex: index, weekday, name: weekday, restDay: false, exercises: [] }];
-      });
-      return { ...current, weekCount: Math.max(current.weekCount, nextWeek), days: [...current.days, ...missing] };
+  // Sunday continues on the next week's Monday, when the plan has one.
+  const copyTarget = dayIndex < 6
+    ? { week, dayIndex: dayIndex + 1 }
+    : week < plan.weekCount ? { week: week + 1, dayIndex: 0 } : null;
+
+  function copyToNextDay(trigger: HTMLButtonElement) {
+    if (!copyTarget) return;
+    const run = () =>
+      setPlan((current) => ({ ...current, days: copyDay(current.days, day, copyTarget.week, copyTarget.dayIndex) }));
+    const target = dayAt(copyTarget.week, copyTarget.dayIndex);
+    if (target.restDay || target.exercises.length === 0) {
+      run();
+      return;
+    }
+    ask(trigger, {
+      place: 'day',
+      title: `Replace ${WEEKDAYS[copyTarget.dayIndex]}?`,
+      description: `Its ${countExercises(target)} will be replaced by this day.`,
+      confirmLabel: 'Replace',
+      run,
     });
-    setWeek(nextWeek);
   }
 
-  async function handleSave() {
+  async function handleSave(trigger: HTMLButtonElement, overwrite = false) {
     if (!user) return;
-    setSaving(true);
     setError(null);
+    setJustSaved(false);
+    const submitted = planRef.current;
+    if (!submitted.name.trim()) {
+      setError('Give the plan a name first.');
+      return;
+    }
+    setBusy('saving');
     try {
-      const id = await savePlan(plan);
-      setPlan((current) => ({ ...current, id }));
-      await load();
+      const id = overwrite ? await savePlan(submitted, { overwrite }) : await savePlan(submitted);
+      const summary = (await refreshPlans())?.find((item) => item.id === id);
+      const stored = {
+        id,
+        active: summary?.active ?? submitted.active,
+        updatedAt: summary?.updatedAt ?? null,
+      };
+      const saved: TrainingPlan = {
+        ...submitted,
+        ...stored,
+        // The server keeps no exercises on a rest day.
+        days: submitted.days.some((item) => item.restDay && item.exercises.length > 0)
+          ? submitted.days.map((item) => (item.restDay ? { ...item, exercises: [] } : item))
+          : submitted.days,
+      };
+      if (!summary) setPlans((current) => [saved, ...current.filter((item) => item.id !== id)]);
+      setSavedPlan(saved);
+      setPlan((current) => (current === submitted ? saved : { ...current, ...stored }));
+      setJustSaved(true);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not save the plan');
+      if (e instanceof PlanChangedError) {
+        ask(trigger, {
+          place: 'actions',
+          title: 'This plan changed since you opened it. Replace it?',
+          description: 'It was saved or made active somewhere else. Saving yours replaces that version.',
+          confirmLabel: 'Replace it with mine',
+          run: () => void handleSave(trigger, true),
+        });
+      } else fail(e, 'save');
     } finally {
-      setSaving(false);
+      setBusy(null);
     }
   }
 
+  async function handleActivate() {
+    setBusy('activating');
+    setError(null);
+    try {
+      const stored = async () => (await refreshPlans())?.find((item) => item.id === plan.id);
+      const before = await stored();
+      await setActivePlan(plan.id);
+      const summary = await stored();
+      // Activating changes the version too. If this copy was already outdated,
+      // keep its old version so the next save still asks.
+      const updatedAt = summary && before?.updatedAt === plan.updatedAt ? summary.updatedAt : plan.updatedAt;
+      const activate = (current: TrainingPlan): TrainingPlan => ({ ...current, active: true, updatedAt });
+      if (!summary) setPlans((current) => current.map((item) => ({ ...item, active: item.id === plan.id })));
+      const activated = activate(savedPlan);
+      setSavedPlan(activated);
+      setPlan((current) => (current === savedPlan ? activated : activate(current)));
+    } catch (e) {
+      fail(e, 'save');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handlePreview() {
+    if (!user) return;
+    const { days } = plan;
+    setBusy('previewing');
+    setError(null);
+    try {
+      const since = format(subDays(new Date(), 6), 'yyyy-MM-dd');
+      const history = (await getWorkoutHistory(user.id)).filter((entry) => entry.date >= since);
+      setPreview({ ...previewNextWeek(days, week, history), days, week });
+    } catch (e) {
+      fail(e, 'load');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function applyPreview(shown: WeekPreview) {
+    setPlan((current) => ({
+      ...current,
+      weekCount: Math.max(current.weekCount, week + 1),
+      days: applyWeekPreview(current.days, week, shown),
+    }));
+    setPreview(null);
+    setWeek(week + 1);
+  }
+
+  function closeInProgress() {
+    setInProgress(null);
+    // Focus returns once the button is enabled again.
+    confirm.triggerRef.current = startButtonRef.current;
+    confirm.cancel();
+  }
+
+  const canStart = !day.restDay && day.exercises.length > 0;
+
   async function handleStart(replacing?: CloudWorkout) {
-    if (!user || !day || day.restDay) return;
+    if (!user || !canStart) return;
     const today = format(new Date(), 'yyyy-MM-dd');
     const workout: WorkoutState = {
       date: today,
       cardioExercises: [],
       exercises: day.exercises.map((exercise) => {
+        const target = exercise.sets.find((set) => set.setType !== 'warmup') ?? exercise.sets[0];
         const created = createWorkoutExercise(
           { id: exercise.exerciseId, name: exercise.name, muscleGroup: exercise.muscleGroup },
           exercise.sets.length || 1,
-          exercise.sets[0]?.reps ?? 8,
-          exercise.sets[0]?.weight ?? 0,
+          target?.reps || 8,
+          target?.weight ?? 0,
         );
         created.logType = exercise.logType;
         created.notes = exercise.notes;
@@ -210,48 +430,62 @@ export default function PlansPage() {
         return created;
       }),
     };
-    setStarting(true);
+    setBusy('starting');
     setStartError(null);
     try {
-      await startWorkoutSession(user.id, workout, replacing);
+      await startWorkoutSession(user.id, workout, null, replacing);
       navigate('/training');
     } catch (e) {
       if (e instanceof WorkoutInProgressError) setInProgress(e.current);
       else {
-        setInProgress(null);
-        setStartError(e instanceof Error ? e.message : 'Failed to start workout');
+        if (replacing) closeInProgress();
+        logTechnicalError('plans', e);
+        setStartError(friendlyErrorMessage(e, 'save'));
       }
-      setStarting(false);
+      setBusy(null);
     }
   }
 
   return (
     <div>
       <PageHeader title="Plans" subtitle="Named plans, weeks, and the day you will actually lift" />
-      <TrainingTabs active="routines" />
+      <TrainingTabs />
       {loading ? (
         <div className="flex justify-center py-10">
           <Loader2 className="h-6 w-6 animate-spin text-emerald-500" aria-label="Loading plans" />
         </div>
+      ) : loadError ? (
+        <div className="card space-y-3">
+          <p role="alert" className="text-sm text-red-600 dark:text-red-400">{loadError}</p>
+          <button type="button" className="btn-primary" onClick={() => void load()}>Retry</button>
+        </div>
       ) : (
         <div className="space-y-4">
-          {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
           <div className="flex flex-wrap gap-2">
             {plans.map((item) => (
               <button
                 key={item.id}
                 type="button"
-                className="min-h-11 rounded-xl border border-slate-300 px-3 text-sm font-semibold dark:border-slate-600"
-                onClick={() => void getPlan(item.id).then(setPlan)}
+                className={SECONDARY}
+                disabled={locked}
+                onClick={(e) => leavePlan(e.currentTarget, 'plans', 'Discard changes', () => void openPlan(item.id))}
               >
                 {item.name}
                 {item.active ? ' · active' : ''}
               </button>
             ))}
-            <button type="button" className="btn-primary" onClick={() => setPlan(blankPlan())}>
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={locked}
+              onClick={(e) => leavePlan(e.currentTarget, 'plans', 'Discard changes', () => showPlan(blankPlan()))}
+            >
               New plan
             </button>
           </div>
+          {questionAt('plans')}
+
+          <fieldset className="min-w-0 space-y-4" disabled={frozen}>
 
           <section className="card space-y-3" aria-label="Plan identity">
             <label className="label" htmlFor="plan-name">Name</label>
@@ -273,64 +507,76 @@ export default function PlansPage() {
             <label className="label" htmlFor="plan-description">Description</label>
             <textarea id="plan-description" className="field min-h-[5rem]" maxLength={500} value={plan.description} onChange={(e) => setPlan({ ...plan, description: e.target.value })} />
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              Week {plan.currentWeek} of {plan.weekCount}. Today is {getTodayWeekday()}.
+              Week {week} of {plan.weekCount}. Today is {getTodayWeekday()}.
             </p>
           </section>
 
-          <div className="flex flex-wrap gap-2" role="tablist" aria-label="Plan weeks">
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Plan weeks">
             {Array.from({ length: plan.weekCount }, (_, index) => (
-              <button key={index} type="button" className="min-h-11 rounded-xl px-3 text-sm font-semibold" onClick={() => ensureWeek(index + 1)}>
+              <button
+                key={index}
+                type="button"
+                aria-pressed={week === index + 1}
+                className={`min-h-11 rounded-xl px-3 text-sm font-semibold ${week === index + 1 ? 'bg-slate-900 text-white dark:bg-slate-200 dark:text-slate-900' : ''}`}
+                onClick={() => setWeek(index + 1)}
+              >
                 Week {index + 1}
               </button>
             ))}
-            {plan.weekCount < 12 && (
-              <button type="button" className="min-h-11 rounded-xl border border-slate-300 px-3 text-sm dark:border-slate-600" onClick={() => ensureWeek(plan.weekCount + 1)}>
+            {plan.weekCount < MAX_WEEKS && (
+              <button type="button" className="min-h-11 rounded-xl border border-slate-300 px-3 text-sm dark:border-slate-600" onClick={() => {
+                setPlan({ ...plan, weekCount: plan.weekCount + 1 });
+                setWeek(plan.weekCount + 1);
+              }}>
                 Add week
               </button>
             )}
           </div>
+          </fieldset>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-[16rem_minmax(0,1fr)]">
-            <div className="min-w-0 space-y-2">
+            <fieldset className="min-w-0 space-y-2" disabled={frozen}>
               {WEEKDAYS.map((weekday, index) => {
-                const item = plan.days.find((candidate) => candidate.weekIndex === week && candidate.dayIndex === index);
+                const item = dayAt(week, index);
                 return (
                   <button
                     key={weekday}
                     type="button"
+                    aria-pressed={dayIndex === index}
                     onClick={() => setDayIndex(index)}
                     className={`card w-full py-3 text-left text-sm font-semibold ${dayIndex === index ? 'border-slate-900 dark:border-slate-200' : ''}`}
                   >
-                    {weekday.slice(0, 3)} · {item?.restDay ? 'Rest' : item?.name || 'Training'} · {item ? estimateSessionMinutes(item) : 0} min
+                    {weekday.slice(0, 3)} · {item.restDay ? 'Rest' : item.name || 'Training'} · {item.exercises.length > 0 ? estimateSessionMinutes(item) : 0} min
                   </button>
                 );
               })}
-            </div>
+            </fieldset>
             <section className="card min-w-0" aria-label="Day builder">
-              {day && (
-                <>
-                  <div className="mb-3 flex flex-wrap items-center gap-2">
+                  <fieldset className="mb-3 flex min-w-0 flex-wrap items-center gap-2" disabled={frozen}>
                     <input className="field min-w-0" value={day.name} onChange={(e) => updateDay({ ...day, name: e.target.value })} aria-label="Day name" />
                     <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl px-2 text-sm font-semibold">
                       <input
                         type="checkbox"
                         checked={day.restDay}
-                        onChange={(e) => updateDay({ ...day, restDay: e.target.checked, exercises: e.target.checked ? [] : day.exercises })}
+                        onChange={(e) => updateDay({ ...day, restDay: e.target.checked })}
                         className="h-6 w-6 shrink-0 cursor-pointer rounded accent-emerald-600"
                       />
                       Rest day
                     </label>
-                    <button
-                      type="button"
-                      className="min-h-11 rounded-xl border border-slate-300 px-3 text-sm font-semibold dark:border-slate-600"
-                      onClick={() => {
-                        const target = (dayIndex + 1) % 7;
-                        setPlan((current) => ({ ...current, days: copyDay(current.days, day, week, target) }));
-                      }}
-                    >
-                      Copy to next day
-                    </button>
-                  </div>
+                    {copyTarget && (
+                      <button type="button" className={SECONDARY} disabled={locked} onClick={(e) => copyToNextDay(e.currentTarget)}>
+                        Copy to {WEEKDAYS[copyTarget.dayIndex]}{copyTarget.week === week ? '' : `, week ${copyTarget.week}`}
+                      </button>
+                    )}
+                  </fieldset>
+                  {/* Outside the fieldsets, which would disable its buttons too. */}
+                  {questionAt('day')}
+                  <fieldset className="min-w-0" disabled={frozen}>
+                  {day.restDay && day.exercises.length > 0 && (
+                    <p className="mb-3 text-sm text-slate-500 dark:text-slate-400">
+                      {countExercises(day)} {day.exercises.length === 1 ? 'is' : 'are'} removed when you save. Untick Rest day to keep {day.exercises.length === 1 ? 'it' : 'them'}.
+                    </p>
+                  )}
                   {!day.restDay && day.exercises.map((exercise, exerciseIndex) => (
                     <div key={`${exercise.exerciseId}-${exerciseIndex}`} className="mb-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
                       <p className="font-semibold">{exercise.name}</p>
@@ -383,10 +629,10 @@ export default function PlansPage() {
                         key={item.id}
                         type="button"
                         className="flex min-h-11 w-full items-center justify-between rounded-xl px-2 text-left text-sm"
-                        onClick={() => day && updateDay({
+                        onClick={() => updateDay({
                           ...day,
                           restDay: false,
-                          exercises: [...day.exercises, {
+                          exercises: [...(day.restDay ? [] : day.exercises), {
                             exerciseId: item.id,
                             name: item.name,
                             muscleGroup: item.muscleGroup,
@@ -404,8 +650,7 @@ export default function PlansPage() {
                       </button>
                     ))}
                   </div>
-                </>
-              )}
+                  </fieldset>
             </section>
           </div>
 
@@ -427,7 +672,7 @@ export default function PlansPage() {
                   }).then(() => {
                     setCustomName('');
                     return listCustomExercises().then(setCustom);
-                  }).catch((e: unknown) => setError(e instanceof Error ? e.message : 'Could not save the exercise'));
+                  }).catch((e: unknown) => fail(e, 'save'));
                 }}
               >
                 Add to my catalog
@@ -435,38 +680,52 @@ export default function PlansPage() {
             </div>
           </section>
 
-          {preview && (
+          {shownPreview && (
             <section className="card" aria-label="Next week preview">
               <h2 className="section-title">Next week, if you confirm</h2>
-              {preview.length === 0 ? <p className="text-sm">No load changes from this week's logged work.</p> : preview.map((change) => (
-                <p key={change.exerciseId} className="mb-2 text-sm">
-                  <span className="font-semibold">{change.name}</span>: {change.from} → {change.to}. {change.reason}
+              {shownPreview.changes.length === 0 && (
+                <p className="text-sm">No changes suggested from your last 7 days of finished workouts.</p>
+              )}
+              {shownPreview.changes.map((change) => (
+                <p key={`${change.dayIndex}-${change.exerciseId}-${change.occurrence}`} className="mb-2 text-sm">
+                  <span className="font-semibold">{change.name}</span> ({change.dayName}): {change.from} → {change.to}. {change.reason}
                 </p>
               ))}
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={() => {
-                  setPlan((current) => ({ ...current, days: applyWeekPreview(current.days, week, preview) }));
-                  setPreview(null);
-                }}
-              >
-                Apply to next week
-              </button>
+              {shownPreview.missing.length > 0 && (
+                <p className="mb-2 text-sm">Not in week {week + 1}, so left out: {shownPreview.missing.join(', ')}.</p>
+              )}
+              {shownPreview.changes.length > 0 && (week < MAX_WEEKS ? (
+                <button type="button" className="btn-primary" disabled={locked} onClick={() => applyPreview(shownPreview)}>
+                  {shownPreview.copiesWeek
+                    ? `Copy this week to week ${week + 1} with these changes`
+                    : `Apply to week ${week + 1}`}
+                </button>
+              ) : (
+                <p className="text-sm">Week {MAX_WEEKS} is the last week a plan can have.</p>
+              ))}
             </section>
           )}
 
+          {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+          {justSaved && !dirty && <p role="status" className="text-sm text-emerald-700 dark:text-emerald-400">Plan saved.</p>}
+          {questionAt('actions')}
           <div className="flex flex-wrap gap-2">
-            <button type="button" className="btn-primary" disabled={saving} onClick={() => void handleSave()}>
-              {saving ? 'Saving…' : 'Save plan'}
+            <button type="button" className="btn-primary" disabled={locked} onClick={(e) => void handleSave(e.currentTarget)}>
+              {busy === 'saving' ? 'Saving…' : 'Save plan'}
             </button>
-            <button type="button" className="min-h-11 rounded-xl border border-slate-300 px-3 text-sm font-semibold dark:border-slate-600" onClick={() => plan.id && void setActivePlan(plan.id).then(load)}>
+            <button type="button" className={SECONDARY} disabled={locked || !plan.id || plan.active} onClick={() => void handleActivate()}>
               Make active
             </button>
-            <button type="button" className="min-h-11 rounded-xl border border-slate-300 px-3 text-sm font-semibold dark:border-slate-600" onClick={() => setPreview(previewNextWeek(plan.days, week, lastByExercise))}>
+            <button type="button" className={SECONDARY} disabled={locked} onClick={() => void handlePreview()}>
               Preview next week
             </button>
-            <button type="button" className="min-h-11 rounded-xl border border-slate-300 px-3 text-sm font-semibold dark:border-slate-600" ref={startButtonRef} disabled={starting} onClick={() => void handleStart()}>
+            <button
+              type="button"
+              className={SECONDARY}
+              ref={startButtonRef}
+              disabled={locked || !canStart}
+              onClick={(e) => leavePlan(e.currentTarget, 'actions', 'Start without saving', () => void handleStart())}
+            >
               Start this day
             </button>
           </div>
@@ -474,12 +733,9 @@ export default function PlansPage() {
           {inProgress && (
             <ReplaceWorkoutConfirm
               current={inProgress}
-              busy={starting}
+              busy={busy === 'starting'}
               onConfirm={() => void handleStart(inProgress)}
-              onCancel={() => {
-                setInProgress(null);
-                startButtonRef.current?.focus();
-              }}
+              onCancel={closeInProgress}
             />
           )}
         </div>

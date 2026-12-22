@@ -14,6 +14,7 @@ import {
   substituteExercises,
   toCsv,
   type PlanDayDraft,
+  type ScoredSet,
   type ScoredExercise,
 } from './training-surface';
 
@@ -122,29 +123,23 @@ describe('plans', () => {
     expect(day.exercises[0].sets[0].weight).toBe(185);
   });
 
+  const session = (sets: ScoredSet[]) => [{ date: '2026-12-14', exercises: [{ exercise: { id: 'bench-press' }, sets }] }];
+
   it('adds a rep when RIR is high and does not apply the preview until asked', () => {
-    const changes = previewNextWeek([day], 1, {
-      'bench-press': [
-        { reps: 8, weight: 185, completed: true, rir: 3 },
-        { reps: 8, weight: 185, completed: true, rir: 4 },
-      ],
-    });
-    expect(changes[0].to).toContain('9');
+    const preview = previewNextWeek([day], 1, session([
+      { reps: 8, weight: 185, completed: true, rir: 3 },
+      { reps: 8, weight: 185, completed: true, rir: 4 },
+    ]));
+    expect(preview.changes[0].to).toContain('9');
     expect(day.exercises[0].sets[0].reps).toBe(8);
-    const next = applyWeekPreview(
-      [{ ...day, weekIndex: 2 }],
-      1,
-      changes,
-    );
-    expect(next[0].exercises[0].sets[0].reps).toBe(9);
+    const next = applyWeekPreview([day, { ...day, weekIndex: 2 }], 1, preview);
+    expect(next[1].exercises[0].sets[0].reps).toBe(9);
   });
 
   it('deloads when reps were short and the set was near failure', () => {
-    const changes = previewNextWeek([day], 1, {
-      'bench-press': [{ reps: 5, weight: 185, completed: true, rir: 0 }],
-    });
+    const { changes } = previewNextWeek([day], 1, session([{ reps: 5, weight: 185, completed: true, rir: 0 }]));
     expect(changes[0].reason).toMatch(/Deload/);
-    expect(changes[0].sets[0].weight).toBe(165);
+    expect(changes[0].targets[0]?.weight).toBe(165);
   });
 });
 
