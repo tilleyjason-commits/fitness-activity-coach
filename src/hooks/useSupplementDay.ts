@@ -17,6 +17,7 @@ import {
   REJECTED_CHANGE_MESSAGE,
   friendlyErrorMessage,
   isBrowserOffline,
+  isDeviceStorageError,
   logTechnicalError,
 } from '~/lib/user-errors';
 
@@ -321,7 +322,7 @@ export function useSupplementDay(date: string): UseSupplementDayResult {
           const queuedItem = pendingNow.find(
             (item) => item.date === requestedDate && item.supplementId === supplementId,
           );
-          if (queuedItem) {
+          if (queuedItem && !isDeviceStorageError(e)) {
             // Queued safely on this device: keep optimistic UI aligned with latest queued intent.
             if (toggleGenRef.current.get(key) === myGen) {
               setTaken(supplementId, queuedItem.taken);

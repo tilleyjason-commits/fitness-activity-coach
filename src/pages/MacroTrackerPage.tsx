@@ -40,6 +40,7 @@ import {
   REJECTED_CHANGE_MESSAGE,
   friendlyErrorMessage,
   isBrowserOffline,
+  isDeviceStorageError,
   logTechnicalError,
 } from '~/lib/user-errors';
 import type { MealFood, MealLog, MealSlot } from '~/lib/types';
@@ -381,6 +382,9 @@ export default function MacroTrackerPage() {
       if (activeUserRef.current === scopeUser) {
         setPendingMeals(pendingNow);
       }
+      // An older queued copy of this slot must not pass for the edit that could
+      // not be stored: keep the card open with the user's entries.
+      if (isDeviceStorageError(err)) throw err;
       const queuedForSlot = pendingNow.some(
         (item) => item.date === scopeDate && item.slot === slot,
       );

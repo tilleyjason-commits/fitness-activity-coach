@@ -15,6 +15,7 @@
 
 import type { WorkoutState } from './types';
 import { withWriteLock } from './offline-write-lock';
+import { DeviceStorageError } from './user-errors';
 
 const QUEUE_KEY_PREFIX = 'fac-workout-offline-queue-v1';
 const LEGACY_QUEUE_KEY = 'fac-workout-offline-queue-v1';
@@ -47,11 +48,12 @@ function readRaw(key: string): QueuedWorkoutSave[] {
 }
 
 function writeRaw(key: string, items: QueuedWorkoutSave[]): void {
-  if (items.length === 0) {
-    localStorage.removeItem(key);
-    return;
+  try {
+    if (items.length === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(items));
+  } catch (cause) {
+    throw new DeviceStorageError({ cause });
   }
-  localStorage.setItem(key, JSON.stringify(items));
 }
 
 function quarantine(items: QueuedWorkoutSave[]): void {

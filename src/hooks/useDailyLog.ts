@@ -9,7 +9,12 @@ import {
   saveDailyLogWithOfflineQueue,
   type QueuedDailyLogSave,
 } from '~/lib/daily-log-offline-queue';
-import { REJECTED_SAVE_MESSAGE, friendlyErrorMessage, logTechnicalError } from '~/lib/user-errors';
+import {
+  REJECTED_SAVE_MESSAGE,
+  friendlyErrorMessage,
+  isDeviceStorageError,
+  logTechnicalError,
+} from '~/lib/user-errors';
 import type { DailyLog } from '~/lib/types';
 
 interface UseDailyLogResult {
@@ -173,7 +178,7 @@ export function useDailyLog(date: string): UseDailyLogResult {
         }
         setPending(false);
         if (result.flushedDates.includes(scopeDate)) void reload();
-      });
+      }).catch((e: unknown) => logTechnicalError('daily-log-flush', e));
     };
 
     drain();
@@ -211,7 +216,11 @@ export function useDailyLog(date: string): UseDailyLogResult {
           logTechnicalError('daily-log-save', e);
           const queued = pendingFor(scopeUser, scopeDate);
           setPending(Boolean(queued));
-          setError(queued ? queuedNotice(queued, e) : friendlyErrorMessage(e, 'save'));
+          setError(
+            queued && !isDeviceStorageError(e)
+              ? queuedNotice(queued, e)
+              : friendlyErrorMessage(e, 'save'),
+          );
         }
         return null;
       } finally {

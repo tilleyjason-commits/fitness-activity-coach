@@ -4,6 +4,7 @@ import { format, parseISO } from 'date-fns';
 import { CalendarDays, Loader2, Scale } from 'lucide-react';
 import { useAuth } from '~/context/AuthContext';
 import { useDailyLog } from '~/hooks/useDailyLog';
+import { useEditedFields } from '~/hooks/useEditedFields';
 import { getPreferredUnits, getProfile, getRecentWeighIns } from '~/lib/db';
 import { validateBodyMetric } from '~/lib/body-metrics';
 import {
@@ -17,6 +18,7 @@ import {
   type UnitSystem,
 } from '~/lib/units';
 import type { DailyLog, Profile } from '~/lib/types';
+import { DailyFormNotice } from '~/components/DailyFormNotice';
 import { PageHeader } from '~/components/PageHeader';
 
 function toStr(value: number | null): string {
@@ -32,7 +34,8 @@ export default function LogWeight() {
   const { user } = useAuth();
   const today = format(new Date(), 'yyyy-MM-dd');
   const [date, setDate] = useState(today);
-  const { log, loading, saving, error, save } = useDailyLog(date);
+  const { log, loading, saving, error, loadError, save, reload } = useDailyLog(date);
+  const { markEdited, isEdited, nothingToSave, setNothingToSave } = useEditedFields<'weight' | 'waist'>();
 
   const [units, setUnits] = useState<UnitSystem>('us');
   const [weight, setWeight] = useState('');
@@ -59,17 +62,17 @@ export default function LogWeight() {
   }, [user, date]);
 
   useEffect(() => {
-    if (!log) {
-      setWeight('');
-      setWaist('');
-      return;
+    // Stored as lb / inches; shown in the user's own units. A typed value stays,
+    // including when the date changes after typing it.
+    const weightLb = log?.weekly_weight_lb ?? null;
+    const waistIn = log?.weekly_waist_inches ?? null;
+    if (!isEdited('weight')) {
+      setWeight(toStr(weightLb === null ? null : weightFromLb(weightLb, units)));
     }
-    // Stored as lb / inches; shown in the user's own units.
-    setWeight(toStr(log.weekly_weight_lb === null ? null : weightFromLb(log.weekly_weight_lb, units)));
-    setWaist(
-      toStr(log.weekly_waist_inches === null ? null : waistFromInches(log.weekly_waist_inches, units)),
-    );
-  }, [log, units]);
+    if (!isEdited('waist')) {
+      setWaist(toStr(waistIn === null ? null : waistFromInches(waistIn, units)));
+    }
+  }, [log, units, isEdited]);
 
   const weightValue = toNum(weight);
   const delta =
@@ -80,16 +83,25 @@ export default function LogWeight() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const validationError = validateBodyMetric('weight', weight, units);
+    const validationError = isEdited('weight') ? validateBodyMetric('weight', weight, units) : null;
     if (validationError) {
       setWeightError(validationError);
       return;
     }
     setWeightError(null);
-    const patch: Partial<DailyLog> = {
-      weekly_weight_lb: weightValue === null ? null : weightToLb(weightValue, units),
-      weekly_waist_inches: toNum(waist) === null ? null : waistToInches(Number(waist), units),
-    };
+    const patch: Partial<DailyLog> = {};
+    if (isEdited('weight')) {
+      patch.weekly_weight_lb = weightValue === null ? null : weightToLb(weightValue, units);
+    }
+    if (isEdited('waist')) {
+      patch.weekly_waist_inches = toNum(waist) === null ? null : waistToInches(Number(waist), units);
+    }
+    if (Object.keys(patch).length === 0) {
+      // Leaving the page would look like a save, so only do it when the day is loaded.
+      if (log) navigate('/');
+      else setNothingToSave(true);
+      return;
+    }
     const saved = await save(patch);
     if (saved) navigate('/');
   }
@@ -136,6 +148,7 @@ export default function LogWeight() {
             value={weight}
             onChange={(e) => {
               setWeight(e.target.value);
+              markEdited('weight');
               if (weightError) setWeightError(null);
             }}
             placeholder={units === 'us' ? 'e.g. 212.4' : 'e.g. 96.3'}
@@ -158,7 +171,10 @@ export default function LogWeight() {
             min={0}
             step="0.1"
             value={waist}
-            onChange={(e) => setWaist(e.target.value)}
+            onChange={(e) => {
+              setWaist(e.target.value);
+              markEdited('waist');
+            }}
             placeholder={units === 'us' ? 'e.g. 36.5' : 'e.g. 92.7'}
             className="field"
           />
@@ -193,7 +209,12 @@ export default function LogWeight() {
         </div>
       )}
 
-      {error && <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
+      <DailyFormNotice
+        error={error}
+        loadError={loadError}
+        nothingToSave={nothingToSave}
+        onRetry={() => void reload()}
+      />
 
       <button type="submit" disabled={saving || loading} className="btn-primary">
         {saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}

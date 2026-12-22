@@ -2,6 +2,7 @@ import { AlertTriangle, Check, Loader2, RefreshCw } from 'lucide-react';
 import type { AutosaveState } from '~/lib/autosave';
 import {
   friendlyErrorMessage,
+  isDeviceStorageError,
   isOfflineOrNetworkError,
   looksTechnicalError,
 } from '~/lib/user-errors';
@@ -12,21 +13,22 @@ interface SaveStatusProps {
 }
 
 /**
- * The alert text, and whether it already says the workout is kept on this
- * device (then a "Workout not saved:" prefix would contradict it).
+ * The alert text, and whether it already states what happened to the workout
+ * (then a "Workout not saved:" prefix would contradict or repeat it).
  */
-function formatSaveError(error: string | null): { text: string; keptOnDevice: boolean } {
-  if (!error) return { text: 'Couldn’t sync right now — saved on this device.', keptOnDevice: true };
+function formatSaveError(error: string | null): { text: string; standalone: boolean } {
+  if (!error) return { text: 'Couldn’t sync right now — saved on this device.', standalone: true };
+  if (isDeviceStorageError(error)) return { text: error, standalone: true };
   if (isOfflineOrNetworkError(error)) {
     return {
       text: 'Saved on this device — offline, will sync when you’re back online.',
-      keptOnDevice: true,
+      standalone: true,
     };
   }
   if (looksTechnicalError(error)) {
-    return { text: friendlyErrorMessage(error, 'save-queued'), keptOnDevice: true };
+    return { text: friendlyErrorMessage(error, 'save-queued'), standalone: true };
   }
-  return { text: error, keptOnDevice: false };
+  return { text: error, standalone: false };
 }
 
 /**
@@ -46,7 +48,7 @@ export function SaveStatus({ state, onRetry }: SaveStatusProps) {
       >
         <span className="flex items-center gap-1.5 text-sm text-red-600 dark:text-red-400">
           <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden />
-          {message.keptOnDevice ? message.text : `Workout not saved: ${message.text}`}
+          {message.standalone ? message.text : `Workout not saved: ${message.text}`}
         </span>
         <button
           type="button"

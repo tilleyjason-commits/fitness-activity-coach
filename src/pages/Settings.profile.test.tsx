@@ -365,3 +365,29 @@ describe('Settings review suggestions', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(/whole number/i);
   });
 });
+
+describe('Settings when the profile cannot be loaded', () => {
+  it.each([
+    ['units', db.getPreferredUnits],
+    ['profile', db.getProfile],
+  ])('offers Retry instead of a blank editor when the %s read fails', async (_name, read) => {
+    const working = read.getMockImplementation();
+    read.mockRejectedValue(new Error('TypeError: Failed to fetch'));
+    const user = userEvent.setup();
+    renderSettings();
+
+    const retry = await screen.findByRole('button', { name: /retry/i });
+    expect(screen.queryByRole('button', { name: /save profile/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/^age$/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/no profile yet/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/failed to fetch/i)).not.toBeInTheDocument();
+    // The rest of the page stays usable.
+    expect(screen.getByRole('button', { name: 'Log out' })).toBeInTheDocument();
+
+    read.mockImplementation(working!);
+    await user.click(retry);
+    await waitFor(() => expect(screen.getByLabelText(/^age$/i)).toHaveValue(35));
+    expect(screen.getByRole('button', { name: /save profile/i })).toBeEnabled();
+    expect(db.upsertProfile).not.toHaveBeenCalled();
+  });
+});
