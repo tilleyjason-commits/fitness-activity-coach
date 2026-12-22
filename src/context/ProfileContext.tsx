@@ -4,11 +4,13 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import { useAuth } from '~/context/AuthContext';
 import { getProfile } from '~/lib/db';
+import { subscribeToProfileSaves } from '~/lib/profile-sync';
 import type { Profile } from '~/lib/types';
 
 interface ProfileContextValue {
@@ -31,25 +33,39 @@ interface ProfileProviderProps {
  * reuse the row AuthGuard already loaded instead of refetching on every nav.
  */
 export function ProfileProvider({ userId, initialProfile, children }: ProfileProviderProps) {
-  const [profile, setProfile] = useState<Profile | null>(initialProfile);
+  const [profile, storeProfile] = useState<Profile | null>(initialProfile);
+  // Counts changes, so a slow read cannot replace a newer profile.
+  const version = useRef(0);
+
+  const setProfile = useCallback((next: Profile | null) => {
+    version.current += 1;
+    storeProfile(next);
+  }, []);
 
   useEffect(() => {
     setProfile(initialProfile);
-  }, [initialProfile]);
+  }, [initialProfile, setProfile]);
 
   const refreshProfile = useCallback(async () => {
+    version.current += 1;
+    const started = version.current;
     try {
       const fresh = await getProfile(userId);
-      setProfile(fresh);
+      if (version.current === started) storeProfile(fresh);
       return fresh;
     } catch {
       return null;
     }
   }, [userId]);
 
+  useEffect(
+    () => subscribeToProfileSaves(userId, () => void refreshProfile()),
+    [userId, refreshProfile],
+  );
+
   const value = useMemo<ProfileContextValue>(
     () => ({ profile, loaded: true, setProfile, refreshProfile }),
-    [profile, refreshProfile],
+    [profile, setProfile, refreshProfile],
   );
 
   return <ProfileContext.Provider value={value}>{children}</ProfileContext.Provider>;

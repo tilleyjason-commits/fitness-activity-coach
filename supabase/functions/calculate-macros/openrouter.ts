@@ -53,7 +53,13 @@ async function requestEstimate(
       response_format: { type: 'json_object' },
     }),
   });
-  return { provider: 'openrouter', model: OPENROUTER_MODEL, response };
+  // Read the whole reply here, so a timeout halfway counts as unavailable, not as unreadable.
+  const body = await response.text();
+  return {
+    provider: 'openrouter',
+    model: OPENROUTER_MODEL,
+    response: new Response(body, { status: response.status }),
+  };
 }
 
 /** The photo is sent inline; never use a public image URL. */

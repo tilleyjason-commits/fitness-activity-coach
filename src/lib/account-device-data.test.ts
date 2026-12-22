@@ -22,6 +22,7 @@ describe('clearDeletedAccountDeviceData', () => {
     localStorage.setItem('fac-workout-draft-v1:user-a', JSON.stringify({ date: '2026-12-21' }));
     localStorage.setItem('fac-reminder-prefs-v1:user-a', JSON.stringify({ enabled: true }));
     localStorage.setItem('fac-profile-complete-v1:user-a', '1');
+    localStorage.setItem('fac-profile-saved-v1:user-a', '1');
     localStorage.setItem('fac-supplement-offline-queue-v1:user-a', JSON.stringify([{ userId: 'user-a' }]));
     // Deleted user's nested keys
     localStorage.setItem('fac-workout-source-day-v1:user-a:2026-12-20', 'Monday');
@@ -44,6 +45,7 @@ describe('clearDeletedAccountDeviceData', () => {
 
     // Deleted user's keys are gone
     expect(localStorage.getItem('fac-workout-offline-queue-v1:user-a')).toBeNull();
+    expect(localStorage.getItem('fac-profile-saved-v1:user-a')).toBeNull();
     expect(localStorage.getItem('fac-meal-offline-queue-v1:user-a')).toBeNull();
     expect(localStorage.getItem('fac-daily-log-offline-queue-v1:user-a')).toBeNull();
     expect(localStorage.getItem('fac-meal-favorites-v1:user-a')).toBeNull();

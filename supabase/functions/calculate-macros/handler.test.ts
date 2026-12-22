@@ -105,6 +105,22 @@ it('sends typed meals with the same no-retention routing and time limit as photo
   timeout.mockRestore();
 });
 
+it('passes on the status and the whole reply', async () => {
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response('{"busy":true}', { status: 503 }));
+  const { response } = await requestTextEstimate(DESCRIPTION, 'lunch', 'test-key', fetcher);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ busy: true });
+});
+
+it('fails the request when the reply stops halfway', async () => {
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response(new ReadableStream({
+    start: (stream) => stream.enqueue(new TextEncoder().encode('{"choices":')),
+    pull: (stream) => stream.error(new DOMException('timed out', 'TimeoutError')),
+  })));
+  await expect(requestTextEstimate(DESCRIPTION, 'lunch', 'test-key', fetcher)).rejects.toThrow('timed out');
+  await expect(requestPhotoEstimate('data:image/jpeg;base64,/9j/2Q==', 'lunch', 'test-key', fetcher)).rejects.toThrow('timed out');
+});
+
 it('does not send a request without an API key', async () => {
   const fetcher = vi.fn<typeof fetch>();
   await expect(requestTextEstimate(DESCRIPTION, 'lunch', '', fetcher)).rejects.toThrow(/not configured/);

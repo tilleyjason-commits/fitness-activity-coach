@@ -13,16 +13,32 @@ const tables: Record<string, Row[]> = {};
 const rangeCalls: Array<{ table: string; from: number; to: number }> = [];
 const inCalls: Array<{ table: string; column: string; values: unknown[] }> = [];
 
+/** Columns that both the live project and supabase/schemas have. */
+const COLUMNS: Record<string, string> = {
+  exercise_logs: 'id daily_log_id exercise_name sets_completed target_sets reps_completed target_reps weight_lb rir notes',
+  custom_exercises: 'id user_id name muscle_group equipment log_type cue created_at',
+  overload_decisions: 'id user_id exercise_id workout_date decision suggested_reps suggested_weight created_at',
+  recommendations: 'id user_id log_date rule_id message severity passed dismissed created_at',
+  weekly_summaries:
+    'id user_id week_start training_compliance_pct protein_avg_g calories_avg casein_compliance_pct snack_3pm_compliance_pct caffeine_cutoff_pct sleep_quality_avg candy_cravings_total weight_change_lb waist_change_inches compliance_pct weakest_area created_at',
+};
+const hasColumn = (table: string, column: string) => !COLUMNS[table] || COLUMNS[table].split(' ').includes(column);
+
 function tableBuilder(table: string) {
+  let unknownColumn: string | null = null;
   const filters: Array<(row: Row) => boolean> = [];
   let range: [number, number] | null = null;
   let mode: 'many' | 'maybeSingle' | 'single' = 'many';
   const b: Record<string, unknown> = {};
   const self = () => b;
   b.select = self;
-  b.order = self;
+  b.order = (column: string) => {
+    if (!hasColumn(table, column)) unknownColumn = column;
+    return b;
+  };
   b.limit = self;
   b.eq = (column: string, value: unknown) => {
+    if (!hasColumn(table, column)) unknownColumn = column;
     filters.push((row) => row[column] === value);
     return b;
   };
@@ -53,6 +69,10 @@ function tableBuilder(table: string) {
     return b;
   };
   b.then = (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) => {
+    if (unknownColumn) {
+      const error = { message: `column ${table}.${unknownColumn} does not exist` };
+      return Promise.resolve({ data: null, error }).then(resolve, reject);
+    }
     const rows = (tables[table] ?? []).filter((row) => filters.every((f) => f(row)));
     let data: unknown;
     if (mode !== 'many') {
@@ -351,7 +371,7 @@ function seedBaseTables() {
   tables.exercise_logs = [
     {
       id: 'el-1', daily_log_id: 'dl-1', exercise_name: 'Correction row', sets_completed: 3, target_sets: 4,
-      reps_completed: 9, target_reps: '8-10', weight_lb: 95.5, rir: 1, notes: '=felt easy', created_at: '2026-12-20T10:00:00Z',
+      reps_completed: 9, target_reps: '8-10', weight_lb: 95.5, rir: 1, notes: '=felt easy',
     },
   ];
   tables.custom_exercises = [
@@ -491,6 +511,19 @@ describe('full CSV personal data export (#23)', () => {
     expect(sectionRows(csv, 'overload_decisions')).toEqual(['2026-12-20,Bench Press,bench,accept,9,190']);
     expect(sectionRows(csv, 'recommendations')).toEqual(['2026-12-20,protein_daily_target,high,Protein at 131g,false,true']);
     expect(sectionRows(csv, 'weekly_summaries')).toEqual(['2026-12-14,80,171.5,2210,60,70,90,3.5,2,-0.8,,77,sleep']);
+  });
+
+  it('uses only real columns in the added test rows', () => {
+    for (const table of Object.keys(COLUMNS)) {
+      expect(Object.keys(tables[table][0]).filter((column) => !hasColumn(table, column)), table).toEqual([]);
+    }
+  });
+
+  it('lists training corrections by date', async () => {
+    tables.daily_logs.push(dailyLogRow('dl-0', '2026-12-19'));
+    tables.exercise_logs.push({ ...tables.exercise_logs[0], id: 'el-0', daily_log_id: 'dl-0', exercise_name: 'Earlier' });
+    const rows = sectionRows(await exportCsv(), 'exercise_logs');
+    expect(rows.map((row) => row.split(',').slice(0, 2))).toEqual([['2026-12-19', 'Earlier'], ['2026-12-20', 'Correction row']]);
   });
 
   it('leaves the exercise name empty when only its id is known', async () => {

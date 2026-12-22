@@ -588,17 +588,20 @@ export function buildPersonalDataCsv(data: PersonalExportData): string {
     section(
       'exercise_logs',
       ['date', 'exercise', 'sets_completed', 'target_sets', 'reps_completed', 'target_reps', 'weight_lb', 'rir', 'notes'],
-      data.exerciseLogs.map((row) => [
-        dateByDailyLogId.get(row.daily_log_id) ?? '',
-        row.exercise_name,
-        row.sets_completed,
-        row.target_sets,
-        row.reps_completed,
-        row.target_reps,
-        row.weight_lb,
-        row.rir,
-        row.notes,
-      ]),
+      data.exerciseLogs
+        .map((row) => ({ row, date: dateByDailyLogId.get(row.daily_log_id) ?? '' }))
+        .sort((a, b) => a.date.localeCompare(b.date))
+        .map(({ row, date }) => [
+          date,
+          row.exercise_name,
+          row.sets_completed,
+          row.target_sets,
+          row.reps_completed,
+          row.target_reps,
+          row.weight_lb,
+          row.rir,
+          row.notes,
+        ]),
     ),
     section(
       'custom_exercises',
@@ -952,7 +955,7 @@ export async function fetchPersonalExportData(userId: string): Promise<PersonalE
       supabase
         .from('exercise_logs')
         .select('*')
-        .order('created_at', { ascending: true })
+        .order('daily_log_id', { ascending: true })
         .order('id', { ascending: true })
         .range(from, to),
     ),

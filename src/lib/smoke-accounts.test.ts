@@ -76,6 +76,22 @@ describe('smoke spec', () => {
     }
   });
 
+  it('restores only what it has read', () => {
+    for (const name of ['priorCreatinePresence', 'dailyLogExistedBefore']) {
+      expect(spec).toContain(`let ${name}: boolean | null = null;`);
+      expect(spec).toContain(`if (${name} === false) {`);
+      expect(spec).not.toContain(`!${name}`);
+    }
+    expect(spec).toContain('let creatineCreated = false;');
+    expect(spec).toContain('if (creatineCreated && creatineId) {');
+  });
+
+  it('signs out everywhere only from accounts that passed the check', () => {
+    const signOuts = spec.split('\n').filter((line) => line.includes('.signOut('));
+    expect(signOuts).toHaveLength(6);
+    for (const line of signOuts) expect(line).toMatch(/^ +if \((api && )?user(A|B)?Id\) await api/);
+  });
+
   it('stops the CI job when an expected id or the project is not configured', () => {
     const required = /for name in ([^;]+); do/.exec(workflow)![1].split(' ');
     expect(required).toEqual(expect.arrayContaining([

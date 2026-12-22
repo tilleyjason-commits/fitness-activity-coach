@@ -2,6 +2,7 @@ import { supabase } from './supabase';
 import { describeFunctionsInvokeError } from './macro-errors';
 import { encodeMealPhoto } from './meal-photo';
 import { accessTokenForOwner } from './owner-auth';
+import { announceProfileSaved } from './profile-sync';
 import { storedFromUnits, unitsFromStored, type UnitSystem } from './units';
 import type { RuleResult } from './evaluate';
 import { isInapplicableSkip } from './evaluate';
@@ -99,6 +100,7 @@ export async function upsertProfile(profile: Profile): Promise<Profile> {
     .select()
     .single();
   if (error) throw new Error(error.message);
+  announceProfileSaved(profile.id);
   return data as Profile;
 }
 

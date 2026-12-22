@@ -116,11 +116,11 @@ export function buildTodayReminders(timing: MealTiming): ReminderDefinition[] {
   ];
 }
 
-function minutesUntil(hhmm: string, now: Date): number {
+function msUntil(hhmm: string, now: Date): number {
   const [h, m] = hhmm.split(':').map(Number);
   const target = new Date(now);
   target.setHours(h, m, 0, 0);
-  return Math.round((target.getTime() - now.getTime()) / 60000);
+  return target.getTime() - now.getTime();
 }
 
 /**
@@ -140,8 +140,8 @@ export function scheduleTodayReminders(
   const timers: ReturnType<typeof setTimeout>[] = [];
   for (const reminder of reminders) {
     if (!prefs.categories[reminder.category]) continue;
-    const minutes = minutesUntil(reminder.time, now);
-    if (minutes <= 0) continue; // already passed today
+    const delay = msUntil(reminder.time, now);
+    if (delay <= 0) continue; // already passed today
     timers.push(
       setTimeout(
         () => {
@@ -150,7 +150,7 @@ export function scheduleTodayReminders(
             tag: `fac-reminder-${reminder.category}`,
           });
         },
-        minutes * 60000,
+        delay,
       ),
     );
   }

@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import Settings from '~/pages/Settings';
-import { getReminderPrefs } from '~/lib/reminders';
+import { DEFAULT_REMINDER_PREFS, getReminderPrefs } from '~/lib/reminders';
 
 vi.mock('~/context/AuthContext', () => ({
   useAuth: () => ({
@@ -102,5 +102,27 @@ describe('Settings reminders', () => {
     expect(prefs.enabled).toBe(true);
     expect(prefs.categories.snack).toBe(false);
     expect(prefs.categories.training).toBe(true);
+  });
+
+  const onKey = 'fac-reminder-prefs-v1:user-1';
+  const stored = (enabled: boolean) => JSON.stringify({ ...DEFAULT_REMINDER_PREFS, enabled });
+
+  it('shows a change made in another tab', async () => {
+    localStorage.setItem(onKey, stored(true));
+    renderSettings();
+    expect(await screen.findByRole('switch', { name: /training time/i })).toBeInTheDocument();
+    localStorage.setItem(onKey, stored(false));
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: onKey })); });
+    expect(screen.getByRole('switch', { name: /^reminders/i })).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('does not turn reminders back on from an outdated screen', async () => {
+    localStorage.setItem(onKey, stored(true));
+    renderSettings();
+    const snack = await screen.findByRole('switch', { name: /afternoon snack/i });
+    localStorage.setItem(onKey, stored(false)); // before the other tab's event arrives
+    await userEvent.setup().click(snack);
+    expect(getReminderPrefs('user-1').enabled).toBe(false);
+    expect(getReminderPrefs('user-1').categories.snack).toBe(false);
   });
 });

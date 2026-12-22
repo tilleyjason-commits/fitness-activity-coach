@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ProfileProvider, useProfile } from './ProfileContext';
 import type { Profile } from '~/lib/types';
@@ -63,6 +63,40 @@ describe('ProfileContext', () => {
 
     await user.click(screen.getByRole('button', { name: 'Update' }));
     expect(screen.getByTestId('weight')).toHaveTextContent('185');
+  });
+
+  const savedElsewhere = (userId: string) =>
+    act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: `fac-profile-saved-v1:${userId}` })); });
+  const provider = (
+    <ProfileProvider userId="u1" initialProfile={BASE_PROFILE}>
+      <Probe />
+    </ProfileProvider>
+  );
+
+  it('reads the profile again when another tab saved it, and only for this user', async () => {
+    getProfileMock.mockResolvedValue({ ...BASE_PROFILE, weight_lb: 177 });
+    render(provider);
+    await savedElsewhere('u2');
+    expect(getProfileMock).not.toHaveBeenCalled();
+    await savedElsewhere('u1');
+    expect(screen.getByTestId('weight')).toHaveTextContent('177');
+  });
+
+  it('keeps a save made here while an older read is still running', async () => {
+    let finish!: (profile: Profile) => void;
+    getProfileMock.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    render(provider);
+    await savedElsewhere('u1');
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Update' }));
+    await act(async () => finish({ ...BASE_PROFILE, weight_lb: 177 }));
+    expect(screen.getByTestId('weight')).toHaveTextContent('185');
+  });
+
+  it('keeps the known profile when it cannot be read again', async () => {
+    getProfileMock.mockRejectedValue(new Error('offline'));
+    render(provider);
+    await savedElsewhere('u1');
+    expect(screen.getByTestId('weight')).toHaveTextContent('190');
   });
 
   it('falls back to getProfile when rendered outside ProfileProvider', async () => {

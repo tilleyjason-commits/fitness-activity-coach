@@ -22,6 +22,7 @@ import {
   isNotificationSupported,
   requestReminderPermission,
   saveReminderPrefs,
+  subscribeToReminderPrefs,
   type ReminderCategory,
   type ReminderPrefs,
 } from '~/lib/reminders';
@@ -174,14 +175,16 @@ export default function Settings() {
 
   useEffect(() => {
     if (!userId) return;
-    setReminderPrefs(getReminderPrefs(userId));
+    const load = () => setReminderPrefs(getReminderPrefs(userId));
+    load();
+    return subscribeToReminderPrefs(userId, load);
   }, [userId]);
 
   async function handleReminderMasterToggle(nextEnabled: boolean) {
     if (!user) return;
     setReminderError(null);
     if (!nextEnabled) {
-      const next = { ...reminderPrefs, enabled: false };
+      const next = { ...getReminderPrefs(user.id), enabled: false };
       setReminderPrefs(next);
       saveReminderPrefs(user.id, next);
       return;
@@ -198,14 +201,16 @@ export default function Settings() {
       setReminderError('Notifications are blocked — allow them in your browser/device settings to enable reminders.');
       return;
     }
-    const next = { ...reminderPrefs, enabled: true };
+    const next = { ...getReminderPrefs(user.id), enabled: true };
     setReminderPrefs(next);
     saveReminderPrefs(user.id, next);
   }
 
   function handleReminderCategoryToggle(category: ReminderCategory, checked: boolean) {
     if (!user) return;
-    const next = { ...reminderPrefs, categories: { ...reminderPrefs.categories, [category]: checked } };
+    // Start from what is stored: another tab may have changed it since this render.
+    const current = getReminderPrefs(user.id);
+    const next = { ...current, categories: { ...current.categories, [category]: checked } };
     setReminderPrefs(next);
     saveReminderPrefs(user.id, next);
   }

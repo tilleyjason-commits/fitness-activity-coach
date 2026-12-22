@@ -97,12 +97,13 @@ test.describe('authenticated disposable-account smoke', () => {
     test.setTimeout(90_000);
     let api: SupabaseClient | null = null;
     let dailyLogId: string | null = null;
+    let userId: string | null = null;
 
     try {
       api = createClient(supabaseUrl!, supabaseAnonKey!, {
         auth: { persistSession: false, autoRefreshToken: false },
       });
-      const userId = await signInDisposable(api, accountA);
+      userId = await signInDisposable(api, accountA);
       await signInThroughUi(page);
 
       await page.getByRole('link', { name: 'Workout', exact: true }).click();
@@ -158,7 +159,7 @@ test.describe('authenticated disposable-account smoke', () => {
         expect(verifyDeleteError).toBeNull();
         expect(afterDelete).toEqual([]);
       }
-      if (api) await api.auth.signOut();
+      if (api && userId) await api.auth.signOut();
     }
   });
 });
@@ -189,6 +190,7 @@ test.describe('authenticated user-supplements smoke', () => {
     ).padStart(2, '0')}`;
 
     let userAId: string | null = null;
+    let userBId: string | null = null;
     let creatineId: string | null = null;
     let creatineCreated = false;
     let priorCreatineActive: boolean | null = null;
@@ -315,7 +317,7 @@ test.describe('authenticated user-supplements smoke', () => {
       ).toHaveAttribute('aria-checked', 'true');
 
       // --- Two-user isolation, API as user B.
-      const userBId = await signInDisposable(apiB, accountB);
+      userBId = await signInDisposable(apiB, accountB);
 
       const { data: bVisibleRows, error: bReadError } = await apiB
         .from('user_supplements')
@@ -420,8 +422,8 @@ test.describe('authenticated user-supplements smoke', () => {
           expect(restoreError).toBeNull();
         }
       }
-      await apiA.auth.signOut();
-      await apiB.auth.signOut();
+      if (userAId) await apiA.auth.signOut();
+      if (userBId) await apiB.auth.signOut();
     }
   });
 });
@@ -472,6 +474,7 @@ test.describe('authenticated meal-slot smoke', () => {
     }
 
     let userAId: string | null = null;
+    let userBId: string | null = null;
 
     try {
       userAId = await signInDisposable(apiA, accountA);
@@ -535,7 +538,7 @@ test.describe('authenticated meal-slot smoke', () => {
       expect(Number(dailyRow?.daily_fat_g)).toBe(1);
 
       // --- Two-user isolation as user B: rows hidden, cross-user write rejected.
-      await signInDisposable(apiB, accountB);
+      userBId = await signInDisposable(apiB, accountB);
 
       const { data: bVisibleMeals, error: bReadError } = await apiB
         .from('meal_logs')
@@ -569,8 +572,8 @@ test.describe('authenticated meal-slot smoke', () => {
         expect(verifyCleanupError).toBeNull();
         expect(afterCleanup).toEqual([]);
       }
-      await apiA.auth.signOut();
-      await apiB.auth.signOut();
+      if (userAId) await apiA.auth.signOut();
+      if (userBId) await apiB.auth.signOut();
     }
   });
 });
@@ -673,7 +676,7 @@ test.describe('authenticated commercial-gym catalog smoke', () => {
         expect(activeAfterCleanup).toEqual([]);
         await clearOwnProfile(api, userId);
       }
-      await api.auth.signOut();
+      if (userId) await api.auth.signOut();
     }
   });
 });

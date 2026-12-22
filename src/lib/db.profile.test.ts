@@ -25,6 +25,7 @@ function mockUpsertChain(result: { data: unknown; error: { message: string } | n
 describe('upsertProfile ownership payload', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
   });
 
   it('sends both id and user_id set to the authenticated user id', async () => {
@@ -54,6 +55,8 @@ describe('upsertProfile ownership payload', () => {
     // The old payload omitted user_id entirely → NOT NULL violation (HTTP 400).
     expect(payload.user_id).toBe(userId);
     expect(options).toEqual({ onConflict: 'id' });
+    // Tells other open tabs to read it again.
+    expect(localStorage.getItem(`fac-profile-saved-v1:${userId}`)).not.toBeNull();
   });
 
   it('propagates a schema error as a thrown Error', async () => {
@@ -78,5 +81,6 @@ describe('upsertProfile ownership payload', () => {
         training_time: null,
       }),
     ).rejects.toThrow(/user_id/);
+    expect(localStorage).toHaveLength(0);
   });
 });
