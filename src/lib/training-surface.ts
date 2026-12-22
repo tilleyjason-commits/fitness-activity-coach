@@ -116,7 +116,7 @@ export interface SetTarget {
 /** The part of a workout history entry the preview needs. */
 export interface LoggedSession {
   date: string;
-  exercises: { exercise: { id: string }; sets: ScoredSet[] }[];
+  exercises: { exercise: { id: string }; logType?: LogType; sets: ScoredSet[] }[];
 }
 
 const E1RM_REP_CAP = 12;
@@ -135,6 +135,64 @@ export function bestE1rm(sets: ScoredSet[]): number | null {
     if (value !== null && (best === null || value > best)) best = value;
   }
   return best;
+}
+
+export interface LiftComparison {
+  /** Lifts with a comparable working set in both weeks. */
+  compared: number;
+  weaker: number;
+}
+
+/** A best set must fall below this share of last week's to count as weaker; less is daily variation. */
+const WEAKER_BELOW = 0.95;
+/** With this many reps left, a set was easy on purpose and does not show strength. */
+const EASY_RIR = 4;
+
+function liftedSetsById(sessions: LoggedSession[]): Map<string, ScoredSet[]> {
+  const byId = new Map<string, ScoredSet[]>();
+  for (const { exercise, logType, sets } of sessions.flatMap((session) => session.exercises)) {
+    if (logType === 'duration' || logType === 'reps_duration') continue;
+    const lifted = sets.filter(
+      (set) => set.completed && set.setType !== 'warmup' && set.weight > 0 && set.reps > 0,
+    );
+    if (lifted.length > 0) byId.set(exercise.id, [...(byId.get(exercise.id) ?? []), ...lifted]);
+  }
+  return byId;
+}
+
+/**
+ * Best set of each lift from `weekStart` on, against its best set before that.
+ * Weight, reps and reps in reserve count together, so more weight for fewer
+ * reps is not a drop.
+ */
+export function compareLifts(sessions: LoggedSession[], weekStart: string): LiftComparison {
+  const before = liftedSetsById(sessions.filter((session) => session.date < weekStart));
+  const now = liftedSetsById(sessions.filter((session) => session.date >= weekStart));
+  const result: LiftComparison = { compared: 0, weaker: 0 };
+
+  for (const [id, sets] of now) {
+    const lastSets = before.get(id);
+    if (!lastSets) continue;
+    const useRir = [...lastSets, ...sets].every((set) => set.rir != null);
+    // Epley on reps to failure. Unlike estimateE1rm it takes high-rep sets: this
+    // only ranks sets of one lift and is never shown as a max.
+    const score = (set: ScoredSet) => set.weight * (1 + (set.reps + (useRir ? (set.rir ?? 0) : 0)) / 30);
+    const best = (list: ScoredSet[]) => list.reduce((a, b) => (score(b) > score(a) ? b : a));
+    const last = best(lastSets);
+    const current = best(sets);
+    if (useRir && (current.rir ?? 0) >= EASY_RIR) continue;
+
+    result.compared += 1;
+    if (score(current) >= score(last) * WEAKER_BELOW) continue;
+    const matched = sets.some(
+      (set) =>
+        (set.weight >= last.weight && set.reps >= last.reps) ||
+        // Above 12 reps the formula overrates reps, so it cannot call more weight a drop.
+        (set.weight > last.weight && last.reps > E1RM_REP_CAP),
+    );
+    if (!matched) result.weaker += 1;
+  }
+  return result;
 }
 
 export function buildScorecard(

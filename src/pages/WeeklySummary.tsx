@@ -48,7 +48,8 @@ import {
   type WeeklyDerived,
 } from '~/lib/evaluate';
 import { CHART, resolveTargets } from '~/lib/constants';
-import { getWeeklyRoutines } from '~/lib/workout-repo';
+import { compareLifts, type LiftComparison } from '~/lib/training-surface';
+import { getCompletedWorkoutsBetween, getWeeklyRoutines } from '~/lib/workout-repo';
 import type { DailyLog, ExerciseLog, Recommendation } from '~/lib/types';
 import { PageHeader } from '~/components/PageHeader';
 
@@ -112,7 +113,7 @@ export default function WeeklySummary() {
   const [weekLogs, setWeekLogs] = useState<DailyLog[]>([]);
   const [weekExercises, setWeekExercises] = useState<ExerciseLog[]>([]);
   const [prevLogs, setPrevLogs] = useState<DailyLog[]>([]);
-  const [prevExercises, setPrevExercises] = useState<ExerciseLog[]>([]);
+  const [lifts, setLifts] = useState<LiftComparison | null>(null);
   const [trainingDays, setTrainingDays] = useState<ReadonlySet<string> | null>(null);
   const [storedRecs, setStoredRecs] = useState<Recommendation[]>([]);
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -156,22 +157,20 @@ export default function WeeklySummary() {
         const prevStart = format(subDays(weekStartDate, 7), 'yyyy-MM-dd');
         const prevEnd = format(subDays(weekStartDate, 1), 'yyyy-MM-dd');
 
-        const [logs, priorLogs, weekRecs, routines] = await Promise.all([
+        const [logs, priorLogs, weekRecs, routines, workouts] = await Promise.all([
           getLogsBetween(userId, weekStart, weekEnd),
           getLogsBetween(userId, prevStart, prevEnd),
           getRecommendationsBetween(userId, weekStart, weekEnd),
           getWeeklyRoutines(userId),
+          getCompletedWorkoutsBetween(userId, prevStart, weekEnd),
         ]);
-        const [exercises, priorExercises] = await Promise.all([
-          getExerciseLogs(logs.map((l) => l.id)),
-          getExerciseLogs(priorLogs.map((l) => l.id)),
-        ]);
+        const exercises = await getExerciseLogs(logs.map((l) => l.id));
         if (!active) return;
 
         setWeekLogs(logs);
         setWeekExercises(exercises);
         setPrevLogs(priorLogs);
-        setPrevExercises(priorExercises);
+        setLifts(compareLifts(workouts, weekStart));
         setTrainingDays(trainingDaysOf(routines));
         setStoredRecs(weekRecs);
         setDismissedIds(new Set());
@@ -182,7 +181,7 @@ export default function WeeklySummary() {
         setWeekLogs([]);
         setWeekExercises([]);
         setPrevLogs([]);
-        setPrevExercises([]);
+        setLifts(null);
         setStoredRecs([]);
         setError(e instanceof Error ? e.message : 'Failed to load weekly summary');
       } finally {
@@ -219,9 +218,9 @@ export default function WeeklySummary() {
   const weekly: WeeklyDerived | null = useMemo(
     () =>
       weekLoaded
-        ? computeWeeklyDerived(weekLogs, weekExercises, prevLogs, prevExercises, profile, scoring)
+        ? computeWeeklyDerived(weekLogs, weekExercises, prevLogs, lifts, profile, scoring)
         : null,
-    [weekLoaded, weekLogs, weekExercises, prevLogs, prevExercises, profile, scoring],
+    [weekLoaded, weekLogs, weekExercises, prevLogs, lifts, profile, scoring],
   );
   // Recommendations wait for the profile: evaluating against DEFAULT_TARGETS
   // first would flash advice computed for someone else.

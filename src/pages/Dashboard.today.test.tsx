@@ -77,6 +77,7 @@ const repo = {
   hasCompletedWorkout: vi.fn(),
 };
 vi.mock('~/lib/workout-repo', () => ({
+  getCompletedWorkoutsBetween: () => Promise.resolve([]),
   getActiveWorkout: (...a: unknown[]) => repo.getActiveWorkout(...a),
   getWeeklyRoutines: (...a: unknown[]) => repo.getWeeklyRoutines(...a),
   hasCompletedWorkout: (...a: unknown[]) => repo.hasCompletedWorkout(...a),

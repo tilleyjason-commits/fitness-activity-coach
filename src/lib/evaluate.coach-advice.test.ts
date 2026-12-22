@@ -105,7 +105,7 @@ function scoring(today: string, overrides: Partial<WeekScoring> = {}): WeekScori
 }
 
 const week = (logs: DailyLog[], s: WeekScoring, p: Profile | null = null, prev: DailyLog[] = []) =>
-  computeWeeklyDerived(logs, [], prev, [], p, s);
+  computeWeeklyDerived(logs, [], prev, null, p, s);
 const area = (logs: DailyLog[], key: string, s: WeekScoring, p: Profile | null = null) =>
   computeAreaScores(logs, p, s).find((a) => a.key === key);
 const rule = (
@@ -163,7 +163,7 @@ describe('training days come from the weekly routine', () => {
     const weekly = week(logs, scoring(SUN));
     expect(weekly.missed_sessions).toBe(1);
     const statuses = [logs[0], logs[1]].map((l) => rule(l, 'training_compliance', SUN, null, weekly).status);
-    expect(statuses.sort()).toEqual(['fail', 'skipped']);
+    expect(statuses).toEqual(['skipped', 'fail']); // The oldest missed day is made up first.
   });
 
   it('extra workouts never push the score past full', () => {

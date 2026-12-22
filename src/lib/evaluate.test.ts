@@ -307,10 +307,10 @@ describe('per-profile protein targets and opt-in habits (#12)', () => {
         a: DailyLog[],
         b: never[],
         c?: DailyLog[],
-        d?: never[],
+        d?: null,
         p?: Profile | null,
       ) => ReturnType<typeof computeWeeklyDerived>
-    )([minimalLog({ daily_protein_g: 120 })], [], [], [], lightProfile());
+    )([minimalLog({ daily_protein_g: 120 })], [], [], null, lightProfile());
     expect(derived.weakest_area).toBe('protein');
     const msg = (
       weeklyPriorityMessage as (w: ReturnType<typeof computeWeeklyDerived>, p?: Profile | null) => string | null
