@@ -153,7 +153,8 @@ describe('previewNextWeek', () => {
 
   it('looks past a newer session with only warm-ups', () => {
     const planned = day([exercise([[8, 100]])]);
-    const warmUp = session(THURSDAY, [[5, 45, null]]);
+    // Same weekday, so only the warm-up rule can tell the two apart.
+    const warmUp = session(MONDAY, [[5, 45, null]]);
     warmUp.exercises[0].sets[0].setType = 'warmup';
     expect(previewNextWeek([planned], 1, [warmUp, session(MONDAY, [[8, 100, 0]])]).changes).toHaveLength(1);
   });
