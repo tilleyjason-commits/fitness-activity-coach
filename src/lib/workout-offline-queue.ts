@@ -1,7 +1,7 @@
 /**
  * Offline-first queue for workout saves.
  *
- * When save_workout fails (network / transient), the snapshot is persisted to
+ * When sync_workout fails (network / transient), the snapshot is persisted to
  * localStorage and replayed later. Ownership is always auth.uid() on the server
  * via the RPC — queued payloads never include a client-supplied user id.
  *
@@ -16,6 +16,7 @@
 import type { WorkoutState } from './types';
 import { withWriteLock } from './offline-write-lock';
 import { DeviceStorageError } from './user-errors';
+import { isSupersededSave, newSessionId, withSessionId, WorkoutConflictError } from './workout-sync';
 
 const QUEUE_KEY_PREFIX = 'fac-workout-offline-queue-v1';
 const LEGACY_QUEUE_KEY = 'fac-workout-offline-queue-v1';
@@ -30,6 +31,12 @@ export interface QueuedWorkoutSave {
   snapshot: WorkoutState;
   lastError?: string;
   attempts: number;
+  /**
+   * Set while the user still has to choose between this copy and another one.
+   * Such an item is never sent; the page asks again. Doubles as the id for
+   * saving it as a separate workout, so repeating the answer cannot duplicate it.
+   */
+  choiceId?: string;
 }
 
 function queueKeyFor(userId: string): string {
@@ -116,6 +123,7 @@ export function enqueueWorkoutSave(
   userId: string,
   snapshot: WorkoutState,
   errorMessage?: string,
+  choiceId?: string,
 ): void {
   const queue = readQueue(userId).filter((item) => item.snapshot.date !== snapshot.date);
   queue.push({
@@ -125,6 +133,7 @@ export function enqueueWorkoutSave(
     snapshot,
     lastError: errorMessage,
     attempts: 0,
+    ...(choiceId ? { choiceId } : {}),
   });
   writeQueue(userId, queue);
 }
@@ -153,6 +162,26 @@ export function dequeueWorkoutSave(userId: string, date: string): void {
   if (next.length !== queue.length) writeQueue(userId, next);
 }
 
+/**
+ * After an upgrade, a draft and a queued save can both hold the same workout
+ * without an id, and would each get their own. The draft is written on every
+ * edit, so it is never older: the page saves the draft and the queued copy
+ * stays behind only as a backup until then.
+ */
+export function isLegacySaveCoveredByDraft(userId: string, draft: WorkoutState | null): draft is WorkoutState {
+  if (!draft || draft.sessionId || draft.exercises.length + draft.cardioExercises.length === 0) return false;
+  const queued = queuedForDate(userId, draft.date);
+  return queued != null && !queued.snapshot.sessionId;
+}
+
+/** Give a queued save from an older app version the id its draft received. */
+export function adoptLegacySave(userId: string, date: string, sessionId: string): void {
+  const queued = queuedForDate(userId, date);
+  if (queued && !queued.snapshot.sessionId) {
+    replaceSnapshot(userId, queued.id, { ...queued.snapshot, sessionId });
+  }
+}
+
 function removeById(userId: string, id: string): void {
   writeQueue(
     userId,
@@ -160,12 +189,26 @@ function removeById(userId: string, id: string): void {
   );
 }
 
-function recordFailure(userId: string, id: string, lastError: string): void {
+function recordFailure(userId: string, id: string, lastError: string, needsChoice: boolean): void {
   writeQueue(
     userId,
     readQueue(userId).map((item) =>
-      item.id === id ? { ...item, attempts: item.attempts + 1, lastError } : item,
+      item.id === id
+        ? {
+            ...item,
+            attempts: item.attempts + 1,
+            lastError,
+            ...(needsChoice ? { choiceId: item.choiceId ?? newSessionId() } : {}),
+          }
+        : item,
     ),
+  );
+}
+
+function replaceSnapshot(userId: string, id: string, snapshot: WorkoutState): void {
+  writeQueue(
+    userId,
+    readQueue(userId).map((item) => (item.id === id ? { ...item, snapshot } : item)),
   );
 }
 
@@ -195,15 +238,26 @@ async function flushDateWhileLocked(
   let flushed = 0;
   for (let attempt = 0; attempt < MAX_SAME_DAY_DRAIN; attempt += 1) {
     const current = queuedForDate(userId, date);
-    if (!current) return { flushed, error: null };
+    if (!current || current.choiceId) return { flushed, error: null };
     const sentId = current.id;
-    const sent = current.snapshot;
+    const sent = withSessionId(current.snapshot);
+    if (sent !== current.snapshot) {
+      // Queued by an app version without workout ids. Keep the new id with the
+      // item, so a retry after a lost reply is recognized as the same workout.
+      replaceSnapshot(userId, sentId, sent);
+    }
     try {
       await save(sent);
     } catch (error) {
       const message = errorText(error, 'Offline sync failed');
       const after = readQueue(userId).find((item) => item.id === sentId);
-      if (after && sameSnapshot(after.snapshot, sent)) recordFailure(userId, sentId, message);
+      const unchanged = after != null && sameSnapshot(after.snapshot, sent);
+      if (isSupersededSave(error)) {
+        // The server already has everything in this snapshot.
+        if (unchanged) removeById(userId, sentId);
+        return { flushed, error: null };
+      }
+      if (unchanged) recordFailure(userId, sentId, message, error instanceof WorkoutConflictError);
       return { flushed, error: message };
     }
     const after = readQueue(userId).find((item) => item.id === sentId);
@@ -260,11 +314,12 @@ export async function saveWorkoutAheadOfQueue(
  * A successful attempt removes only the snapshot it sent. A newer snapshot
  * queued during the save stays and is written before this flush returns,
  * unless the save fails. Failures stay queued. Mismatched userIds are
- * quarantined instead of replayed.
+ * quarantined instead of replayed. `skipDate` stays queued untouched.
  */
 export async function flushWorkoutSaveQueue(
   userId: string,
   save: (snapshot: WorkoutState) => Promise<void>,
+  skipDate?: string,
 ): Promise<{ flushed: number; remaining: number; lastError: string | null }> {
   const queue = readQueue(userId);
   if (queue.length === 0) return { flushed: 0, remaining: 0, lastError: null };
@@ -281,7 +336,7 @@ export async function flushWorkoutSaveQueue(
 
   for (const item of owned) {
     const date = item.snapshot.date;
-    if (seenDates.has(date)) continue;
+    if (date === skipDate || seenDates.has(date)) continue;
     seenDates.add(date);
     const result = await withWriteLock(dateLockKey(userId, date), () =>
       flushDateWhileLocked(userId, date, save),
@@ -323,8 +378,16 @@ export async function saveWorkoutWithOfflineQueue(
       const replacedDuringFlight =
         after != null &&
         (after.id !== before?.id || !before || !sameSnapshot(after.snapshot, before.snapshot));
-      if (!replacedDuringFlight) {
-        enqueueWorkoutSave(userId, snapshot, errorText(error, 'Workout save failed'));
+      if (!replacedDuringFlight && isSupersededSave(error)) {
+        // Nothing here that the server lacks: replaying it later is pointless.
+        dequeueWorkoutSave(userId, snapshot.date);
+      } else if (!replacedDuringFlight) {
+        enqueueWorkoutSave(
+          userId,
+          snapshot,
+          errorText(error, 'Workout save failed'),
+          error instanceof WorkoutConflictError ? (before?.choiceId ?? newSessionId()) : undefined,
+        );
       }
       throw error;
     }

@@ -14,6 +14,7 @@ const EXACT_USER_PREFIXES = [
   'fac-supplement-offline-queue-v1:',
   'fac-meal-favorites-v1:',
   'fac-workout-draft-v1:',
+  'fac-workout-sync-v1:',
   'fac-reminder-prefs-v1:',
   'fac-profile-complete-v1:',
 ] as const;

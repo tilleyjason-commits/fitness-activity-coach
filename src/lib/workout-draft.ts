@@ -87,6 +87,19 @@ export function persistWorkoutDraft(
   }
 }
 
+/**
+ * Store a copy taken from the server as the draft. The old draft goes first,
+ * so a failed write cannot leave it behind to be mistaken for newer edits.
+ */
+export function replaceWorkoutDraft(userId: string, workout: WorkoutState): void {
+  try {
+    localStorage.removeItem(workoutDraftKey(userId));
+  } catch {
+    // Storage blocked: nothing was stored either.
+  }
+  persistWorkoutDraft(userId, workout);
+}
+
 export function readWorkoutDraft(userId: string, date: string): WorkoutState | null {
   try {
     const raw = localStorage.getItem(workoutDraftKey(userId));
@@ -153,29 +166,4 @@ export function clearWorkoutDraft(userId: string): void {
   } catch {
     // Ignore storage failures on cleanup.
   }
-}
-
-function workoutHasItems(workout: WorkoutState | null): boolean {
-  return Boolean(workout && (workout.exercises.length > 0 || workout.cardioExercises.length > 0));
-}
-
-/**
- * Pick the in-progress workout to show after a remount.
- *
- * A leftover draft after an explicit finish must not resurrect a completed
- * session. An empty "started blank" draft must not hide a cloud workout or
- * block first-load routine seeding.
- */
-export function chooseWorkoutToRestore(input: {
-  cloud: WorkoutState | null;
-  draft: WorkoutState | null;
-  completedToday: boolean;
-}): WorkoutState | null {
-  const { cloud, draft, completedToday } = input;
-  // In-progress local edits always win, including a second session started
-  // after today's completed workout but before the cloud catch-up save.
-  if (workoutHasItems(draft)) return draft;
-  if (completedToday && !cloud) return null;
-  if (cloud) return cloud;
-  return draft;
 }

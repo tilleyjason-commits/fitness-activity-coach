@@ -40,7 +40,7 @@ const SESSION_ERROR_PATTERN =
   /no active session|does not match the expected owner|expected owner is required|session has expired|jwt expired|not signed in|sign in again/i;
 
 const TECHNICAL_ERROR_PATTERN =
-  /\((?:save_meal|delete_meal|set_supplement_taken|save_workout|save_routine|replace_exercise_logs|delete_own_account)\)|typeerror:|aborterror:|pgrst\d*|relation\s+"|permission denied|row-level security|storage tables|duplicate key|violates\s+|not owned by caller|syntax error|current transaction is aborted|failed to fetch|network\s?error|load failed|err_internet/i;
+  /\((?:save_meal|delete_meal|set_supplement_taken|save_workout|sync_workout|save_routine|replace_exercise_logs|delete_own_account)\)|typeerror:|aborterror:|pgrst\d*|relation\s+"|permission denied|row-level security|storage tables|duplicate key|violates\s+|not owned by caller|syntax error|current transaction is aborted|failed to fetch|network\s?error|load failed|err_internet/i;
 
 function extractRawMessage(error: unknown): string {
   if (typeof error === 'string') return error;

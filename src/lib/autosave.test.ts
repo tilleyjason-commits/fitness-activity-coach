@@ -184,6 +184,53 @@ describe('createAutosaveController', () => {
     expect(controller.getState().status).toBe('error');
   });
 
+  it('reset() during a save drops its outcome and its snapshot', async () => {
+    const controller = makeController();
+    controller.schedule('v1');
+    vi.advanceTimersByTime(100);
+    controller.reset();
+    expect(controller.getState().status).toBe('idle');
+    saves[0].d.reject(new Error('refused'));
+    await drainMicrotasks();
+    expect(controller.getState().status).toBe('idle');
+    controller.retry();
+    expect(saves).toHaveLength(1);
+
+    // Edits made after the reset are still saved, once the old save settles.
+    controller.schedule('v2');
+    vi.advanceTimersByTime(100);
+    expect(saves.map((item) => item.snapshot)).toEqual(['v1', 'v2']);
+    saves[1].d.resolve();
+    await drainMicrotasks();
+
+    // Also when the new edit arrives before the old save has settled.
+    controller.schedule('v3');
+    vi.advanceTimersByTime(100);
+    controller.reset();
+    controller.schedule('v4');
+    vi.advanceTimersByTime(100);
+    saves[2].d.resolve();
+    await drainMicrotasks();
+    expect(saves.map((item) => item.snapshot)).toEqual(['v1', 'v2', 'v3', 'v4']);
+    expect(controller.getState().status).toBe('saving');
+  });
+
+  it('reset() rejects a waiting flush and never leaves a later one hanging', async () => {
+    const controller = makeController();
+    controller.schedule('v1');
+    const early = vi.fn();
+    void controller.flush().catch(early);
+    controller.reset();
+    await drainMicrotasks();
+    expect(early).toHaveBeenCalled();
+
+    const late = vi.fn();
+    void controller.flush().then(late);
+    saves[0].d.resolve();
+    await drainMicrotasks();
+    expect(late).toHaveBeenCalled();
+  });
+
   it('dispose() cancels pending work and mutes late completions', async () => {
     const controller = makeController();
     controller.schedule('v1');

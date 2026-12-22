@@ -30,6 +30,8 @@ export interface AutosaveController<T> {
   flush(): Promise<void>;
   /** Re-attempt the last failed snapshot (no-op unless in the error state). */
   retry(): void;
+  /** Forget pending and failed snapshots, e.g. once another copy was chosen. */
+  reset(): void;
   getState(): AutosaveState;
   subscribe(listener: (state: AutosaveState) => void): () => void;
   /** Cancel pending work and mute late completions (component unmount). */
@@ -46,6 +48,8 @@ export function createAutosaveController<T>(
   let lastFailed: { snapshot: T } | null = null;
   let inFlight = false;
   let disposed = false;
+  // Raised by reset(): a save started before it no longer speaks for the state.
+  let generation = 0;
   let timerId: ReturnType<typeof setTimeout> | null = null;
   let state: AutosaveState = { status: 'idle', error: null };
   const listeners = new Set<(s: AutosaveState) => void>();
@@ -83,11 +87,19 @@ export function createAutosaveController<T>(
     const { snapshot } = pending;
     pending = null;
     inFlight = true;
+    const startedIn = generation;
+    const settledAfterReset = () => {
+      if (startedIn === generation) return false;
+      if (!pending) settleDrain();
+      else if (timerId === null) startSave();
+      return true;
+    };
     setState({ status: 'saving', error: null });
     save(snapshot).then(
       () => {
         if (disposed) return;
         inFlight = false;
+        if (settledAfterReset()) return;
         lastFailed = null;
         if (pending) {
           // Newer edits arrived while saving: this completion is stale, so it
@@ -101,6 +113,7 @@ export function createAutosaveController<T>(
       (e: unknown) => {
         if (disposed) return;
         inFlight = false;
+        if (settledAfterReset()) return;
         if (pending) {
           // A newer snapshot supersedes the failed one.
           startSave();
@@ -153,6 +166,19 @@ export function createAutosaveController<T>(
         lastFailed = null;
         startSave();
       }
+    },
+    reset() {
+      if (disposed) return;
+      generation += 1;
+      clearTimer();
+      pending = null;
+      lastFailed = null;
+      setState({ status: 'idle', error: null });
+      const waiters = drainWaiters;
+      drainWaiters = [];
+      // Their snapshot was dropped, which is not the same as saved.
+      const dropped = new Error('This change was replaced before it could be saved');
+      waiters.forEach((w) => w.reject(dropped));
     },
     getState: () => state,
     subscribe(listener) {

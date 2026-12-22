@@ -5,6 +5,17 @@ import {
   mapRoutineRowsToWeeklyRoutines,
   mapWorkoutToHistoryEntry,
 } from './workout-mappers';
+import {
+  getDeviceId,
+  getSyncBase,
+  hasWorkMissingFrom,
+  setSyncBase,
+  withSessionId,
+  workoutContentHash,
+  WorkoutConflictError,
+  type CloudWorkout,
+  type ConflictKind,
+} from './workout-sync';
 import type {
   DailyRoutine,
   WeeklyRoutines,
@@ -22,25 +33,13 @@ import type {
  */
 
 const WORKOUT_COLUMNS = 'id, user_id, workout_date, status, started_at, created_at, updated_at';
+const SYNC_COLUMNS = `${WORKOUT_COLUMNS}, version, last_writer, auto_seeded`;
 const EXERCISE_COLUMNS =
   'id, workout_id, exercise_id, exercise_name, muscle_group, target_sets, target_reps, target_weight, sort_order, log_type, notes, rest_seconds, superset_group';
 const SET_COLUMNS =
   'id, workout_exercise_id, set_number, reps, weight, rir, completed, completed_at, set_type, duration_seconds';
 const CARDIO_COLUMNS =
   'id, workout_id, equipment_id, equipment_name, equipment_category, duration_minutes, distance_miles, sort_order';
-
-async function getActiveWorkoutRow(userId: string, date: string): Promise<WorkoutRow | null> {
-  const { data, error } = await supabase
-    .from('workouts')
-    .select(WORKOUT_COLUMNS)
-    .eq('user_id', userId)
-    .eq('workout_date', date)
-    .eq('status', 'active')
-    .order('created_at', { ascending: false })
-    .limit(1);
-  if (error) throw new Error(error.message);
-  return ((data ?? []) as WorkoutRow[])[0] ?? null;
-}
 
 async function loadWorkoutChildren(workoutIds: string[]): Promise<{
   exercises: WorkoutExerciseRow[];
@@ -79,12 +78,68 @@ async function loadWorkoutChildren(workoutIds: string[]): Promise<{
   return { exercises, sets, cardio: (cardioData ?? []) as WorkoutCardioRow[] };
 }
 
+interface NestedWorkoutRow extends WorkoutRow {
+  workout_exercises: (WorkoutExerciseRow & { workout_sets: WorkoutSetRow[] })[];
+  workout_cardio: WorkoutCardioRow[];
+}
+
+/**
+ * Read in one request: a save replaces every child row, so separate requests
+ * could pair one version's exercises with another version's (missing) sets.
+ */
+function selectWholeWorkout(userId: string) {
+  return supabase
+    .from('workouts')
+    .select(
+      `${SYNC_COLUMNS}, workout_exercises(${EXERCISE_COLUMNS}, workout_sets(${SET_COLUMNS})), workout_cardio(${CARDIO_COLUMNS})`,
+    )
+    .eq('user_id', userId);
+}
+
+function mapNestedWorkout(row: NestedWorkoutRow): CloudWorkout {
+  const exercises = [...row.workout_exercises].sort((a, b) => a.sort_order - b.sort_order);
+  return {
+    ...mapActiveWorkoutToState({
+      workout: row,
+      exercises,
+      sets: exercises.flatMap((exercise) => exercise.workout_sets),
+      cardio: row.workout_cardio,
+    }),
+    sessionId: row.id,
+    ...(row.auto_seeded ? { autoSeeded: true } : {}),
+    cloud: {
+      version: row.version ?? 1,
+      lastWriter: row.last_writer ?? null,
+      status: row.status,
+      updatedAt: row.updated_at,
+    },
+  };
+}
+
 /** Today's (or any date's) active workout, or null when none has been started. */
-export async function getActiveWorkout(userId: string, date: string): Promise<WorkoutState | null> {
-  const workout = await getActiveWorkoutRow(userId, date);
-  if (!workout) return null;
-  const children = await loadWorkoutChildren([workout.id]);
-  return mapActiveWorkoutToState({ workout, ...children });
+export async function getActiveWorkout(userId: string, date: string): Promise<CloudWorkout | null> {
+  const { data, error } = await selectWholeWorkout(userId)
+    .eq('workout_date', date)
+    .eq('status', 'active')
+    .order('created_at', { ascending: false })
+    .limit(1);
+  if (error) throw new Error(error.message);
+  const row = ((data ?? []) as unknown as NestedWorkoutRow[])[0];
+  return row ? mapNestedWorkout(row) : null;
+}
+
+/** One workout by id, whether it is active or completed. Null when it is gone. */
+export async function getWorkoutSession(
+  userId: string,
+  sessionId: string,
+  accessToken?: string,
+): Promise<CloudWorkout | null> {
+  let query = selectWholeWorkout(userId).eq('id', sessionId).limit(1);
+  if (accessToken) query = query.setHeader('Authorization', `Bearer ${accessToken}`);
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  const row = ((data ?? []) as unknown as NestedWorkoutRow[])[0];
+  return row ? mapNestedWorkout(row) : null;
 }
 
 /** Completed workouts, newest first. */
@@ -113,62 +168,176 @@ export async function getWorkoutHistory(userId: string): Promise<WorkoutHistoryE
   });
 }
 
+export interface SessionFinish {
+  startedAt?: string | null;
+  restSeconds?: number | null;
+  exertion?: number | null;
+  note?: string | null;
+}
+
+interface SyncOutcome {
+  outcome: 'saved' | ConflictKind;
+  version?: number;
+  session_id?: string;
+}
+
+function workoutPayload(workout: WorkoutState) {
+  return {
+    p_workout_date: workout.date,
+    p_exercises: workout.exercises.map((we) => {
+      const row: Record<string, unknown> = {
+        exercise_id: we.exercise.id,
+        exercise_name: we.exercise.name,
+        muscle_group: we.exercise.muscleGroup,
+        target_sets: we.targetSets,
+        target_reps: we.targetReps,
+        target_weight: we.targetWeight,
+        sets: we.sets.map((set, setIdx) => {
+          const setRow: Record<string, unknown> = {
+            set_number: setIdx + 1,
+            reps: set.reps,
+            weight: set.weight,
+            rir: set.rir,
+            completed: set.completed,
+          };
+          if (set.setType) setRow.set_type = set.setType;
+          if (set.durationSeconds != null) setRow.duration_seconds = set.durationSeconds;
+          return setRow;
+        }),
+      };
+      if (we.logType) row.log_type = we.logType;
+      if (we.notes) row.notes = we.notes;
+      if (we.restSeconds != null) row.rest_seconds = we.restSeconds;
+      if (we.supersetGroup != null) row.superset_group = we.supersetGroup;
+      return row;
+    }),
+    p_cardio: workout.cardioExercises.map((ce) => ({
+      equipment_id: ce.equipment.id,
+      equipment_name: ce.equipment.name,
+      equipment_category: ce.equipment.category,
+      duration_minutes: ce.durationMinutes,
+      distance_miles: ce.distanceMiles,
+    })),
+    p_auto_seeded: workout.autoSeeded === true,
+  };
+}
+
+const MAX_SYNC_ATTEMPTS = 3;
+
 /**
- * Persist the full active-workout state through the transactional save_workout
- * RPC. Migration 024 is the effective writer and still derives ownership from
- * auth.uid() on the bearer token — this client does not send a user id.
+ * Write one workout through the transactional sync_workout RPC (migration 029).
+ * The server refuses a save built on an outdated version, never changes a
+ * completed workout, and derives ownership from auth.uid() on the bearer token
+ * — this client does not send a user id.
  *
  * `expectedOwnerId` is the account that initiated the snapshot. The current
  * Supabase session is read for this request only. A missing or different
  * session fails closed before any RPC. The captured access token is pinned on
- * this RPC builder with setHeader so a later shared-client session cannot
+ * each RPC builder with setHeader so a later shared-client session cannot
  * replace it. There is deliberately NO client-side delete-then-insert fallback.
+ *
+ * A refusal is settled here when only one side really changed. Otherwise it
+ * throws WorkoutConflictError and nothing has been written.
  */
-export async function saveWorkoutState(expectedOwnerId: string, workout: WorkoutState): Promise<void> {
+async function syncWorkout(
+  expectedOwnerId: string,
+  snapshot: WorkoutState,
+  finish: SessionFinish | null,
+  replaces?: CloudWorkout,
+): Promise<void> {
   if (!expectedOwnerId) {
     throw new Error('Workout save refused: expected owner is required');
   }
+  const workout = withSessionId(snapshot);
+  const sessionId = workout.sessionId as string;
+  // Read before anything is awaited: if the user switches to another copy in
+  // the meantime, this older snapshot must not inherit that copy's version.
+  // `replaces` is not remembered until the save succeeds, so a failed or
+  // abandoned replacement asks again.
+  let base = replaces?.cloud
+    ? { version: replaces.cloud.version, hash: workoutContentHash(replaces) }
+    : getSyncBase(expectedOwnerId, sessionId);
   const accessToken = await accessTokenForOwner(expectedOwnerId);
-  const { error } = await supabase
-    .rpc('save_workout', {
-      p_workout_date: workout.date,
-      p_exercises: workout.exercises.map((we) => {
-        const row: Record<string, unknown> = {
-          exercise_id: we.exercise.id,
-          exercise_name: we.exercise.name,
-          muscle_group: we.exercise.muscleGroup,
-          target_sets: we.targetSets,
-          target_reps: we.targetReps,
-          target_weight: we.targetWeight,
-          sets: we.sets.map((set, setIdx) => {
-            const setRow: Record<string, unknown> = {
-              set_number: setIdx + 1,
-              reps: set.reps,
-              weight: set.weight,
-              rir: set.rir,
-              completed: set.completed,
-            };
-            if (set.setType) setRow.set_type = set.setType;
-            if (set.durationSeconds != null) setRow.duration_seconds = set.durationSeconds;
-            return setRow;
-          }),
-        };
-        if (we.logType) row.log_type = we.logType;
-        if (we.notes) row.notes = we.notes;
-        if (we.restSeconds != null) row.rest_seconds = we.restSeconds;
-        if (we.supersetGroup != null) row.superset_group = we.supersetGroup;
-        return row;
-      }),
-      p_cardio: workout.cardioExercises.map((ce) => ({
-        equipment_id: ce.equipment.id,
-        equipment_name: ce.equipment.name,
-        equipment_category: ce.equipment.category,
-        duration_minutes: ce.durationMinutes,
-        distance_miles: ce.distanceMiles,
-      })),
-    })
-    .setHeader('Authorization', `Bearer ${accessToken}`);
-  if (error) throw new Error(`Workout save failed (save_workout): ${error.message}`);
+  const localHash = workoutContentHash(workout);
+  const payload = workoutPayload(workout);
+
+  for (let attempt = 0; attempt < MAX_SYNC_ATTEMPTS; attempt += 1) {
+    const { data, error } = await supabase
+      .rpc('sync_workout', {
+        ...payload,
+        p_session_id: sessionId,
+        p_base_version: base?.version ?? null,
+        p_writer: getDeviceId(),
+        p_finish: finish && {
+          started_at: finish.startedAt ?? null,
+          rest_seconds: finish.restSeconds ?? null,
+          exertion: finish.exertion ?? null,
+          session_note: finish.note ?? null,
+        },
+      })
+      .setHeader('Authorization', `Bearer ${accessToken}`);
+    if (error) throw new Error(`Workout save failed (sync_workout): ${error.message}`);
+
+    const result = data as SyncOutcome | null;
+    if (result?.outcome === 'saved') {
+      setSyncBase(expectedOwnerId, sessionId, { version: result.version ?? 1, hash: localHash });
+      return;
+    }
+    if (!result?.outcome) throw new Error('Workout save failed (sync_workout): unexpected reply');
+
+    const kind = result.outcome;
+    const remote = result.session_id ? await getWorkoutSession(expectedOwnerId, result.session_id, accessToken) : null;
+    const refuse = (resolution: 'ask' | 'take-remote') =>
+      new WorkoutConflictError({ kind, local: workout, remote }, resolution);
+    const clean = workout.autoSeeded === true || (base !== null && base.hash === localHash);
+
+    if (kind === 'gone') throw refuse(clean ? 'take-remote' : 'ask');
+    if (kind === 'finished') {
+      const nothingNew = workout.autoSeeded === true || !hasWorkMissingFrom(workout, remote);
+      throw refuse(nothingNew ? 'take-remote' : 'ask');
+    }
+    // It was finished or replaced between the refusal and this read: ask again.
+    if (!remote?.cloud || remote.cloud.status !== 'active') continue;
+    if (remote.sessionId === sessionId) {
+      const remoteHash = workoutContentHash(remote);
+      if (remoteHash === localHash || (base && remoteHash === base.hash)) {
+        // The other device re-saved content this one already knows.
+        base = { version: remote.cloud.version, hash: remoteHash };
+        const settled = remoteHash === localHash && !finish;
+        if (settled || !replaces) setSyncBase(expectedOwnerId, sessionId, base);
+        if (settled) return;
+        continue;
+      }
+    }
+    throw refuse(clean ? 'take-remote' : 'ask');
+  }
+  throw new Error('Workout save failed (sync_workout): the workout kept changing');
+}
+
+/**
+ * Persist the full active-workout state. See syncWorkout for the guarantees.
+ * `replaces` is the server copy the user agreed to overwrite.
+ */
+export async function saveWorkoutState(
+  expectedOwnerId: string,
+  workout: WorkoutState,
+  replaces?: CloudWorkout,
+): Promise<void> {
+  await syncWorkout(expectedOwnerId, workout, null, replaces);
+}
+
+/**
+ * Save the final contents and mark the workout completed in one transaction;
+ * the DB trigger (migration 006) summarizes it. A workout that is already
+ * completed throws a WorkoutConflictError of kind 'finished'.
+ */
+export async function completeWorkout(
+  expectedOwnerId: string,
+  workout: WorkoutState,
+  session: SessionFinish = {},
+  replaces?: CloudWorkout,
+): Promise<void> {
+  await syncWorkout(expectedOwnerId, workout, session, replaces);
 }
 
 async function accessTokenForOwner(expectedOwnerId: string): Promise<string> {
@@ -201,36 +370,6 @@ export async function hasCompletedWorkout(userId: string, date: string): Promise
     .eq('status', 'completed');
   if (error) throw new Error(error.message);
   return (count ?? 0) > 0;
-}
-
-export interface SessionFinish {
-  startedAt?: string | null;
-  restSeconds?: number | null;
-  exertion?: number | null;
-  note?: string | null;
-}
-
-/** Mark the date's active workout completed; the DB trigger (migration 006) summarizes it. */
-export async function completeWorkout(
-  userId: string,
-  date: string,
-  session?: SessionFinish,
-): Promise<void> {
-  const { error } = await supabase
-    .from('workouts')
-    .update({
-      status: 'completed',
-      updated_at: new Date().toISOString(),
-      ...(session?.startedAt ? { started_at: session.startedAt } : {}),
-      ...(session ? { finished_at: new Date().toISOString() } : {}),
-      ...(session?.restSeconds != null ? { rest_seconds: session.restSeconds } : {}),
-      ...(session?.exertion != null ? { exertion: session.exertion } : {}),
-      ...(session?.note ? { session_note: session.note } : {}),
-    })
-    .eq('user_id', userId)
-    .eq('workout_date', date)
-    .eq('status', 'active');
-  if (error) throw new Error(error.message);
 }
 
 /* ------------------------------------------------------------------ */

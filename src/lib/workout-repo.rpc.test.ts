@@ -3,7 +3,7 @@ import type { DailyRoutine, WorkoutState } from '~/lib/types';
 
 /**
  * Replacement writes (workout + routine aggregates) must go through the
- * transactional RPCs from migration 011. The client:
+ * transactional RPCs (migrations 011 and 029). The client:
  *   - sends no user id (the RPC derives ownership from auth.uid()),
  *   - performs NO client-side delete-then-insert (no destructive fallback),
  *   - surfaces RPC failures as visible, retryable errors.
@@ -84,14 +84,14 @@ const ROUTINE: DailyRoutine = {
   ],
 };
 
-describe('saveWorkoutState via save_workout RPC', () => {
+describe('saveWorkoutState via sync_workout RPC', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     getSessionMock.mockResolvedValue({
       data: { session: { user: { id: 'owner-a' }, access_token: 'synthetic-access-token' } },
       error: null,
     });
-    rpcMock.mockImplementation(() => rpcResult({ data: 'workout-uuid', error: null }));
+    rpcMock.mockImplementation(() => rpcResult({ data: { outcome: 'saved', version: 1 }, error: null }));
   });
 
   it('maps the workout state onto the RPC payload without any client-supplied user id', async () => {
@@ -100,7 +100,7 @@ describe('saveWorkoutState via save_workout RPC', () => {
 
     expect(rpcMock).toHaveBeenCalledTimes(1);
     const [fn, payload] = rpcMock.mock.calls[0] as [string, Record<string, unknown>];
-    expect(fn).toBe('save_workout');
+    expect(fn).toBe('sync_workout');
     expect(payload.p_workout_date).toBe('2026-07-20');
 
     const exercises = payload.p_exercises as Record<string, unknown>[];
@@ -135,7 +135,7 @@ describe('saveWorkoutState via save_workout RPC', () => {
     expect(fromMock).not.toHaveBeenCalled();
   });
 
-  it('strips local-only startedAt and cardio completed fields from the save_workout RPC payload', async () => {
+  it('strips local-only startedAt and cardio completed fields from the sync_workout RPC payload', async () => {
     const { saveWorkoutState } = await import('~/lib/workout-repo');
     await saveWorkoutState('owner-a', {
       ...WORKOUT,
@@ -155,12 +155,47 @@ describe('saveWorkoutState via save_workout RPC', () => {
     rpcMock.mockImplementation(() =>
       rpcResult({
         data: null,
-        error: { message: 'function save_workout() does not exist' },
+        error: { message: 'function sync_workout() does not exist' },
       }),
     );
 
-    await expect(saveWorkoutState('owner-a', WORKOUT)).rejects.toThrow(/save_workout/);
+    await expect(saveWorkoutState('owner-a', WORKOUT)).rejects.toThrow(/sync_workout/);
     expect(fromMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('replacing a server copy', () => {
+  it('does not remember the replaced version until the save succeeds', async () => {
+    const { saveWorkoutState } = await import('~/lib/workout-repo');
+    const { getSyncBase } = await import('~/lib/workout-sync');
+    vi.clearAllMocks();
+    localStorage.clear();
+    getSessionMock.mockResolvedValue({
+      data: { session: { user: { id: 'owner-r' }, access_token: 'synthetic-access-token' } },
+      error: null,
+    });
+    // The same content was re-saved elsewhere, so only the version moved on.
+    const row = {
+      id: 's-r', user_id: 'owner-r', workout_date: '2026-07-20', status: 'active', created_at: 'x', updated_at: 'x',
+      version: 3, last_writer: 'other', auto_seeded: false, workout_exercises: [], workout_cardio: [],
+    };
+    const query: Record<string, unknown> = {
+      then: (ok: (value: unknown) => unknown) => Promise.resolve({ data: [row], error: null }).then(ok),
+    };
+    for (const method of ['select', 'eq', 'limit', 'setHeader']) query[method] = () => query;
+    fromMock.mockReturnValue(query);
+    rpcMock
+      .mockImplementationOnce(() => rpcResult({ data: { outcome: 'conflict', version: 3, session_id: 's-r' }, error: null }))
+      .mockImplementationOnce(() => rpcResult({ data: null, error: { message: 'Failed to fetch' } }));
+
+    const remote = {
+      date: '2026-07-20', exercises: [], cardioExercises: [], sessionId: 's-r',
+      cloud: { version: 2, lastWriter: 'other', status: 'active' as const, updatedAt: 'x' },
+    };
+    await expect(saveWorkoutState('owner-r', { ...WORKOUT, sessionId: 's-r' }, remote)).rejects.toThrow(/fetch/);
+    const versions = rpcMock.mock.calls.map((call) => (call[1] as { p_base_version: number }).p_base_version);
+    expect(versions).toEqual([2, 3]);
+    expect(getSyncBase('owner-r', 's-r')).toBeNull();
   });
 });
 
