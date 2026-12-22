@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { format, subDays } from 'date-fns';
 import { Loader2 } from 'lucide-react';
@@ -107,7 +107,7 @@ function PlansEditor() {
   const [savedPlan, setSavedPlan] = useState<TrainingPlan>(plan);
   // For a save that is confirmed later: it must include the newest edits.
   const planRef = useRef(plan);
-  useEffect(() => {
+  useLayoutEffect(() => {
     planRef.current = plan;
   }, [plan]);
   const [week, setWeek] = useState(1);

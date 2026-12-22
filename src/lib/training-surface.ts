@@ -293,7 +293,8 @@ function progressSets(
       return { reps: set.reps === null ? null : reps(set.reps), weight: step(base) };
     });
 
-  if (pairs.some(({ reps, done }) => done.reps <= reps - 2)) {
+  // Fewer reps at more than the planned weight is not a miss.
+  if (pairs.some(({ reps, weight, done }) => done.reps <= reps - 2 && !(weight > 0 && done.weight > weight))) {
     if (avgRir > 1) return null;
     return {
       targets: loadStep((base) => roundToFive(base * 0.9)),

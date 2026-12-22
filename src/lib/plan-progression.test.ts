@@ -151,6 +151,12 @@ describe('previewNextWeek', () => {
     expect(previewNextWeek([item], 1, [session(MONDAY, [[done, 225, 3]])]).changes).toEqual([]);
   });
 
+  it('does not deload when fewer reps came from lifting heavier than planned', () => {
+    const planned = day([exercise([[8, 185]])]);
+    expect(previewNextWeek([planned], 1, [session(MONDAY, [[6, 205, 1]])]).changes).toEqual([]);
+    expect(previewNextWeek([planned], 1, [session(MONDAY, [[6, 185, 1]])]).changes[0].to).toBe('1 × 8 @ 165 lb');
+  });
+
   it('looks past a newer session with only warm-ups', () => {
     const planned = day([exercise([[8, 100]])]);
     // Same weekday, so only the warm-up rule can tell the two apart.
