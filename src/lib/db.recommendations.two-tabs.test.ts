@@ -32,6 +32,10 @@ vi.mock('~/lib/supabase', () => ({
           filters.push((row) => row[column] === value);
           return builder;
         },
+        not: (column: keyof Row, _operator: 'is', value: unknown) => {
+          filters.push((row) => row[column] !== value);
+          return builder;
+        },
         update: (patch: Partial<Row>) => {
           run = () => {
             const hook = table.beforeUpdate;
@@ -119,7 +123,7 @@ describe('another tab saves the same advice first', () => {
     table.insertError = { message: 'duplicate key value', code: '23505' };
     const { syncRecommendations } = await import('~/lib/db');
     await expect(syncRecommendations('user-1', DAY, [fail('a')])).rejects.toThrow('duplicate key value');
-    expect(table.inserts).toBeLessThanOrEqual(4);
+    expect(table.inserts).toBe(4);
   });
 
   it('does not undo a dismissal made while an old result is resurfacing', async () => {
@@ -129,6 +133,30 @@ describe('another tab saves the same advice first', () => {
     const { syncRecommendations } = await import('~/lib/db');
     expect(await syncRecommendations('user-1', DAY, [fail('a')])).toEqual([]);
     expect(rows()[0]).toMatchObject({ passed: false, dismissed: true });
+  });
+
+  it('does not make a resolved row look dismissed when its text changes', async () => {
+    table.rows.push(row('a', { message: 'old text' }));
+    // After this tab read the row, the other one saw the rule pass.
+    table.beforeUpdate = () => Object.assign(rows()[0], { passed: true, dismissed: true });
+    const { syncRecommendations } = await import('~/lib/db');
+    await syncRecommendations('user-1', DAY, [fail('a')]);
+    expect(rows()[0]).toMatchObject({ passed: true, dismissed: true });
+    // So a later failure shows again.
+    expect(await syncRecommendations('user-1', DAY, [fail('a')])).toHaveLength(1);
+  });
+
+  it('still updates the text of a warning that holds', async () => {
+    table.rows.push(row('a', { message: 'old text' }));
+    const { syncRecommendations } = await import('~/lib/db');
+    expect(await syncRecommendations('user-1', DAY, [fail('a')])).toMatchObject([{ message: 'missed' }]);
+  });
+
+  it('resolves a row whose flags are empty when the rule stops applying', async () => {
+    table.rows.push(row('a', { passed: null as never, dismissed: null as never }));
+    const { syncRecommendations } = await import('~/lib/db');
+    await syncRecommendations('user-1', DAY, [{ ...fail('a'), status: 'skipped', skipReason: 'not_opted_in' }]);
+    expect(rows()[0]).toMatchObject({ passed: true, dismissed: true });
   });
 
   it('does not turn a dismissal into a resolved row when the rule stops applying', async () => {

@@ -346,11 +346,13 @@ async function runSyncRecommendations(
         // failures (passed=false, dismissed=true) are left untouched.
         const patch: Partial<Recommendation> = { passed: false, message: result.message };
         if (current.passed) patch.dismissed = false;
-        let update = supabase.from('recommendations').update(patch).eq('id', current.id);
-        // Only while still resolved: another tab may have resurfaced it, and the
-        // user dismissed it there, since it was read.
-        if (current.passed) update = update.eq('passed', true);
-        const { error } = await update;
+        const update = supabase.from('recommendations').update(patch).eq('id', current.id);
+        // Only while it is still as it was read. Another tab may have resurfaced
+        // it for the user to dismiss, or resolved it; setting only passed=false
+        // on a resolved row would look like a manual dismissal.
+        const { error } = await (current.passed
+          ? update.eq('passed', true)
+          : update.not('passed', 'is', true));
         if (error) throw new Error(error.message);
       }
     } else if (result.status === 'pass') {
@@ -374,7 +376,7 @@ async function runSyncRecommendations(
           .from('recommendations')
           .update({ passed: true, dismissed: true })
           .eq('id', row.id)
-          .eq('dismissed', false);
+          .not('dismissed', 'is', true);
         if (error) throw new Error(error.message);
       }
     }

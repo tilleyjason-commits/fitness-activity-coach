@@ -241,6 +241,50 @@ describe('Home', () => {
     consoleError.mockRestore();
   });
 
+  it('keeps a card whose dismissal failed in its place, ahead of an equal one', async () => {
+    today.log = log(TUE, { daily_calories: 5000 });
+    setWeek([]);
+    db.syncRecommendations.mockResolvedValue([
+      stored('calories_daily_range', 'First card'),
+      stored('sleep_quality_score', 'Second card'),
+    ].map((rec) => ({ ...rec, id: `rec-${rec.message}`, rule_id: 'calories_daily_range' })));
+    let refuse = (_error: Error) => {};
+    db.dismissRecommendation.mockReturnValueOnce(new Promise((_resolve, reject) => { refuse = reject; }));
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const user = userEvent.setup();
+    show(<Dashboard />);
+    await screen.findByText('First card');
+    await user.click(screen.getByRole('button', { name: /dismiss recommendation/i }));
+    expect(await screen.findByText('Second card')).toBeInTheDocument();
+    refuse(new Error('offline'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not dismiss/i);
+    expect(screen.getByText('First card')).toBeInTheDocument();
+    expect(screen.queryByText('Second card')).not.toBeInTheDocument();
+    consoleError.mockRestore();
+  });
+
+  it('does not bring back a card that was resolved while its dismissal failed', async () => {
+    today.log = log(TUE, { daily_calories: 5000 });
+    setWeek([]);
+    db.syncRecommendations.mockResolvedValueOnce([stored('calories_daily_range', 'Calories at 5000')]).mockResolvedValue([]);
+    let refuse = (_error: Error) => {};
+    db.dismissRecommendation.mockReturnValueOnce(new Promise((_resolve, reject) => { refuse = reject; }));
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const user = userEvent.setup();
+    const view = show(<Dashboard />);
+    await user.click(await screen.findByRole('button', { name: /dismiss recommendation/i }));
+    const syncs = db.syncRecommendations.mock.calls.length;
+    today.log = log(TUE, { daily_calories: 2280 });
+    view.rerender(<MemoryRouter><Dashboard /></MemoryRouter>);
+    await waitFor(() => expect(db.syncRecommendations.mock.calls.length).toBeGreaterThan(syncs));
+    refuse(new Error('offline'));
+    await waitFor(() => expect(consoleError).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText('Calories at 5000')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    consoleError.mockRestore();
+  });
+
   it('keeps a stored training warning as it is when the routine cannot be loaded', async () => {
     today.log = log(TUE, breakfast);
     setWeek([]);
