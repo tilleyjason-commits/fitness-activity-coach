@@ -10,7 +10,7 @@ const THIS_WEEK = '2026-12-15';
 
 type Lift = [weight: number, reps: number, rir?: number | null, setType?: 'working' | 'warmup'];
 
-function session(date: string, lifts: Record<string, Lift[]>, logType?: 'duration'): LoggedSession {
+function session(date: string, lifts: Record<string, Lift[]>, logType?: LoggedSession['exercises'][number]['logType']): LoggedSession {
   return {
     date,
     exercises: Object.entries(lifts).map(([id, sets]) => ({
@@ -42,6 +42,11 @@ describe('compareLifts', () => {
     ['fewer reps left in reserve by choice is not a drop', [[100, 10, 0]], [[100, 7, 3]], HELD],
     ['more reps at the same weight is never a drop', [[100, 10, 4]], [[100, 11, 0]], HELD],
     ['a clearly easy set says nothing about strength', [[100, 10, 1]], [[60, 10, 5]], SKIPPED],
+    ['an easy set is skipped when last week has no reserve logged', [[100, 10, null]], [[60, 10, 5]], SKIPPED],
+    ['an easy set is skipped beside one without reserve', [[100, 10, 1]], [[60, 10, 5], [50, 10, null]], SKIPPED],
+    ['an easy set does not hide a hard set that dropped', [[120, 10, 1]], [[100, 8, 1], [90, 10, 4]], WEAKER],
+    ['an easy set that matches last week shows strength', [[100, 10, 1]], [[100, 10, 4], [80, 8, 1]], HELD],
+    ['three reps in reserve is still a real set', [[100, 10, 0]], [[80, 10, 3]], WEAKER],
     ['without reserve on both sides only weight and reps count', [[100, 10, 3]], [[100, 9, null]], HELD],
     ['the best set counts, not the average', [[100, 10, 1]], [[100, 10, 1], [70, 8, 1]], HELD],
     ['a lighter back-off set last week does not hide a drop', [[100, 10, 1], [60, 10, 1]], [[100, 7, 1]], WEAKER],
@@ -64,16 +69,19 @@ describe('compareLifts', () => {
     expect(result).toEqual(HELD);
   });
 
-  it('ignores unfinished sets and timed exercises', () => {
-    const open = session(THIS_WEEK, { row: [[100, 5, 1]] });
-    open.exercises[0].sets[0].completed = false;
-    expect(compareLifts([session(LAST_WEEK, { row: [[100, 10, 1]] }), open], MONDAY)).toEqual(SKIPPED);
+  it.each(['reps', 'duration', 'reps_duration'] as const)('leaves out %s exercises, even with a stored weight', (logType) => {
     expect(
       compareLifts(
-        [session(LAST_WEEK, { carry: [[50, 10]] }, 'duration'), session(THIS_WEEK, { carry: [[50, 5]] }, 'duration')],
+        [session(LAST_WEEK, { dip: [[50, 10, 1]] }, logType), session(THIS_WEEK, { dip: [[50, 5, 1]] }, logType)],
         MONDAY,
       ),
     ).toEqual(SKIPPED);
+  });
+
+  it('ignores unfinished sets', () => {
+    const open = session(THIS_WEEK, { row: [[100, 5, 1]] });
+    open.exercises[0].sets[0].completed = false;
+    expect(compareLifts([session(LAST_WEEK, { row: [[100, 10, 1]] }), open], MONDAY)).toEqual(SKIPPED);
   });
 });
 

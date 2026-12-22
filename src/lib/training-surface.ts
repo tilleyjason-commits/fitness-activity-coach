@@ -151,7 +151,7 @@ const EASY_RIR = 4;
 function liftedSetsById(sessions: LoggedSession[]): Map<string, ScoredSet[]> {
   const byId = new Map<string, ScoredSet[]>();
   for (const { exercise, logType, sets } of sessions.flatMap((session) => session.exercises)) {
-    if (logType === 'duration' || logType === 'reps_duration') continue;
+    if ((logType ?? 'weight_reps') !== 'weight_reps') continue;
     const lifted = sets.filter(
       (set) => set.completed && set.setType !== 'warmup' && set.weight > 0 && set.reps > 0,
     );
@@ -177,20 +177,22 @@ export function compareLifts(sessions: LoggedSession[], weekStart: string): Lift
     // Epley on reps to failure. Unlike estimateE1rm it takes high-rep sets: this
     // only ranks sets of one lift and is never shown as a max.
     const score = (set: ScoredSet) => set.weight * (1 + (set.reps + (useRir ? (set.rir ?? 0) : 0)) / 30);
-    const best = (list: ScoredSet[]) => list.reduce((a, b) => (score(b) > score(a) ? b : a));
-    const last = best(lastSets);
-    const current = best(sets);
-    if (useRir && (current.rir ?? 0) >= EASY_RIR) continue;
-
-    result.compared += 1;
-    if (score(current) >= score(last) * WEAKER_BELOW) continue;
-    const matched = sets.some(
+    const last = lastSets.reduce((a, b) => (score(b) > score(a) ? b : a));
+    const held = sets.some(
       (set) =>
+        score(set) >= score(last) * WEAKER_BELOW ||
         (set.weight >= last.weight && set.reps >= last.reps) ||
         // Above 12 reps the formula overrates reps, so it cannot call more weight a drop.
         (set.weight > last.weight && last.reps > E1RM_REP_CAP),
     );
-    if (!matched) result.weaker += 1;
+    // An easy session shows no weakness. Beside easy sets, one without logged
+    // reserve proves nothing either; only a set known to be hard does.
+    const easy = sets.some((set) => set.rir != null && set.rir >= EASY_RIR);
+    const hard = sets.some((set) => set.rir != null && set.rir < EASY_RIR);
+    if (!held && easy && !hard) continue;
+
+    result.compared += 1;
+    if (!held) result.weaker += 1;
   }
   return result;
 }
