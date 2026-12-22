@@ -219,6 +219,9 @@ export function BodyProgress({
             <label htmlFor="measure-notes" className="label">Note</label>
             <input id="measure-notes" className="field" maxLength={200} value={notes} onChange={(e) => setNotes(e.target.value)} />
           </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Blank fields keep what you already saved for that date.
+          </p>
           {measureError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{measureError}</p>}
           {measureSaved && !measureError && <p role="status" className="text-sm text-emerald-700 dark:text-emerald-400">Measurement saved.</p>}
           <button type="submit" disabled={saving} className="btn-primary">

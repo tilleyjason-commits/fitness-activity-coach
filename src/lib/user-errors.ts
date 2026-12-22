@@ -6,6 +6,26 @@
  * and Postgres / storage internals must never be shown directly in alerts.
  */
 
+const DEVICE_STORAGE_MESSAGE =
+  'Not saved. This change did not reach the server, and this device has no storage left to keep it. Leave this page open and try again.';
+
+/**
+ * This browser refused to store an offline change (storage full or blocked),
+ * so the change exists only on screen. Never report it as saved or queued.
+ */
+export class DeviceStorageError extends Error {
+  constructor(options?: { cause?: unknown }) {
+    super(DEVICE_STORAGE_MESSAGE);
+    this.name = 'DeviceStorageError';
+    if (options && 'cause' in options) (this as { cause?: unknown }).cause = options.cause;
+  }
+}
+
+/** Also matches the bare message, for state that only keeps an error's text. */
+export function isDeviceStorageError(error: unknown): boolean {
+  return error instanceof DeviceStorageError || error === DEVICE_STORAGE_MESSAGE;
+}
+
 export type UserErrorContext = 'load' | 'save' | 'save-queued' | 'clear';
 
 /**
@@ -123,6 +143,7 @@ export const REJECTED_CHANGE_MESSAGE = 'The server didn’t accept this change. 
 export const REJECTED_SAVE_MESSAGE = 'The server didn’t accept this change.';
 
 export function looksTechnicalError(error: unknown): boolean {
+  if (isDeviceStorageError(error)) return false;
   const raw = extractRawMessage(error);
   if (!raw) return true;
   return TECHNICAL_ERROR_PATTERN.test(raw) || isOfflineOrNetworkError(error) || isSessionAuthError(error);
@@ -143,6 +164,7 @@ export function friendlyErrorMessage(
   error: unknown,
   context: UserErrorContext,
 ): string {
+  if (isDeviceStorageError(error)) return DEVICE_STORAGE_MESSAGE;
   // Offline first: a session that can't refresh while offline is a
   // connectivity problem, not a reason to ask the user to sign in again.
   if (isSessionAuthError(error) && !isBrowserOffline()) {

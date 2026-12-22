@@ -3,15 +3,18 @@ import { useNavigate } from 'react-router-dom';
 import { format } from 'date-fns';
 import { Loader2 } from 'lucide-react';
 import { useDailyLog } from '~/hooks/useDailyLog';
+import { useEditedFields } from '~/hooks/useEditedFields';
 import { ENERGY_EMOJIS, HUNGER_EMOJIS, STRESS_EMOJIS } from '~/lib/constants';
 import type { DailyLog } from '~/lib/types';
+import { DailyFormNotice } from '~/components/DailyFormNotice';
 import { PageHeader } from '~/components/PageHeader';
 import { EmojiScale } from '~/components/EmojiScale';
 
 export default function LogSubjective() {
   const navigate = useNavigate();
   const today = format(new Date(), 'yyyy-MM-dd');
-  const { log, loading, saving, error, save } = useDailyLog(today);
+  const { log, loading, saving, error, loadError, save, reload } = useDailyLog(today);
+  const { markEdited, isEdited, nothingToSave, setNothingToSave } = useEditedFields<'energy' | 'stress' | 'hunger' | 'notes'>();
 
   const [energy, setEnergy] = useState<number | null>(null);
   const [stress, setStress] = useState<number | null>(null);
@@ -20,20 +23,25 @@ export default function LogSubjective() {
 
   useEffect(() => {
     if (!log) return;
-    setEnergy(log.energy_score);
-    setStress(log.stress_score);
-    setHunger(log.hunger_score);
-    setNotes(log.notes ?? '');
-  }, [log]);
+    if (!isEdited('energy')) setEnergy(log.energy_score);
+    if (!isEdited('stress')) setStress(log.stress_score);
+    if (!isEdited('hunger')) setHunger(log.hunger_score);
+    if (!isEdited('notes')) setNotes(log.notes ?? '');
+  }, [log, isEdited]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const patch: Partial<DailyLog> = {
-      energy_score: energy,
-      stress_score: stress,
-      hunger_score: hunger,
-      notes: notes.trim() || null,
-    };
+    const patch: Partial<DailyLog> = {};
+    if (isEdited('energy')) patch.energy_score = energy;
+    if (isEdited('stress')) patch.stress_score = stress;
+    if (isEdited('hunger')) patch.hunger_score = hunger;
+    if (isEdited('notes')) patch.notes = notes.trim() || null;
+    if (Object.keys(patch).length === 0) {
+      // Leaving the page would look like a save, so only do it when the day is loaded.
+      if (log) navigate('/');
+      else setNothingToSave(true);
+      return;
+    }
     const saved = await save(patch);
     if (saved) navigate('/');
   }
@@ -51,21 +59,30 @@ export default function LogSubjective() {
           label="Energy"
           emojis={ENERGY_EMOJIS}
           value={energy}
-          onChange={setEnergy}
+          onChange={(value) => {
+            setEnergy(value);
+            markEdited('energy');
+          }}
           captions={['Drained', 'Wired']}
         />
         <EmojiScale
           label="Stress"
           emojis={STRESS_EMOJIS}
           value={stress}
-          onChange={setStress}
+          onChange={(value) => {
+            setStress(value);
+            markEdited('stress');
+          }}
           captions={['Calm', 'Overwhelmed']}
         />
         <EmojiScale
           label="Hunger"
           emojis={HUNGER_EMOJIS}
           value={hunger}
-          onChange={setHunger}
+          onChange={(value) => {
+            setHunger(value);
+            markEdited('hunger');
+          }}
           captions={['Satisfied', 'Ravenous']}
         />
       </div>
@@ -78,13 +95,21 @@ export default function LogSubjective() {
           id="notes"
           rows={4}
           value={notes}
-          onChange={(e) => setNotes(e.target.value)}
+          onChange={(e) => {
+            setNotes(e.target.value);
+            markEdited('notes');
+          }}
           placeholder="Anything worth remembering about today…"
           className="field resize-none"
         />
       </div>
 
-      {error && <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
+      <DailyFormNotice
+        error={error}
+        loadError={loadError}
+        nothingToSave={nothingToSave}
+        onRetry={() => void reload()}
+      />
 
       <button type="submit" disabled={saving || loading} className="btn-primary">
         {saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}

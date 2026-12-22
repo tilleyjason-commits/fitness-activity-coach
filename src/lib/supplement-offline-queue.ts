@@ -10,7 +10,7 @@
  */
 
 import { withWriteLock } from './offline-write-lock';
-import { classifySaveError, rejectReasonFor, type RejectReason } from './user-errors';
+import { DeviceStorageError, classifySaveError, rejectReasonFor, type RejectReason } from './user-errors';
 
 const QUEUE_KEY_PREFIX = 'fac-supplement-offline-queue-v1';
 const QUARANTINE_KEY = 'fac-supplement-offline-queue-quarantine-v1';
@@ -71,11 +71,12 @@ function readRaw(key: string): QueuedSupplementToggle[] {
 }
 
 function writeRaw(key: string, items: QueuedSupplementToggle[]): void {
-  if (items.length === 0) {
-    localStorage.removeItem(key);
-    return;
+  try {
+    if (items.length === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(items));
+  } catch (cause) {
+    throw new DeviceStorageError({ cause });
   }
-  localStorage.setItem(key, JSON.stringify(items));
 }
 
 function quarantine(items: QueuedSupplementToggle[]): void {

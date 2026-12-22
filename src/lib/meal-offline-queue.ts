@@ -11,7 +11,7 @@
 
 import type { MealFood, MealLog, MealSlot } from './types';
 import { withWriteLock } from './offline-write-lock';
-import { classifySaveError, rejectReasonFor, type RejectReason } from './user-errors';
+import { DeviceStorageError, classifySaveError, rejectReasonFor, type RejectReason } from './user-errors';
 
 const QUEUE_KEY_PREFIX = 'fac-meal-offline-queue-v1';
 const QUARANTINE_KEY = 'fac-meal-offline-queue-quarantine-v1';
@@ -91,11 +91,12 @@ function readRaw(key: string): QueuedMealSave[] {
 }
 
 function writeRaw(key: string, items: QueuedMealSave[]): void {
-  if (items.length === 0) {
-    localStorage.removeItem(key);
-    return;
+  try {
+    if (items.length === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(items));
+  } catch (cause) {
+    throw new DeviceStorageError({ cause });
   }
-  localStorage.setItem(key, JSON.stringify(items));
 }
 
 function quarantine(items: QueuedMealSave[]): void {
@@ -354,7 +355,8 @@ export async function saveMealWithOfflineQueue(
     try {
       const dailyLogId = await ensureDailyLogId(date);
       const mid = queuedForSlot(userId, date, slot);
-      if (before && !mid) return;
+      // If the older queued copy vanished meanwhile (another tab synced it), this
+      // newer input still has to be sent: losing its predecessor is not an ack.
       if (mid && (mid.id !== before?.id || !sameInput(mid.input, before?.input ?? mid.input))) {
         await flushSlotWhileLocked(userId, date, slot, ensureDailyLogId, save);
         return;

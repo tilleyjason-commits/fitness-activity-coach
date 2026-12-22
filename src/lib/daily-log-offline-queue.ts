@@ -13,7 +13,7 @@
 
 import type { DailyLog } from './types';
 import { withWriteLock } from './offline-write-lock';
-import { classifySaveError, type SaveFailureKind } from './user-errors';
+import { DeviceStorageError, classifySaveError, type SaveFailureKind } from './user-errors';
 
 const QUEUE_KEY_PREFIX = 'fac-daily-log-offline-queue-v1';
 const QUARANTINE_KEY = 'fac-daily-log-offline-queue-quarantine-v1';
@@ -50,11 +50,12 @@ function readRaw(key: string): QueuedDailyLogSave[] {
 }
 
 function writeRaw(key: string, items: QueuedDailyLogSave[]): void {
-  if (items.length === 0) {
-    localStorage.removeItem(key);
-    return;
+  try {
+    if (items.length === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(items));
+  } catch (cause) {
+    throw new DeviceStorageError({ cause });
   }
-  localStorage.setItem(key, JSON.stringify(items));
 }
 
 function quarantine(items: QueuedDailyLogSave[]): void {

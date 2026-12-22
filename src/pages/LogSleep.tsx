@@ -4,12 +4,16 @@ import { format } from 'date-fns';
 import { Loader2, Star } from 'lucide-react';
 import { useAuth } from '~/context/AuthContext';
 import { useDailyLog } from '~/hooks/useDailyLog';
+import { useEditedFields } from '~/hooks/useEditedFields';
 import { getProfile } from '~/lib/db';
 import { toHHMM } from '~/lib/evaluate';
 import { resolveMealTiming, type MealTiming } from '~/lib/constants';
 import type { DailyLog, Profile } from '~/lib/types';
+import { DailyFormNotice } from '~/components/DailyFormNotice';
 import { PageHeader } from '~/components/PageHeader';
 import { ToggleRow } from '~/components/ToggleRow';
+
+type SleepField = 'bedtime' | 'waketime' | 'quality' | 'earlyWake' | 'lastCaffeine' | 'lastScreen';
 
 const QUALITY_LABELS = ['Terrible', 'Poor', 'Okay', 'Good', 'Excellent'];
 
@@ -17,7 +21,8 @@ export default function LogSleep() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const today = format(new Date(), 'yyyy-MM-dd');
-  const { log, loading, saving, error, save } = useDailyLog(today);
+  const { log, loading, saving, error, loadError, save, reload } = useDailyLog(today);
+  const { markEdited, isEdited, nothingToSave, setNothingToSave } = useEditedFields<SleepField>();
   const [profile, setProfile] = useState<Profile | null>(null);
 
   const [bedtime, setBedtime] = useState('');
@@ -38,27 +43,32 @@ export default function LogSleep() {
 
   useEffect(() => {
     if (!log) return;
-    setBedtime(toHHMM(log.bedtime) ?? '');
-    setWaketime(toHHMM(log.waketime) ?? '');
-    setQuality(log.sleep_quality);
-    setEarlyWake(log.early_wake);
-    setLastCaffeine(toHHMM(log.last_caffeine_time) ?? '');
-    setLastScreen(toHHMM(log.last_screen_time) ?? '');
-  }, [log]);
+    if (!isEdited('bedtime')) setBedtime(toHHMM(log.bedtime) ?? '');
+    if (!isEdited('waketime')) setWaketime(toHHMM(log.waketime) ?? '');
+    if (!isEdited('quality')) setQuality(log.sleep_quality);
+    if (!isEdited('earlyWake')) setEarlyWake(log.early_wake);
+    if (!isEdited('lastCaffeine')) setLastCaffeine(toHHMM(log.last_caffeine_time) ?? '');
+    if (!isEdited('lastScreen')) setLastScreen(toHHMM(log.last_screen_time) ?? '');
+  }, [log, isEdited]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const patch: Partial<DailyLog> = {
-      bedtime: bedtime || null,
-      waketime: waketime || null,
-      sleep_quality: quality,
-      early_wake: earlyWake,
-      last_caffeine_time: lastCaffeine || null,
-      last_screen_time: lastScreen || null,
-      caffeine_cutoff_respected: lastCaffeine
-        ? lastCaffeine < timing.caffeineCutoff
-        : null,
-    };
+    const patch: Partial<DailyLog> = {};
+    if (isEdited('bedtime')) patch.bedtime = bedtime || null;
+    if (isEdited('waketime')) patch.waketime = waketime || null;
+    if (isEdited('quality')) patch.sleep_quality = quality;
+    if (isEdited('earlyWake')) patch.early_wake = earlyWake;
+    if (isEdited('lastCaffeine')) {
+      patch.last_caffeine_time = lastCaffeine || null;
+      patch.caffeine_cutoff_respected = lastCaffeine ? lastCaffeine < timing.caffeineCutoff : null;
+    }
+    if (isEdited('lastScreen')) patch.last_screen_time = lastScreen || null;
+    if (Object.keys(patch).length === 0) {
+      // Leaving the page would look like a save, so only do it when the day is loaded.
+      if (log) navigate('/');
+      else setNothingToSave(true);
+      return;
+    }
     const saved = await save(patch);
     if (saved) navigate('/');
   }
@@ -78,7 +88,10 @@ export default function LogSleep() {
               id="bedtime"
               type="time"
               value={bedtime}
-              onChange={(e) => setBedtime(e.target.value)}
+              onChange={(e) => {
+                setBedtime(e.target.value);
+                markEdited('bedtime');
+              }}
               className="field"
             />
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -93,7 +106,10 @@ export default function LogSleep() {
               id="waketime"
               type="time"
               value={waketime}
-              onChange={(e) => setWaketime(e.target.value)}
+              onChange={(e) => {
+                setWaketime(e.target.value);
+                markEdited('waketime');
+              }}
               className="field"
             />
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -116,7 +132,10 @@ export default function LogSleep() {
                 role="radio"
                 aria-checked={quality === step}
                 aria-label={`${step} of 5 — ${qualityLabel}`}
-                onClick={() => setQuality(step)}
+                onClick={() => {
+                  setQuality(step);
+                  markEdited('quality');
+                }}
                 className="rounded-lg p-1.5 transition-transform active:scale-90"
               >
                 <Star
@@ -141,7 +160,10 @@ export default function LogSleep() {
           label="Woke early"
           description="Before the alarm, couldn't fall back asleep"
           checked={earlyWake}
-          onChange={setEarlyWake}
+          onChange={(checked) => {
+            setEarlyWake(checked);
+            markEdited('earlyWake');
+          }}
         />
         <div className="grid grid-cols-2 gap-3">
           <div>
@@ -152,7 +174,10 @@ export default function LogSleep() {
               id="last-caffeine"
               type="time"
               value={lastCaffeine}
-              onChange={(e) => setLastCaffeine(e.target.value)}
+              onChange={(e) => {
+                setLastCaffeine(e.target.value);
+                markEdited('lastCaffeine');
+              }}
               className="field"
             />
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -167,7 +192,10 @@ export default function LogSleep() {
               id="last-screen"
               type="time"
               value={lastScreen}
-              onChange={(e) => setLastScreen(e.target.value)}
+              onChange={(e) => {
+                setLastScreen(e.target.value);
+                markEdited('lastScreen');
+              }}
               className="field"
             />
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -177,7 +205,12 @@ export default function LogSleep() {
         </div>
       </section>
 
-      {error && <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
+      <DailyFormNotice
+        error={error}
+        loadError={loadError}
+        nothingToSave={nothingToSave}
+        onRetry={() => void reload()}
+      />
 
       <button type="submit" disabled={saving || loading} className="btn-primary">
         {saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}

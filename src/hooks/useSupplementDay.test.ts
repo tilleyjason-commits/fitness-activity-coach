@@ -180,7 +180,7 @@ describe('useSupplementDay', () => {
     setItemSpy.mockRestore();
     expect(result.current.takenIds.has('s2')).toBe(false);
     expect(result.current.errors.get('s2')?.taken).toBe(true);
-    expect(result.current.errors.get('s2')?.message).toMatch(/couldn’t save/i);
+    expect(result.current.errors.get('s2')?.message).toMatch(/^Not saved\./);
   });
 
   it('does not leak a stale save failure into a newly selected date', async () => {

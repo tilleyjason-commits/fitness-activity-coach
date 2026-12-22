@@ -258,24 +258,31 @@ export async function listMeasurements(): Promise<BodyMeasurement[]> {
   }));
 }
 
+/**
+ * One row per date. Only filled-in fields are sent, so a second entry for the
+ * same date adds to the first instead of blanking it.
+ */
 export async function saveMeasurement(
   userId: string,
   measurement: Omit<BodyMeasurement, 'id'>,
 ): Promise<void> {
-  const { error } = await supabase.from('body_measurements').upsert(
-    {
-      user_id: userId,
-      measured_on: measurement.measuredOn,
+  const filledIn = Object.fromEntries(
+    Object.entries({
       chest_in: measurement.chestIn,
       arm_in: measurement.armIn,
       thigh_in: measurement.thighIn,
       hip_in: measurement.hipIn,
       neck_in: measurement.neckIn,
       calf_in: measurement.calfIn,
-      notes: measurement.notes,
-    },
-    { onConflict: 'user_id,measured_on' },
+      notes: measurement.notes || null,
+    }).filter(([, value]) => value !== null),
   );
+  const { error } = await supabase
+    .from('body_measurements')
+    .upsert(
+      { user_id: userId, measured_on: measurement.measuredOn, ...filledIn },
+      { onConflict: 'user_id,measured_on' },
+    );
   if (error) throw new Error(error.message);
 }
 
@@ -395,10 +402,40 @@ export async function uploadProgressPhoto(
   }
 }
 
+const PHOTO_DELETE_FAILED = 'Could not delete this photo. Check your connection and try again.';
+
+/** True only when Storage confirms that no object exists at this path. */
+async function photoFileIsGone(path: string): Promise<boolean> {
+  const slash = path.lastIndexOf('/');
+  const name = path.slice(slash + 1);
+  const { data, error } = await supabase.storage
+    .from('progress-photos')
+    .list(path.slice(0, Math.max(slash, 0)), { search: name });
+  if (error || !data) return false;
+  return !data.some((object) => object.name === name);
+}
+
+/**
+ * Permanently delete a photo: the private file first, then its row. The row is
+ * the only pointer to the file, so it stays until the file is confirmed gone
+ * and the user can retry.
+ */
 export async function deleteProgressPhoto(photo: Pick<ProgressPhoto, 'id' | 'storagePath'>): Promise<void> {
+  const { data, error: fileError } = await supabase.storage
+    .from('progress-photos')
+    .remove([photo.storagePath]);
+  // Storage answers "nothing removed" without an error both when the file was
+  // already gone (a retry) and when it refused, so check which one it was.
+  const removed = !fileError && (data ?? []).length > 0;
+  if (fileError || (!removed && !(await photoFileIsGone(photo.storagePath)))) {
+    console.error('Progress photo file delete failed', fileError ?? 'file still present');
+    throw new Error(PHOTO_DELETE_FAILED);
+  }
   const { error } = await supabase.from('progress_photos').delete().eq('id', photo.id);
-  if (error) throw new Error(error.message);
-  await supabase.storage.from('progress-photos').remove([photo.storagePath]);
+  if (error) {
+    console.error('Progress photo row delete failed', error);
+    throw new Error(PHOTO_DELETE_FAILED);
+  }
 }
 
 export async function recordOverloadDecision(input: {

@@ -33,7 +33,8 @@ interface ExerciseEntry {
 }
 
 const CUSTOM_SESSION = '__custom__';
-const RIR_OPTIONS = ['0', '1', '2', '3', '4'];
+// Same 0-10 range as live logging, so a saved average always has an option.
+const RIR_OPTIONS = Array.from({ length: 11 }, (_, rir) => String(rir));
 
 function toStr(value: number | null): string {
   return value === null ? '' : String(value);
