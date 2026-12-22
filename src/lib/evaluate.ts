@@ -7,9 +7,10 @@ import {
   resolveMealTiming,
   resolveTargets,
 } from './constants';
-import type { DailyLog, ExerciseLog, Profile, Recommendation, Severity } from './types';
+import type { DailyLog, ExerciseLog, Profile, Recommendation, Severity, WeeklyRoutines } from './types';
 import { SEVERITY_ORDER } from './types';
 import { isSupplementRuleApplicable } from './supplements';
+import { routineHasItems } from './workout-mappers';
 
 /**
  * Rule evaluation engine.
@@ -385,8 +386,6 @@ export function interpolate(template: string, context: EvalContext): string {
 /* Trigger conditions                                                  */
 /* ------------------------------------------------------------------ */
 
-const TRAINING_WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
-
 /** Maps trigger pseudo-paths onto context field names. Longest keys match first. */
 const TRIGGER_PATHS: Record<string, string> = {
   'log.training.completed': 'training_done',
@@ -403,11 +402,6 @@ const TRIGGER_PATHS: Record<string, string> = {
 /** Decide whether a rule applies to this day's context. */
 export function checkTrigger(trigger: string, context: EvalContext): boolean {
   const t = trigger.trim();
-
-  // Day names do not compare lexically; treat the Monday..Friday range as "weekday".
-  if (t.includes("day_of_week >= 'Monday'") && t.includes("<= 'Friday'")) {
-    return TRAINING_WEEKDAYS.includes(String(context.day_of_week ?? ''));
-  }
 
   return t.split(/\bAND\b/).every((clause) => checkTriggerClause(clause.trim(), context));
 }
@@ -490,6 +484,10 @@ export interface WeeklyDerived {
   weekly_performance_trend: 'up' | 'stable' | 'dropping' | null;
   weakest_area: string | null;
   missed_sessions: number | null;
+  /** Routine days that passed without a workout or a make-up. Null when training is not scored. */
+  missed_training_dates: readonly string[] | null;
+  /** Newest weigh-in of this week, else of last week. */
+  latest_weight_lb: number | null;
 }
 
 export const EMPTY_WEEKLY: WeeklyDerived = {
@@ -501,6 +499,8 @@ export const EMPTY_WEEKLY: WeeklyDerived = {
   weekly_performance_trend: null,
   weakest_area: null,
   missed_sessions: null,
+  missed_training_dates: null,
+  latest_weight_lb: null,
 };
 
 /** Hours slept between bedtime and waketime (HH:MM), crossing midnight. Null if either is missing. */
@@ -531,6 +531,20 @@ export function localToday(now: Date = new Date()): string {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
+export type WeightGoal = 'lose' | 'gain' | 'maintain';
+
+/**
+ * Which way the user wants their weight to go. Null without a goal or a weight.
+ * Weigh-ins do not update the profile, so a measured weight comes first.
+ */
+export function weightGoal(profile: Profile | null, measuredLb: number | null = null): WeightGoal | null {
+  const weight = measuredLb ?? profile?.weight_lb;
+  const goal = profile?.goal_weight_lb;
+  if (!weight || !goal) return null;
+  if (goal === weight) return 'maintain';
+  return goal < weight ? 'lose' : 'gain';
+}
+
 export function buildContext(
   log: DailyLog,
   weekly: WeeklyDerived = EMPTY_WEEKLY,
@@ -539,6 +553,13 @@ export function buildContext(
 ): EvalContext {
   const targets = resolveTargets(profile);
   const timing = resolveMealTiming(profile);
+  const { missed_training_dates: missedDates, latest_weight_lb: measuredLb, ...weeklyFields } = weekly;
+  const dayComplete = log.log_date < today;
+  const missedTraining = missedDates?.includes(log.log_date) ?? false;
+  const fatFloor = Math.round(targets.fatG * 0.7);
+  // A total can still rise today, so "too low" is only known once the day is over.
+  // A cleared total stays a missing input, which resolves a stored warning.
+  const settled = (value: number | null, min: number) => dayComplete || value === null || value >= min;
   return {
     // Daily log fields (times normalized to HH:MM for lexical comparison)
     log_date: log.log_date,
@@ -607,7 +628,11 @@ export function buildContext(
     target_protein_max: targets.proteinMaxG,
     target_carbs: targets.carbsG,
     target_fat: targets.fatG,
-    fat_floor: Math.round(targets.fatG * 0.7),
+    fat_floor: fatFloor,
+    calories_settled: settled(log.daily_calories, targets.caloriesMin),
+    protein_settled: settled(log.daily_protein_g, targets.proteinMinG),
+    fat_settled: settled(log.daily_fat_g, fatFloor),
+    weight_goal: weightGoal(profile, measuredLb),
 
     // Profile-driven timing windows (rules must use these — never clock literals)
     caffeine_cutoff: timing.caffeineCutoff,
@@ -627,12 +652,14 @@ export function buildContext(
     casein_target: timing.casein,
 
     // Weekly derived metrics
-    ...weekly,
+    ...weeklyFields,
+    training_day_missed: missedTraining,
+    training_day_scored: missedDates !== null && (missedTraining || log.training_done),
 
     // Trigger synthetics. End-of-day rules (casein, 3 p.m. snack, supplements,
     // wake time...) only score a day that is over. Scoring today's row would
     // fail every morning default for things the user has not had time to do.
-    day_complete: log.log_date < today,
+    day_complete: dayComplete,
     nutrition_logged: log.daily_calories !== null || log.daily_protein_g !== null,
     training_time: toHHMM(profile?.training_time ?? timing.training),
 
@@ -651,6 +678,8 @@ export function ruleAppliesToProfile(rule: Rule, profile: Profile | null | undef
 export const WEEKLY_CONTEXT_FIELDS: ReadonlySet<string> = new Set([
   ...Object.keys(EMPTY_WEEKLY),
   'weekly_weight_change',
+  'training_day_missed',
+  'training_day_scored',
 ]);
 
 function mentionsWeeklyField(text: string): boolean {
@@ -753,17 +782,72 @@ function scoreArea(key: string, label: string, passed: number, total: number): A
   return { key, label, passed, total, pct: total > 0 ? Math.round((passed / total) * 100) : null };
 }
 
+/** What a week is scored against. Anything unknown is left out of the score. */
+export interface WeekScoring {
+  /** First date that can count as missed, yyyy-MM-dd. See firstScoredDay. */
+  firstDay?: string;
+  today?: string;
+  /** Weekdays with a workout in the weekly routine. */
+  trainingDays?: ReadonlySet<string> | null;
+  activeSupplementSlugs?: ReadonlySet<string> | null;
+}
+
+/** Weekdays that have at least one exercise or cardio item in the weekly routine. */
+export function trainingDaysOf(routines: Partial<WeeklyRoutines>): Set<string> {
+  return new Set(Object.values(routines).filter(routineHasItems).map((routine) => routine.day));
+}
+
+/** Monday, or the first logged day when the week before is empty: a new user missed nothing earlier. */
+export function firstScoredDay(weekStart: string, weekLogs: DailyLog[], prevWeekLogs: DailyLog[]): string {
+  if (prevWeekLogs.length > 0) return weekStart;
+  return weekLogs.reduce(
+    (first, log) => (first === null || log.log_date < first ? log.log_date : first),
+    null as string | null,
+  ) ?? weekStart;
+}
+
+const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/**
+ * Routine days due so far this week and the ones missed. Today is due only once
+ * it is trained. Each workout on a day off makes up for one missed day, oldest
+ * first. Null when there is no schedule to score against.
+ */
+function scoreTraining(weekLogs: DailyLog[], scoring: WeekScoring): { due: number; missed: string[] } | null {
+  const { firstDay, trainingDays, today = localToday() } = scoring;
+  if (!firstDay || !trainingDays || trainingDays.size === 0 || weekLogs.length === 0) return null;
+  const trained = new Set(weekLogs.filter((log) => log.training_done).map((log) => log.log_date));
+
+  let due = 0;
+  let makeUps = 0;
+  const skipped: string[] = [];
+  const cursor = new Date(`${firstDay}T00:00:00Z`);
+  do {
+    const date = cursor.toISOString().slice(0, 10);
+    const done = trained.has(date);
+    if (!trainingDays.has(WEEKDAY_NAMES[cursor.getUTCDay()])) {
+      if (done) makeUps += 1;
+    } else if (done || date < today) {
+      due += 1;
+      if (!done) skipped.push(date);
+    }
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  } while (cursor.getUTCDay() !== 1); // Weeks start on Monday.
+  return { due, missed: skipped.slice(makeUps) };
+}
+
 /** Per-domain compliance across one week of logs (drives the weekly bar chart). */
 export function computeAreaScores(
   weekLogs: DailyLog[],
   profile: Profile | null = null,
+  scoring: WeekScoring = {},
 ): AreaScore[] {
+  const today = scoring.today ?? localToday();
+  const training = scoreTraining(weekLogs, scoring);
   const targets = resolveTargets(profile);
   const timing = resolveMealTiming(profile);
   const flags = new Set(profile?.coaching_flags ?? []);
 
-  let trainingPass = 0;
-  let trainingTotal = 0;
   let proteinPass = 0;
   let proteinTotal = 0;
   let caseinPass = 0;
@@ -773,16 +857,15 @@ export function computeAreaScores(
   let sleepPass = 0;
   let sleepTotal = 0;
   let creatinePass = 0;
-  const loggedDays = weekLogs.length;
+  // Today counts only for what is already done; the rest can still happen.
+  const daysDue = (done: (log: DailyLog) => boolean) =>
+    weekLogs.filter((log) => log.log_date < today || done(log)).length;
 
   for (const log of weekLogs) {
-    if (TRAINING_WEEKDAYS.includes(log.day_of_week ?? '')) {
-      trainingTotal += 1;
-      if (log.training_done) trainingPass += 1;
-    }
     if (log.daily_protein_g !== null) {
-      proteinTotal += 1;
-      if (log.daily_protein_g >= targets.proteinMinG) proteinPass += 1;
+      const met = log.daily_protein_g >= targets.proteinMinG;
+      if (met || log.log_date < today) proteinTotal += 1;
+      if (met) proteinPass += 1;
     }
     if (log.casein_taken) caseinPass += 1;
     if (log.snack_3pm_logged) snackPass += 1;
@@ -799,22 +882,27 @@ export function computeAreaScores(
   }
 
   const areas: AreaScore[] = [
-    scoreArea('training', 'Training', trainingPass, trainingTotal),
+    scoreArea(
+      'training',
+      'Training',
+      training ? training.due - training.missed.length : 0,
+      training?.due ?? 0,
+    ),
     scoreArea('protein', 'Protein', proteinPass, proteinTotal),
   ];
   if (flags.has('habit_casein')) {
-    areas.push(scoreArea('casein', 'Casein', caseinPass, loggedDays));
+    areas.push(scoreArea('casein', 'Casein', caseinPass, daysDue((log) => log.casein_taken)));
   }
   if (flags.has('habit_snack_3pm')) {
-    areas.push(scoreArea('3pm_snack', '3pm snack', snackPass, loggedDays));
+    areas.push(scoreArea('3pm_snack', '3pm snack', snackPass, daysDue((log) => log.snack_3pm_logged)));
   }
   if (flags.has('habit_caffeine_cutoff')) {
     areas.push(scoreArea('caffeine', 'Caffeine cutoff', caffeinePass, caffeineTotal));
   }
-  areas.push(
-    scoreArea('sleep', 'Sleep quality', sleepPass, sleepTotal),
-    scoreArea('creatine', 'Creatine', creatinePass, loggedDays),
-  );
+  areas.push(scoreArea('sleep', 'Sleep quality', sleepPass, sleepTotal));
+  if (scoring.activeSupplementSlugs?.has('creatine')) {
+    areas.push(scoreArea('creatine', 'Creatine', creatinePass, daysDue((log) => log.creatine_taken)));
+  }
   return areas;
 }
 
@@ -858,14 +946,13 @@ export function computeWeeklyDerived(
   prevWeekLogs: DailyLog[] = [],
   prevWeekExercises: ExerciseLog[] = [],
   profile: Profile | null = null,
+  scoring: WeekScoring = {},
 ): WeeklyDerived {
   const sorted = [...weekLogs].sort((a, b) => a.log_date.localeCompare(b.log_date));
   const prevSorted = [...prevWeekLogs].sort((a, b) => a.log_date.localeCompare(b.log_date));
 
-  const trainedDays = sorted.filter(
-    (log) => TRAINING_WEEKDAYS.includes(log.day_of_week ?? '') && log.training_done,
-  ).length;
-  const missed_sessions = Math.max(0, 5 - trainedDays);
+  const trainedDays = sorted.filter((log) => log.training_done).length;
+  const missed_training_dates = scoreTraining(sorted, scoring)?.missed ?? null;
 
   // Face pulls: distinct sessions containing a face-pull entry with completed sets
   const facePullDays = new Set(
@@ -902,7 +989,7 @@ export function computeWeeklyDerived(
       : null;
 
   // Overall compliance across all scored areas
-  const areas = computeAreaScores(sorted, profile);
+  const areas = computeAreaScores(sorted, profile, scoring);
   const totalChecks = areas.reduce((sum, a) => sum + a.total, 0);
   const totalPassed = areas.reduce((sum, a) => sum + a.passed, 0);
   const weekly_compliance_pct =
@@ -910,16 +997,15 @@ export function computeWeeklyDerived(
 
   // Weakest area among the coached priorities (rule weekly_priority ternary keys)
   let weakest_area: string | null = null;
-  if (sorted.length > 0) {
-    let worstPct = 80; // anything at/above 80% is on track
-    for (const area of areas) {
-      if (!WEAKEST_AREA_CANDIDATES.includes(area.key)) continue;
-      if (area.pct !== null && area.pct < worstPct) {
-        worstPct = area.pct;
-        weakest_area = area.key;
-      }
+  let worstPct = 80; // anything at/above 80% is on track
+  for (const area of areas) {
+    if (area.pct === null || !WEAKEST_AREA_CANDIDATES.includes(area.key)) continue;
+    // With nothing scored yet there is no priority, not an "on track".
+    weakest_area ??= 'on_track';
+    if (area.pct < worstPct) {
+      worstPct = area.pct;
+      weakest_area = area.key;
     }
-    if (weakest_area === null) weakest_area = 'on_track';
   }
 
   // Performance trend: avg reps per exercise vs last week.
@@ -945,7 +1031,9 @@ export function computeWeeklyDerived(
     weekly_compliance_pct,
     weekly_performance_trend,
     weakest_area,
-    missed_sessions,
+    missed_sessions: missed_training_dates?.length ?? null,
+    missed_training_dates,
+    latest_weight_lb: thisWeight ?? prevWeight,
   };
 }
 
@@ -960,7 +1048,8 @@ export function weeklyPriorityMessage(
   const targets = resolveTargets(profile);
   const timing = resolveMealTiming(profile);
   const context: EvalContext = {
-    ...weekly,
+    weakest_area: weekly.weakest_area,
+    missed_sessions: weekly.missed_sessions,
     target_protein: targets.proteinG,
     target_protein_min: targets.proteinMinG,
     target_protein_max: targets.proteinMaxG,

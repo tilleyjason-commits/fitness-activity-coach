@@ -20,8 +20,10 @@ import {
   computeWeeklyDerived,
   EMPTY_WEEKLY,
   evaluateDay,
+  firstScoredDay,
   getRuleById,
   isWeeklyDependentRule,
+  trainingDaysOf,
   type WeeklyDerived,
 } from '~/lib/evaluate';
 import {
@@ -406,6 +408,8 @@ export default function Dashboard() {
     exercises: Awaited<ReturnType<typeof getExerciseLogs>>;
     prevLogs: DailyLog[];
     prevExercises: Awaited<ReturnType<typeof getExerciseLogs>>;
+    weekStart: string;
+    trainingDays: ReadonlySet<string>;
   } | null>(null);
   // Weekly-dependent rules must not be scored until the week's data settles:
   // EMPTY_WEEKLY is a placeholder, not "nothing happened this week".
@@ -498,16 +502,24 @@ export default function Dashboard() {
         const prevStart = format(subDays(weekStartDate, 7), 'yyyy-MM-dd');
         const prevEnd = format(subDays(weekStartDate, 1), 'yyyy-MM-dd');
 
-        const [logs, prevLogs] = await Promise.all([
+        const [logs, prevLogs, routines] = await Promise.all([
           getLogsBetween(userId, weekStart, weekEnd),
           getLogsBetween(userId, prevStart, prevEnd),
+          getWeeklyRoutines(userId),
         ]);
         const [exercises, prevExercises] = await Promise.all([
           getExerciseLogs(logs.map((l) => l.id)),
           getExerciseLogs(prevLogs.map((l) => l.id)),
         ]);
         if (cancelled) return;
-        setWeeklyRaw({ logs, exercises, prevLogs, prevExercises });
+        setWeeklyRaw({
+          logs,
+          exercises,
+          prevLogs,
+          prevExercises,
+          weekStart,
+          trainingDays: trainingDaysOf(routines),
+        });
         setWeeklyStatus('loaded');
       } catch {
         // Degrade to EMPTY_WEEKLY for display, but weekly-dependent rules are
@@ -534,9 +546,15 @@ export default function Dashboard() {
             weeklyRaw.prevLogs,
             weeklyRaw.prevExercises,
             profile,
+            {
+              firstDay: firstScoredDay(weeklyRaw.weekStart, weeklyRaw.logs, weeklyRaw.prevLogs),
+              today,
+              trainingDays: weeklyRaw.trainingDays,
+              activeSupplementSlugs: supplementsError ? null : activeSlugSet(supplements),
+            },
           )
         : EMPTY_WEEKLY,
-    [weeklyRaw, profile],
+    [weeklyRaw, profile, today, supplements, supplementsError],
   );
 
   // Re-evaluate the rules and reconcile the recommendations table whenever
@@ -561,6 +579,11 @@ export default function Dashboard() {
       weeklyStatus === 'failed'
         ? evaluated.filter((result) => !isWeeklyDependentRule(result.rule))
         : evaluated;
+    // A stored warning can outlive its rule's trigger (a low total from earlier
+    // today, say). It stays in the table but is not shown.
+    const notDue = new Set(
+      results.filter((result) => result.skipReason === 'trigger').map((result) => result.rule.id),
+    );
     const gen = ++syncGenRef.current;
 
     async function refreshRecommendations() {
@@ -584,7 +607,7 @@ export default function Dashboard() {
           next = await syncRecommendations(userId, today, applicable);
         }
         if (!cancelled && gen === syncGenRef.current) {
-          setRecs(next);
+          setRecs(next.filter((rec) => !notDue.has(rec.rule_id)));
           setRecsError(false);
         }
       } catch (error) {

@@ -48,6 +48,9 @@ vi.mock('~/lib/db', () => ({
   dismissLiveRecommendation: (...a: unknown[]) => db.dismissLiveRecommendation(...a),
 }));
 
+// The coach scores training against the weekly routine; none is set here.
+vi.mock('~/lib/workout-repo', () => ({ getWeeklyRoutines: () => Promise.resolve({}) }));
+
 function renderProgress() {
   return render(
     <MemoryRouter
@@ -58,6 +61,8 @@ function renderProgress() {
   );
 }
 
+// A Wednesday: "too low" is judged only on finished days, and this week needs one.
+vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 9, 14, 12, 0) });
 const currentWeekStart = startOfWeek(new Date(), { weekStartsOn: 1 });
 
 beforeEach(() => {
@@ -256,7 +261,7 @@ describe('weekly summary upsert while paging (blocker: wrong-week upsert)', () =
 });
 
 describe('dismissing on Progress persists across reloads (blocker: dismiss does not stick)', () => {
-  const todayIso = format(new Date(), 'yyyy-MM-dd');
+  const yesterdayIso = format(subDays(new Date(), 1), 'yyyy-MM-dd');
 
   interface Row {
     id: string;
@@ -309,7 +314,7 @@ describe('dismissing on Progress persists across reloads (blocker: dismiss does 
   it('a live (re-derived) recommendation stays hidden after dismiss + reload', async () => {
     db.getLogsBetween.mockImplementation(async (_uid: string, start: string) =>
       start === format(currentWeekStart, 'yyyy-MM-dd')
-        ? [makeLog(todayIso, { daily_protein_g: 62, daily_calories: 600 })]
+        ? [makeLog(yesterdayIso, { daily_protein_g: 62, daily_calories: 600 })]
         : [],
     );
     const rows = fakeRecommendationsTable([]);
@@ -326,7 +331,7 @@ describe('dismissing on Progress persists across reloads (blocker: dismiss does 
         expect.arrayContaining([
           expect.objectContaining({
             user_id: 'user-1',
-            log_date: todayIso,
+            log_date: yesterdayIso,
             rule_id: 'protein_daily_target',
             passed: false,
             dismissed: true,
@@ -344,20 +349,20 @@ describe('dismissing on Progress persists across reloads (blocker: dismiss does 
   it('a stored row that was auto-dismissed earlier and fails again stays hidden after dismiss + reload', async () => {
     db.getLogsBetween.mockImplementation(async (_uid: string, start: string) =>
       start === format(currentWeekStart, 'yyyy-MM-dd')
-        ? [makeLog(todayIso, { daily_protein_g: 62, daily_calories: 600 })]
+        ? [makeLog(yesterdayIso, { daily_protein_g: 62, daily_calories: 600 })]
         : [],
     );
     fakeRecommendationsTable([
       {
         id: 'rec-auto',
         user_id: 'user-1',
-        log_date: todayIso,
+        log_date: yesterdayIso,
         rule_id: 'protein_daily_target',
         message: 'Protein OK earlier',
         severity: 'high',
         passed: true,
         dismissed: true,
-        created_at: `${todayIso}T08:00:00Z`,
+        created_at: `${yesterdayIso}T08:00:00Z`,
       },
     ]);
     const user = userEvent.setup();
@@ -432,7 +437,7 @@ describe('dismissing on Progress persists across reloads (blocker: dismiss does 
   it('a dismissal that fails to save brings the card back with a plain error', async () => {
     db.getLogsBetween.mockImplementation(async (_uid: string, start: string) =>
       start === format(currentWeekStart, 'yyyy-MM-dd')
-        ? [makeLog(todayIso, { daily_protein_g: 62, daily_calories: 600 })]
+        ? [makeLog(yesterdayIso, { daily_protein_g: 62, daily_calories: 600 })]
         : [],
     );
     fakeRecommendationsTable([]);
@@ -456,12 +461,12 @@ describe('dismissing on Progress persists across reloads (blocker: dismiss does 
 
 describe('Progress waits for the profile before evaluating recommendations (#12)', () => {
   it('shows no recommendation (and no empty state) computed from DEFAULT_TARGETS while the profile loads', async () => {
-    const todayIso = format(new Date(), 'yyyy-MM-dd');
+    const yesterdayIso = format(subDays(new Date(), 1), 'yyyy-MM-dd');
     let resolveProfile!: (p: unknown) => void;
     db.getProfile.mockReturnValue(new Promise((resolve) => { resolveProfile = resolve; }));
     db.getLogsBetween.mockImplementation(async (_uid: string, start: string) =>
       start === format(currentWeekStart, 'yyyy-MM-dd')
-        ? [makeLog(todayIso, { daily_protein_g: 62, daily_calories: 600 })]
+        ? [makeLog(yesterdayIso, { daily_protein_g: 62, daily_calories: 600 })]
         : [],
     );
     renderProgress();
@@ -490,8 +495,8 @@ describe('Progress waits for the profile before evaluating recommendations (#12)
 });
 
 describe('live re-evaluation and profile personalization on Progress (#12, #13)', () => {
-  const todayIso = format(new Date(), 'yyyy-MM-dd');
-  const todayWeekday = format(new Date(), 'EEEE');
+  const yesterdayIso = format(subDays(new Date(), 1), 'yyyy-MM-dd');
+  const yesterdayWeekday = format(subDays(new Date(), 1), 'EEEE');
 
   it('re-evaluates from current daily log instead of showing a stale stored protein recommendation', async () => {
     db.getProfile.mockResolvedValue({
@@ -512,8 +517,8 @@ describe('live re-evaluation and profile personalization on Progress (#12, #13)'
       {
         id: 'dl-1',
         user_id: 'user-1',
-        log_date: todayIso,
-        day_of_week: todayWeekday,
+        log_date: yesterdayIso,
+        day_of_week: yesterdayWeekday,
         training_done: true,
         training_session_type: null,
         compound_rir: null,
@@ -558,7 +563,7 @@ describe('live re-evaluation and profile personalization on Progress (#12, #13)'
         weekly_weight_lb: null,
         weekly_waist_inches: null,
         notes: null,
-        created_at: `${todayIso}T00:00:00Z`,
+        created_at: `${yesterdayIso}T00:00:00Z`,
       },
     ]);
     // Stale stored row still says 150g from an earlier Daily Totals entry.
@@ -566,13 +571,13 @@ describe('live re-evaluation and profile personalization on Progress (#12, #13)'
       {
         id: 'rec-stale',
         user_id: 'user-1',
-        log_date: todayIso,
+        log_date: yesterdayIso,
         rule_id: 'protein_daily_target',
         message: 'Protein at 150g — below 165g target. Try adding an extra serving at post-gym meal or dinner.',
         severity: 'high',
         passed: false,
         dismissed: false,
-        created_at: `${todayIso}T08:00:00Z`,
+        created_at: `${yesterdayIso}T08:00:00Z`,
       },
     ]);
 
@@ -610,8 +615,8 @@ describe('live re-evaluation and profile personalization on Progress (#12, #13)'
       {
         id: 'dl-1',
         user_id: 'user-1',
-        log_date: todayIso,
-        day_of_week: todayWeekday,
+        log_date: yesterdayIso,
+        day_of_week: yesterdayWeekday,
         training_done: false,
         training_session_type: null,
         compound_rir: null,
@@ -656,20 +661,20 @@ describe('live re-evaluation and profile personalization on Progress (#12, #13)'
         weekly_weight_lb: null,
         weekly_waist_inches: null,
         notes: null,
-        created_at: `${todayIso}T00:00:00Z`,
+        created_at: `${yesterdayIso}T00:00:00Z`,
       },
     ]);
     db.getRecommendationsBetween.mockResolvedValue([
       {
         id: 'rec-stale',
         user_id: 'user-1',
-        log_date: todayIso,
+        log_date: yesterdayIso,
         rule_id: 'protein_daily_target',
         message: 'Protein at 150g — below 165g target.',
         severity: 'high',
         passed: false,
         dismissed: false,
-        created_at: `${todayIso}T08:00:00Z`,
+        created_at: `${yesterdayIso}T08:00:00Z`,
       },
     ]);
 
