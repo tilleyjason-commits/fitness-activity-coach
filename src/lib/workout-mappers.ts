@@ -637,11 +637,14 @@ function parseSetTargets(value: unknown): RoutineSetTarget[] | undefined {
 /* Workout rows → frontend                                             */
 /* ------------------------------------------------------------------ */
 
+/** A row that may come without the listed columns, which the mappers never read. */
+type Without<Row, Unused extends keyof Row> = Omit<Row, Unused> & Partial<Pick<Row, Unused>>;
+
 export interface LoadedWorkoutData {
-  workout: WorkoutRow;
-  exercises: WorkoutExerciseRow[];
-  sets: WorkoutSetRow[];
-  cardio: WorkoutCardioRow[];
+  workout: Without<WorkoutRow, 'user_id' | 'status'>;
+  exercises: Without<WorkoutExerciseRow, 'workout_id'>[];
+  sets: Without<WorkoutSetRow, 'id' | 'completed_at'>[];
+  cardio: Without<WorkoutCardioRow, 'id' | 'workout_id'>[];
 }
 
 function mapExerciseRows(data: LoadedWorkoutData): WorkoutExercise[] {

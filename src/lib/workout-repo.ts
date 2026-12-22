@@ -4,6 +4,7 @@ import {
   mapRoutineItems,
   mapRoutineRowsToWeeklyRoutines,
   mapWorkoutToHistoryEntry,
+  type LoadedWorkoutData,
 } from './workout-mappers';
 import {
   getDeviceId,
@@ -41,43 +42,6 @@ const SET_COLUMNS =
 const CARDIO_COLUMNS =
   'id, workout_id, equipment_id, equipment_name, equipment_category, duration_minutes, distance_miles, sort_order';
 
-async function loadWorkoutChildren(workoutIds: string[]): Promise<{
-  exercises: WorkoutExerciseRow[];
-  sets: WorkoutSetRow[];
-  cardio: WorkoutCardioRow[];
-}> {
-  if (workoutIds.length === 0) return { exercises: [], sets: [], cardio: [] };
-
-  const { data: exerciseData, error: exerciseError } = await supabase
-    .from('workout_exercises')
-    .select(EXERCISE_COLUMNS)
-    .in('workout_id', workoutIds)
-    .order('sort_order', { ascending: true });
-  if (exerciseError) throw new Error(exerciseError.message);
-  const exercises = (exerciseData ?? []) as WorkoutExerciseRow[];
-
-  let sets: WorkoutSetRow[] = [];
-  const exerciseIds = exercises.map((ex) => ex.id);
-  if (exerciseIds.length > 0) {
-    const { data: setData, error: setError } = await supabase
-      .from('workout_sets')
-      .select(SET_COLUMNS)
-      .in('workout_exercise_id', exerciseIds)
-      .order('set_number', { ascending: true });
-    if (setError) throw new Error(setError.message);
-    sets = (setData ?? []) as WorkoutSetRow[];
-  }
-
-  const { data: cardioData, error: cardioError } = await supabase
-    .from('workout_cardio')
-    .select(CARDIO_COLUMNS)
-    .in('workout_id', workoutIds)
-    .order('sort_order', { ascending: true });
-  if (cardioError) throw new Error(cardioError.message);
-
-  return { exercises, sets, cardio: (cardioData ?? []) as WorkoutCardioRow[] };
-}
-
 interface NestedWorkoutRow extends WorkoutRow {
   workout_exercises: (WorkoutExerciseRow & { workout_sets: WorkoutSetRow[] })[];
   workout_cardio: WorkoutCardioRow[];
@@ -96,15 +60,24 @@ function selectWholeWorkout(userId: string) {
     .eq('user_id', userId);
 }
 
-function mapNestedWorkout(row: NestedWorkoutRow): CloudWorkout {
+type HistoryRow = LoadedWorkoutData['workout'] & {
+  workout_exercises: (LoadedWorkoutData['exercises'][number] & { workout_sets: LoadedWorkoutData['sets'] })[];
+  workout_cardio: LoadedWorkoutData['cardio'];
+};
+
+function flattenWorkout(row: HistoryRow): LoadedWorkoutData {
   const exercises = [...row.workout_exercises].sort((a, b) => a.sort_order - b.sort_order);
   return {
-    ...mapActiveWorkoutToState({
-      workout: row,
-      exercises,
-      sets: exercises.flatMap((exercise) => exercise.workout_sets),
-      cardio: row.workout_cardio,
-    }),
+    workout: row,
+    exercises,
+    sets: exercises.flatMap((exercise) => exercise.workout_sets),
+    cardio: row.workout_cardio,
+  };
+}
+
+function mapNestedWorkout(row: NestedWorkoutRow): CloudWorkout {
+  return {
+    ...mapActiveWorkoutToState(flattenWorkout(row)),
     sessionId: row.id,
     ...(row.auto_seeded ? { autoSeeded: true } : {}),
     cloud: {
@@ -156,30 +129,46 @@ export async function getCompletedWorkoutsBetween(
   return ((data ?? []) as unknown as NestedWorkoutRow[]).map(mapNestedWorkout);
 }
 
-/** Completed workouts, newest first. */
+const HISTORY_PAGE = 200;
+/** Only what a history entry shows: a long history is thousands of sets. */
+const HISTORY_COLUMNS = `id, workout_date, created_at, updated_at,
+  workout_exercises(id, exercise_id, exercise_name, muscle_group, target_sets, target_reps, target_weight, sort_order,
+    log_type, notes, rest_seconds, superset_group,
+    workout_sets(workout_exercise_id, set_number, reps, weight, rir, completed, set_type, duration_seconds)),
+  workout_cardio(equipment_id, equipment_name, equipment_category, duration_minutes, distance_miles, sort_order)`;
+
+/**
+ * Completed workouts, newest first. The API returns at most 1000 rows per list
+ * and cuts the rest off silently, so sets are read inside their workout, where
+ * the limit applies to each exercise, and workouts are read in pages.
+ *
+ * Each page starts again at the last date read instead of at a row number:
+ * finishing, reopening or deleting a workout meanwhile moves the row numbers.
+ */
 export async function getWorkoutHistory(userId: string): Promise<WorkoutHistoryEntry[]> {
-  const { data, error } = await supabase
-    .from('workouts')
-    .select(WORKOUT_COLUMNS)
-    .eq('user_id', userId)
-    .eq('status', 'completed')
-    .order('workout_date', { ascending: false });
-  if (error) throw new Error(error.message);
-  const workouts = (data ?? []) as WorkoutRow[];
-  if (workouts.length === 0) return [];
-
-  const children = await loadWorkoutChildren(workouts.map((w) => w.id));
-
-  return workouts.map((workout) => {
-    const exercises = children.exercises.filter((e) => e.workout_id === workout.id);
-    const exerciseIds = new Set(exercises.map((e) => e.id));
-    return mapWorkoutToHistoryEntry({
-      workout,
-      exercises,
-      sets: children.sets.filter((s) => exerciseIds.has(s.workout_exercise_id)),
-      cardio: children.cardio.filter((c) => c.workout_id === workout.id),
-    });
-  });
+  const rows = new Map<string, HistoryRow>();
+  let lastDate: string | null = null;
+  for (;;) {
+    let query = supabase
+      .from('workouts')
+      .select(HISTORY_COLUMNS)
+      .eq('user_id', userId)
+      .eq('status', 'completed');
+    if (lastDate) query = query.lte('workout_date', lastDate);
+    const { data, error } = await query
+      .order('workout_date', { ascending: false })
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(HISTORY_PAGE);
+    if (error) throw new Error(error.message);
+    const page = (data ?? []) as unknown as HistoryRow[];
+    for (const row of page) rows.set(row.id, row);
+    if (page.length < HISTORY_PAGE) break;
+    const pageEnd = page[page.length - 1].workout_date;
+    if (pageEnd === lastDate) throw new Error(`Too many workouts on ${pageEnd} to load your history`);
+    lastDate = pageEnd;
+  }
+  return [...rows.values()].map((row) => mapWorkoutToHistoryEntry(flattenWorkout(row)));
 }
 
 export interface SessionFinish {
