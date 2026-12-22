@@ -1,0 +1,223 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import Dashboard from '~/pages/Dashboard';
+import WeeklySummary from '~/pages/WeeklySummary';
+import { createEmptyWeeklyRoutines } from '~/lib/workout-mappers';
+import type { RuleResult } from '~/lib/evaluate';
+import type { DailyLog, Recommendation, Weekday } from '~/lib/types';
+
+/** Both coach pages on a Tuesday morning: Monday is over, today has only breakfast. */
+const MON = '2026-12-21';
+const TUE = '2026-12-22';
+
+const AUTH = { user: { id: 'user-1' }, session: null, loading: false };
+vi.mock('~/context/AuthContext', () => ({ useAuth: () => AUTH }));
+
+const PROFILE = {
+  profile: { id: 'user-1', user_id: 'user-1', weight_lb: 200, goal_weight_lb: 185, coaching_flags: [] },
+  loaded: true,
+};
+vi.mock('~/context/ProfileContext', () => ({ useProfile: () => PROFILE }));
+
+const SUPPLEMENTS = { supplements: [], loading: false, error: null as string | null };
+vi.mock('~/hooks/useSupplements', () => ({ useSupplements: () => SUPPLEMENTS }));
+
+const today = vi.hoisted(() => ({ log: null as unknown }));
+vi.mock('~/hooks/useDailyLog', () => ({
+  useDailyLog: () => ({ log: today.log, loading: false, saving: false, error: null, save: vi.fn(), reload: vi.fn() }),
+}));
+
+const db = vi.hoisted(() => ({
+  dismissLiveRecommendation: vi.fn(),
+  dismissRecommendation: vi.fn(),
+  getExerciseLogs: vi.fn(),
+  getLogsBetween: vi.fn(),
+  getRecentWeighIns: vi.fn(),
+  getRecommendationsBetween: vi.fn(),
+  reconcileInapplicableRecommendations: vi.fn(),
+  syncRecommendations: vi.fn(),
+  upsertWeeklySummary: vi.fn(),
+}));
+vi.mock('~/lib/db', () => db);
+
+const repo = vi.hoisted(() => ({
+  getActiveWorkout: vi.fn(),
+  getWeeklyRoutines: vi.fn(),
+  hasCompletedWorkout: vi.fn(),
+}));
+vi.mock('~/lib/workout-repo', () => repo);
+
+function log(date: string, overrides: Partial<DailyLog> = {}): DailyLog {
+  return {
+    id: `log-${date}`,
+    user_id: 'user-1',
+    log_date: date,
+    day_of_week: date === MON ? 'Monday' : 'Tuesday',
+    training_done: false,
+    daily_calories: null,
+    daily_protein_g: null,
+    daily_fat_g: null,
+    sleep_quality: null,
+    weekly_weight_lb: null,
+    weekly_waist_inches: null,
+    candy_cravings_today: 0,
+    last_caffeine_time: null,
+    caffeine_mg: null,
+    bedtime: null,
+    waketime: null,
+    last_screen_time: null,
+    pre_gym_snack_time: null,
+    post_gym_meal_time: null,
+    last_deload_date: null,
+    created_at: `${date}T12:00:00Z`,
+    ...overrides,
+  } as DailyLog;
+}
+
+function routinesOn(...days: Weekday[]) {
+  const weekly = createEmptyWeeklyRoutines();
+  for (const day of days) {
+    weekly[day].exercises = [
+      { exercise: { id: 'row', name: 'Row', muscleGroup: 'Back' }, targetSets: 3, targetReps: 8, targetWeight: 50 },
+    ];
+  }
+  return weekly;
+}
+
+const breakfast = { daily_calories: 400, daily_protein_g: 30, daily_fat_g: 10 };
+const goodDay = { daily_calories: 2280, daily_protein_g: 200, daily_fat_g: 60 };
+
+function setWeek(logs: DailyLog[]) {
+  db.getLogsBetween.mockImplementation(async (_user: string, start: string, end: string) =>
+    logs.filter((l) => l.log_date >= start && l.log_date <= end),
+  );
+}
+
+const show = (page: JSX.Element) => render(<MemoryRouter>{page}</MemoryRouter>);
+const saved = () => db.upsertWeeklySummary.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 22, 8, 0) });
+  vi.clearAllMocks();
+  SUPPLEMENTS.error = null;
+  today.log = null;
+  db.getExerciseLogs.mockResolvedValue([]);
+  db.getRecentWeighIns.mockResolvedValue([]);
+  db.getRecommendationsBetween.mockResolvedValue([]);
+  db.reconcileInapplicableRecommendations.mockResolvedValue(undefined);
+  db.syncRecommendations.mockResolvedValue([]);
+  db.upsertWeeklySummary.mockResolvedValue(undefined);
+  repo.getActiveWorkout.mockResolvedValue(null);
+  repo.hasCompletedWorkout.mockResolvedValue(false);
+  repo.getWeeklyRoutines.mockResolvedValue(routinesOn('Monday', 'Tuesday', 'Thursday', 'Friday'));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('Progress', () => {
+  it('scores the finished day only, against the routine', async () => {
+    setWeek([log(MON, { ...goodDay, training_done: true }), log(TUE, breakfast)]);
+    show(<WeeklySummary />);
+    await waitFor(() => expect(db.upsertWeeklySummary).toHaveBeenCalled());
+    expect(saved()).toMatchObject({
+      training_compliance_pct: 100,
+      calories_avg: 2280,
+      protein_avg_g: 200,
+      compliance_pct: 100,
+      weakest_area: 'on_track',
+    });
+    expect(await screen.findByText('No open recommendations this week.')).toBeInTheDocument();
+  });
+
+  it('names the missed routine day', async () => {
+    setWeek([log(MON, goodDay)]);
+    show(<WeeklySummary />);
+    expect(await screen.findByText(/Training MISSED on Monday/)).toBeInTheDocument();
+    expect(screen.getByText(/Missed workouts this week: 1\./)).toBeInTheDocument();
+  });
+
+  it('does not call Monday missed when it is a day off', async () => {
+    repo.getWeeklyRoutines.mockResolvedValue(routinesOn('Wednesday'));
+    setWeek([log(MON, goodDay)]);
+    show(<WeeklySummary />);
+    expect(await screen.findByText('No open recommendations this week.')).toBeInTheDocument();
+  });
+
+  it('asks to retry when the routine cannot be loaded, and saves no score', async () => {
+    repo.getWeeklyRoutines.mockRejectedValue(new Error('routine offline'));
+    setWeek([log(MON, goodDay)]);
+    show(<WeeklySummary />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('routine offline');
+    expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+    expect(db.upsertWeeklySummary).not.toHaveBeenCalled();
+  });
+
+  it('saves no score while the supplement list is unknown', async () => {
+    SUPPLEMENTS.error = 'offline';
+    setWeek([log(MON, { ...goodDay, training_done: true })]);
+    show(<WeeklySummary />);
+    await screen.findByRole('region', { name: 'Compliance by domain' });
+    expect(db.upsertWeeklySummary).not.toHaveBeenCalled();
+  });
+});
+
+describe('Home', () => {
+  const stored = (rule_id: string, message: string): Recommendation => ({
+    id: `rec-${rule_id}`,
+    user_id: 'user-1',
+    log_date: TUE,
+    rule_id,
+    message,
+    severity: 'high',
+    passed: false,
+    dismissed: false,
+    created_at: `${TUE}T12:00:00Z`,
+  });
+  const synced = (id: string) =>
+    (db.syncRecommendations.mock.calls.at(-1)?.[2] as RuleResult[]).find((r) => r.rule.id === id);
+
+  it('hides warnings an earlier version stored for today', async () => {
+    today.log = log(TUE, breakfast);
+    setWeek([log(MON, { ...goodDay, training_done: true }), log(TUE, breakfast)]);
+    db.syncRecommendations.mockResolvedValue([
+      stored('calories_daily_range', 'Calories too low'),
+      stored('training_compliance', 'Training MISSED on Tuesday'),
+    ]);
+    show(<Dashboard />);
+    expect(await screen.findByText(/All clear/)).toBeInTheDocument();
+    await waitFor(() => expect(db.syncRecommendations).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText('Calories too low')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Training MISSED/)).not.toBeInTheDocument();
+  });
+
+  it('scores training against the routine', async () => {
+    today.log = log(TUE, { training_done: true });
+    setWeek([log(TUE, { training_done: true })]);
+    show(<Dashboard />);
+    await waitFor(() => expect(db.syncRecommendations).toHaveBeenCalled());
+    expect(synced('training_compliance')?.status).toBe('pass');
+  });
+
+  it('still shows a warning that holds today', async () => {
+    today.log = log(TUE, { daily_calories: 5000 });
+    setWeek([]);
+    db.syncRecommendations.mockResolvedValue([stored('calories_daily_range', 'Calories at 5000')]);
+    show(<Dashboard />);
+    expect(await screen.findByText('Calories at 5000')).toBeInTheDocument();
+    expect(synced('calories_daily_range')?.status).toBe('fail');
+  });
+
+  it('keeps a stored training warning as it is when the routine cannot be loaded', async () => {
+    today.log = log(TUE, breakfast);
+    setWeek([]);
+    repo.getWeeklyRoutines.mockRejectedValue(new Error('offline'));
+    show(<Dashboard />);
+    await waitFor(() => expect(db.syncRecommendations).toHaveBeenCalled());
+    expect(synced('training_compliance')).toBeUndefined();
+    expect(synced('weekly_compliance_summary')).toBeUndefined();
+  });
+});

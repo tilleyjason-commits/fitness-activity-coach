@@ -148,10 +148,12 @@ export function bucketWeeks(
 
     if (hasLoggedData(log)) bucket.daysLogged += 1;
     if (log.training_done) bucket.trainingDays += 1;
-    if (log.daily_calories !== null) {
+    // Today is still being eaten; a breakfast would drag the average down.
+    const dayOver = log.log_date < today;
+    if (dayOver && log.daily_calories !== null) {
       calories.set(key, [...(calories.get(key) ?? []), log.daily_calories]);
     }
-    if (log.daily_protein_g !== null) {
+    if (dayOver && log.daily_protein_g !== null) {
       protein.set(key, [...(protein.get(key) ?? []), log.daily_protein_g]);
     }
 

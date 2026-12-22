@@ -38,13 +38,17 @@ import {
 import {
   computeAreaScores,
   computeWeeklyDerived,
+  firstScoredDay,
   getRuleById,
   reconcileWeekRecommendations,
+  trainingDaysOf,
   weeklyPriorityMessage,
   type AreaScore,
+  type WeekScoring,
   type WeeklyDerived,
 } from '~/lib/evaluate';
 import { CHART, resolveTargets } from '~/lib/constants';
+import { getWeeklyRoutines } from '~/lib/workout-repo';
 import type { DailyLog, ExerciseLog, Recommendation } from '~/lib/types';
 import { PageHeader } from '~/components/PageHeader';
 
@@ -109,6 +113,7 @@ export default function WeeklySummary() {
   const [weekExercises, setWeekExercises] = useState<ExerciseLog[]>([]);
   const [prevLogs, setPrevLogs] = useState<DailyLog[]>([]);
   const [prevExercises, setPrevExercises] = useState<ExerciseLog[]>([]);
+  const [trainingDays, setTrainingDays] = useState<ReadonlySet<string> | null>(null);
   const [storedRecs, setStoredRecs] = useState<Recommendation[]>([]);
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [dismissError, setDismissError] = useState<string | null>(null);
@@ -151,10 +156,11 @@ export default function WeeklySummary() {
         const prevStart = format(subDays(weekStartDate, 7), 'yyyy-MM-dd');
         const prevEnd = format(subDays(weekStartDate, 1), 'yyyy-MM-dd');
 
-        const [logs, priorLogs, weekRecs] = await Promise.all([
+        const [logs, priorLogs, weekRecs, routines] = await Promise.all([
           getLogsBetween(userId, weekStart, weekEnd),
           getLogsBetween(userId, prevStart, prevEnd),
           getRecommendationsBetween(userId, weekStart, weekEnd),
+          getWeeklyRoutines(userId),
         ]);
         const [exercises, priorExercises] = await Promise.all([
           getExerciseLogs(logs.map((l) => l.id)),
@@ -166,6 +172,7 @@ export default function WeeklySummary() {
         setWeekExercises(exercises);
         setPrevLogs(priorLogs);
         setPrevExercises(priorExercises);
+        setTrainingDays(trainingDaysOf(routines));
         setStoredRecs(weekRecs);
         setDismissedIds(new Set());
         setLoadedWeekStart(weekStart);
@@ -196,20 +203,25 @@ export default function WeeklySummary() {
 
   const weekLoaded = !loading && loadedWeekStart === weekStart;
 
+  const activeSupplementSlugs = useMemo(
+    () => (supplementsError ? null : activeSlugSet(supplements)),
+    [supplements, supplementsError],
+  );
+  const today = format(new Date(), 'yyyy-MM-dd');
+  const scoring: WeekScoring = useMemo(
+    () => ({ firstDay: firstScoredDay(weekStart, weekLogs, prevLogs), today, trainingDays, activeSupplementSlugs }),
+    [weekStart, weekLogs, prevLogs, today, trainingDays, activeSupplementSlugs],
+  );
   const areas: AreaScore[] = useMemo(
-    () => computeAreaScores(weekLogs, profile),
-    [weekLogs, profile],
+    () => computeAreaScores(weekLogs, profile, scoring),
+    [weekLogs, profile, scoring],
   );
   const weekly: WeeklyDerived | null = useMemo(
     () =>
       weekLoaded
-        ? computeWeeklyDerived(weekLogs, weekExercises, prevLogs, prevExercises, profile)
+        ? computeWeeklyDerived(weekLogs, weekExercises, prevLogs, prevExercises, profile, scoring)
         : null,
-    [weekLoaded, weekLogs, weekExercises, prevLogs, prevExercises, profile],
-  );
-  const activeSupplementSlugs = useMemo(
-    () => (supplementsError ? null : activeSlugSet(supplements)),
-    [supplements, supplementsError],
+    [weekLoaded, weekLogs, weekExercises, prevLogs, prevExercises, profile, scoring],
   );
   // Recommendations wait for the profile: evaluating against DEFAULT_TARGETS
   // first would flash advice computed for someone else.
@@ -217,6 +229,7 @@ export default function WeeklySummary() {
   const recs: Recommendation[] = useMemo(() => {
     if (!weekly || supplementsLoading || !profileLoaded) return [];
     return reconcileWeekRecommendations(weekLogs, storedRecs, weekly, profile, {
+      today,
       activeSupplementSlugs,
     }).filter((rec) => !dismissedIds.has(rec.id));
   }, [
@@ -227,6 +240,7 @@ export default function WeeklySummary() {
     profileLoaded,
     supplementsLoading,
     activeSupplementSlugs,
+    today,
     dismissedIds,
   ]);
 
@@ -235,11 +249,14 @@ export default function WeeklySummary() {
   useEffect(() => {
     if (!user || !weekLoaded || loadedWeekStart !== weekStart) return;
     if (!profileLoaded || weekLogs.length === 0 || !weekly) return;
+    // The score depends on which supplements are active.
+    if (supplementsLoading || supplementsError) return;
     const pct = (key: string) => areas.find((a) => a.key === key)?.pct ?? null;
-    const proteins = weekLogs
+    const finishedDays = weekLogs.filter((l) => l.log_date < today);
+    const proteins = finishedDays
       .map((l) => l.daily_protein_g)
       .filter((v): v is number => v !== null);
-    const calories = weekLogs
+    const calories = finishedDays
       .map((l) => l.daily_calories)
       .filter((v): v is number => v !== null);
     const sleep = weekLogs
@@ -261,7 +278,19 @@ export default function WeeklySummary() {
       compliance_pct: weekly.weekly_compliance_pct,
       weakest_area: weekly.weakest_area,
     }).catch(console.error);
-  }, [user, weekLoaded, loadedWeekStart, profileLoaded, weekStart, weekLogs, areas, weekly]);
+  }, [
+    user,
+    weekLoaded,
+    loadedWeekStart,
+    profileLoaded,
+    supplementsLoading,
+    supplementsError,
+    weekStart,
+    weekLogs,
+    today,
+    areas,
+    weekly,
+  ]);
 
   // Cap how long the first week paint waits on the trend-range query, which
   // has no timeout of its own.
