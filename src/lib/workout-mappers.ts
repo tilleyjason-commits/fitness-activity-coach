@@ -367,6 +367,34 @@ export function applyPreviousSessionToWorkout(
   return changed ? { ...workout, exercises } : workout;
 }
 
+/** A set whose weight is still open: 0 means none was planned. */
+export function needsWeight(exercise: WorkoutExercise, set: WorkoutExercise['sets'][number]): boolean {
+  return (exercise.logType ?? 'weight_reps') === 'weight_reps' && set.setType !== 'warmup' && set.weight === 0;
+}
+
+/**
+ * Give working sets without a weight the one lifted last time. Unlike the
+ * routine prefill, planned reps and planned weights stay as they are.
+ */
+export function fillWeightsFromHistory(workout: WorkoutState, history: WorkoutHistoryEntry[]): WorkoutState {
+  let changed = false;
+  const exercises = workout.exercises.map((item, index) => {
+    const { exercise } = item;
+    const past = findLastPerformance(history, exercise.id, workout.date, exerciseOccurrenceAt(workout.exercises, index));
+    if (!past) return item;
+    const sets = item.sets.map((set, setIndex) => {
+      const position = workingSetIndex(item.sets, setIndex);
+      const weight = position === null ? 0 : (pastSetForIndex(past, position)?.weight ?? 0);
+      return needsWeight(item, set) && weight > 0 ? { ...set, weight } : set;
+    });
+    if (sets.every((set, setIndex) => set === item.sets[setIndex])) return item;
+    changed = true;
+    const first = sets.find((set) => set.setType !== 'warmup');
+    return { ...item, sets, targetWeight: item.targetWeight || (first?.weight ?? 0) };
+  });
+  return changed ? { ...workout, exercises } : workout;
+}
+
 /** Simple reps-then-weight double progression: one rep first, load once reps stall near failure. */
 export interface OverloadSuggestion {
   reps: number;

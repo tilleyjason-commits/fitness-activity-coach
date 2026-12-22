@@ -25,11 +25,17 @@ export class WorkoutInProgressError extends Error {
   }
 }
 
+/** Throws WorkoutInProgressError when this device has logged sets for the date. */
+export function assertNoLoggedWork(userId: string, date: string): void {
+  const draft = readWorkoutDraft(userId, date);
+  if (draft && hasCompletedWork(draft)) throw new WorkoutInProgressError(draft);
+}
+
 /**
  * Start a workout from outside the workout page (Plans, Routines).
  *
  * Throws WorkoutInProgressError when this device or the server has a workout
- * with logged sets for the date. Pass that error's `current` as `replacing`
+ * with logged sets for the date. Pass that error's `current` as `agreedToReplace`
  * once the user agrees. The local draft is replaced too: the workout page
  * prefers it, and would otherwise bring the old workout back.
  *
@@ -40,10 +46,13 @@ export async function startWorkoutSession(
   userId: string,
   workout: WorkoutState,
   routineDay: Weekday | null,
-  replacing?: CloudWorkout,
+  agreedToReplace?: CloudWorkout,
 ): Promise<void> {
+  // A workout never changes days. After midnight the answer no longer applies:
+  // reusing its id would be refused, and today may have its own workout.
+  const replacing = agreedToReplace?.date === workout.date ? agreedToReplace : undefined;
+  if (!replacing) assertNoLoggedWork(userId, workout.date);
   const draft = readWorkoutDraft(userId, workout.date);
-  if (!replacing && draft && hasCompletedWork(draft)) throw new WorkoutInProgressError(draft);
 
   const save = (workoutToStart: WorkoutState, replaces?: CloudWorkout) =>
     saveWorkoutAheadOfQueue(userId, workoutToStart, (snapshot) =>
