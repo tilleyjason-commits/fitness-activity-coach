@@ -32,7 +32,7 @@ type Builder = Record<string, ReturnType<typeof vi.fn>> & {
 
 function createBuilder(result: BuilderResult = {}): Builder {
   const builder = {} as Builder;
-  for (const method of ['select', 'insert', 'update', 'delete', 'eq', 'in', 'gte', 'lte', 'order']) {
+  for (const method of ['select', 'insert', 'update', 'delete', 'eq', 'in', 'not', 'gte', 'lte', 'order']) {
     builder[method] = vi.fn(() => builder);
   }
   builder.then = (resolve, reject) =>

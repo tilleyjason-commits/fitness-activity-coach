@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import Dashboard from '~/pages/Dashboard';
 import WeeklySummary from '~/pages/WeeklySummary';
@@ -220,6 +221,68 @@ describe('Home', () => {
     show(<Dashboard />);
     expect(await screen.findByText('Calories at 5000')).toBeInTheDocument();
     expect(synced('calories_daily_range')?.status).toBe('fail');
+  });
+
+  it('brings the card back with an error when a dismissal is not saved', async () => {
+    today.log = log(TUE, { daily_calories: 5000 });
+    setWeek([]);
+    db.syncRecommendations.mockResolvedValue([stored('calories_daily_range', 'Calories at 5000')]);
+    db.dismissRecommendation.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const user = userEvent.setup();
+    show(<Dashboard />);
+    await user.click(await screen.findByRole('button', { name: /dismiss recommendation/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not dismiss/i);
+    expect(screen.getByText('Calories at 5000')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /dismiss recommendation/i }));
+    await waitFor(() => expect(screen.queryByText('Calories at 5000')).not.toBeInTheDocument());
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    consoleError.mockRestore();
+  });
+
+  it('keeps a card whose dismissal failed in its place, ahead of an equal one', async () => {
+    today.log = log(TUE, { daily_calories: 5000 });
+    setWeek([]);
+    db.syncRecommendations.mockResolvedValue([
+      stored('calories_daily_range', 'First card'),
+      stored('sleep_quality_score', 'Second card'),
+    ].map((rec) => ({ ...rec, id: `rec-${rec.message}`, rule_id: 'calories_daily_range' })));
+    let refuse = (_error: Error) => {};
+    db.dismissRecommendation.mockReturnValueOnce(new Promise((_resolve, reject) => { refuse = reject; }));
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const user = userEvent.setup();
+    show(<Dashboard />);
+    await screen.findByText('First card');
+    await user.click(screen.getByRole('button', { name: /dismiss recommendation/i }));
+    expect(await screen.findByText('Second card')).toBeInTheDocument();
+    refuse(new Error('offline'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not dismiss/i);
+    expect(screen.getByText('First card')).toBeInTheDocument();
+    expect(screen.queryByText('Second card')).not.toBeInTheDocument();
+    consoleError.mockRestore();
+  });
+
+  it('does not bring back a card that was resolved while its dismissal failed', async () => {
+    today.log = log(TUE, { daily_calories: 5000 });
+    setWeek([]);
+    db.syncRecommendations.mockResolvedValueOnce([stored('calories_daily_range', 'Calories at 5000')]).mockResolvedValue([]);
+    let refuse = (_error: Error) => {};
+    db.dismissRecommendation.mockReturnValueOnce(new Promise((_resolve, reject) => { refuse = reject; }));
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const user = userEvent.setup();
+    const view = show(<Dashboard />);
+    await user.click(await screen.findByRole('button', { name: /dismiss recommendation/i }));
+    const syncs = db.syncRecommendations.mock.calls.length;
+    today.log = log(TUE, { daily_calories: 2280 });
+    view.rerender(<MemoryRouter><Dashboard /></MemoryRouter>);
+    await waitFor(() => expect(db.syncRecommendations.mock.calls.length).toBeGreaterThan(syncs));
+    refuse(new Error('offline'));
+    await waitFor(() => expect(consoleError).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByText('Calories at 5000')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    consoleError.mockRestore();
   });
 
   it('keeps a stored training warning as it is when the routine cannot be loaded', async () => {

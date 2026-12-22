@@ -427,6 +427,9 @@ export default function Dashboard() {
   const [todayWorkout, setTodayWorkout] = useState<TodayWorkout>({ kind: 'loading' });
   const [workoutAttempt, setWorkoutAttempt] = useState(0);
   const [recsError, setRecsError] = useState(false);
+  /** Hidden while the dismissal is being saved; the card keeps its place in recs. */
+  const [dismissingIds, setDismissingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [failedDismissId, setFailedDismissId] = useState<string | null>(null);
   const [recsAttempt, setRecsAttempt] = useState(0);
   const {
     supplements,
@@ -642,8 +645,11 @@ export default function Dashboard() {
   ]);
 
   const sortedRecs = useMemo(
-    () => [...recs].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]),
-    [recs],
+    () =>
+      recs
+        .filter((rec) => !dismissingIds.has(rec.id))
+        .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]),
+    [recs, dismissingIds],
   );
 
   const sparkData = useMemo(
@@ -658,12 +664,17 @@ export default function Dashboard() {
   );
 
   async function handleDismiss(id: string) {
-    setRecs((current) => current.filter((r) => r.id !== id));
+    setFailedDismissId(null);
+    setDismissingIds((current) => new Set(current).add(id));
     try {
       await dismissRecommendation(id);
+      setRecs((current) => current.filter((r) => r.id !== id));
     } catch (e) {
       console.error(e);
+      setFailedDismissId(id);
     }
+    // Saved: it is gone from recs. Not saved: it shows again, unless a refresh resolved it.
+    setDismissingIds((current) => new Set([...current].filter((other) => other !== id)));
   }
 
   return (
@@ -709,6 +720,11 @@ export default function Dashboard() {
 
       <section className="mb-4" aria-label="Recommendations">
         <h2 className="section-title">Needs attention</h2>
+        {sortedRecs[0] && sortedRecs[0].id === failedDismissId && (
+          <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">
+            Could not dismiss that recommendation. Check your connection and try again.
+          </p>
+        )}
         {loading || supplementsLoading ? (
           <SkeletonCard label="Evaluating today's rules" lines={['w-1/4', 'w-full', 'w-3/5']} />
         ) : sortedRecs.length === 0 && recsError ? (

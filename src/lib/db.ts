@@ -241,20 +241,21 @@ export interface LiveRecommendationDismissal {
 
 /**
  * Persist a dismissal for a recommendation that exists only as a live
- * re-evaluation (no stored row yet). recommendations has no unique key on
- * (user_id, log_date, rule_id), so update any matching rows first and insert
- * only when none exist.
+ * re-evaluation (no stored row yet): update the stored row, or insert one.
  */
 export async function dismissLiveRecommendation(input: LiveRecommendationDismissal): Promise<void> {
-  const { data, error } = await supabase
-    .from('recommendations')
-    .update({ passed: false, dismissed: true, message: input.message })
-    .eq('user_id', input.userId)
-    .eq('log_date', input.logDate)
-    .eq('rule_id', input.ruleId)
-    .select('id');
-  if (error) throw new Error(error.message);
-  if ((data ?? []).length > 0) return;
+  const dismissStored = async (): Promise<boolean> => {
+    const { data, error } = await supabase
+      .from('recommendations')
+      .update({ passed: false, dismissed: true, message: input.message })
+      .eq('user_id', input.userId)
+      .eq('log_date', input.logDate)
+      .eq('rule_id', input.ruleId)
+      .select('id');
+    if (error) throw new Error(error.message);
+    return (data ?? []).length > 0;
+  };
+  if (await dismissStored()) return;
   const row: RecommendationInsert = {
     user_id: input.userId,
     log_date: input.logDate,
@@ -264,9 +265,15 @@ export async function dismissLiveRecommendation(input: LiveRecommendationDismiss
     passed: false,
     dismissed: true,
   };
-  const { error: insertError } = await supabase.from('recommendations').insert(row);
-  if (insertError) throw new Error(insertError.message);
+  const { error } = await supabase.from('recommendations').insert(row);
+  if (!error) return;
+  // Another tab or device saved it in between: dismiss that row.
+  if (error.code === UNIQUE_VIOLATION && (await dismissStored())) return;
+  throw new Error(error.message);
 }
+
+/** Postgres: a row with this (user_id, log_date, rule_id) already exists (migration 030). */
+const UNIQUE_VIOLATION = '23505';
 
 /**
  * One sync in flight per user/date: concurrent runs read the table, decide,
@@ -302,11 +309,12 @@ async function runSyncRecommendations(
   userId: string,
   logDate: string,
   results: RuleResult[],
+  retries = 3,
 ): Promise<Recommendation[]> {
   const existing = await getRecommendations(userId, logDate);
-  // Several rows can exist for one rule and date (no unique constraint). A
+  // Without migration 030 several rows can exist for one rule and date. A
   // manual dismissal (passed=false, dismissed=true) decides for the rule;
-  // otherwise the last row read does, as before.
+  // otherwise the last row read does.
   const rowsByRuleId = new Map<string, Recommendation[]>();
   for (const rec of existing) {
     rowsByRuleId.set(rec.rule_id, [...(rowsByRuleId.get(rec.rule_id) ?? []), rec]);
@@ -338,10 +346,13 @@ async function runSyncRecommendations(
         // failures (passed=false, dismissed=true) are left untouched.
         const patch: Partial<Recommendation> = { passed: false, message: result.message };
         if (current.passed) patch.dismissed = false;
-        const { error } = await supabase
-          .from('recommendations')
-          .update(patch)
-          .eq('id', current.id);
+        const update = supabase.from('recommendations').update(patch).eq('id', current.id);
+        // Only while it is still as it was read. Another tab may have resurfaced
+        // it for the user to dismiss, or resolved it; setting only passed=false
+        // on a resolved row would look like a manual dismissal.
+        const { error } = await (current.passed
+          ? update.eq('passed', true)
+          : update.not('passed', 'is', true));
         if (error) throw new Error(error.message);
       }
     } else if (result.status === 'pass') {
@@ -364,7 +375,8 @@ async function runSyncRecommendations(
         const { error } = await supabase
           .from('recommendations')
           .update({ passed: true, dismissed: true })
-          .eq('id', row.id);
+          .eq('id', row.id)
+          .not('dismissed', 'is', true);
         if (error) throw new Error(error.message);
       }
     }
@@ -372,6 +384,11 @@ async function runSyncRecommendations(
 
   if (inserts.length > 0) {
     const { error } = await supabase.from('recommendations').insert(inserts);
+    // Another tab or device saved one of these first, which refuses the whole
+    // batch. Decide again from what is stored now.
+    if (error?.code === UNIQUE_VIOLATION && retries > 0) {
+      return runSyncRecommendations(userId, logDate, results, retries - 1);
+    }
     if (error) throw new Error(error.message);
   }
 
