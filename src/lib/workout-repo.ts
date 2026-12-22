@@ -42,9 +42,6 @@ const SET_COLUMNS =
 const CARDIO_COLUMNS =
   'id, workout_id, equipment_id, equipment_name, equipment_category, duration_minutes, distance_miles, sort_order';
 
-/** A workout's children, nested so they always belong to the same version of it. */
-const CHILD_COLUMNS = `workout_exercises(${EXERCISE_COLUMNS}, workout_sets(${SET_COLUMNS})), workout_cardio(${CARDIO_COLUMNS})`;
-
 interface NestedWorkoutRow extends WorkoutRow {
   workout_exercises: (WorkoutExerciseRow & { workout_sets: WorkoutSetRow[] })[];
   workout_cardio: WorkoutCardioRow[];
@@ -57,11 +54,18 @@ interface NestedWorkoutRow extends WorkoutRow {
 function selectWholeWorkout(userId: string) {
   return supabase
     .from('workouts')
-    .select(`${SYNC_COLUMNS}, ${CHILD_COLUMNS}`)
+    .select(
+      `${SYNC_COLUMNS}, workout_exercises(${EXERCISE_COLUMNS}, workout_sets(${SET_COLUMNS})), workout_cardio(${CARDIO_COLUMNS})`,
+    )
     .eq('user_id', userId);
 }
 
-function flattenWorkout(row: NestedWorkoutRow): LoadedWorkoutData {
+type HistoryRow = LoadedWorkoutData['workout'] & {
+  workout_exercises: (LoadedWorkoutData['exercises'][number] & { workout_sets: LoadedWorkoutData['sets'] })[];
+  workout_cardio: LoadedWorkoutData['cardio'];
+};
+
+function flattenWorkout(row: HistoryRow): LoadedWorkoutData {
   const exercises = [...row.workout_exercises].sort((a, b) => a.sort_order - b.sort_order);
   return {
     workout: row,
@@ -126,29 +130,43 @@ export async function getCompletedWorkoutsBetween(
 }
 
 const HISTORY_PAGE = 200;
+/** Only what a history entry shows: a long history is thousands of sets. */
+const HISTORY_COLUMNS = `id, workout_date, created_at, updated_at,
+  workout_exercises(id, exercise_id, exercise_name, muscle_group, target_sets, target_reps, target_weight, sort_order,
+    log_type, notes, rest_seconds, superset_group,
+    workout_sets(workout_exercise_id, set_number, reps, weight, rir, completed, set_type, duration_seconds)),
+  workout_cardio(equipment_id, equipment_name, equipment_category, duration_minutes, distance_miles, sort_order)`;
 
 /**
  * Completed workouts, newest first. The API returns at most 1000 rows per list
  * and cuts the rest off silently, so sets are read inside their workout, where
  * the limit applies to each exercise, and workouts are read in pages.
+ *
+ * Each page starts again at the last date read instead of at a row number:
+ * finishing, reopening or deleting a workout meanwhile moves the row numbers.
  */
 export async function getWorkoutHistory(userId: string): Promise<WorkoutHistoryEntry[]> {
-  // By id: a workout finished between two pages moves one into the next page.
-  const rows = new Map<string, NestedWorkoutRow>();
-  for (let from = 0; ; from += HISTORY_PAGE) {
-    const { data, error } = await supabase
+  const rows = new Map<string, HistoryRow>();
+  let lastDate: string | null = null;
+  for (;;) {
+    let query = supabase
       .from('workouts')
-      .select(`${WORKOUT_COLUMNS}, ${CHILD_COLUMNS}`)
+      .select(HISTORY_COLUMNS)
       .eq('user_id', userId)
-      .eq('status', 'completed')
+      .eq('status', 'completed');
+    if (lastDate) query = query.lte('workout_date', lastDate);
+    const { data, error } = await query
       .order('workout_date', { ascending: false })
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
-      .range(from, from + HISTORY_PAGE - 1);
+      .limit(HISTORY_PAGE);
     if (error) throw new Error(error.message);
-    const page = (data ?? []) as unknown as NestedWorkoutRow[];
+    const page = (data ?? []) as unknown as HistoryRow[];
     for (const row of page) rows.set(row.id, row);
     if (page.length < HISTORY_PAGE) break;
+    const pageEnd = page[page.length - 1].workout_date;
+    if (pageEnd === lastDate) throw new Error(`Too many workouts on ${pageEnd} to load your history`);
+    lastDate = pageEnd;
   }
   return [...rows.values()].map((row) => mapWorkoutToHistoryEntry(flattenWorkout(row)));
 }

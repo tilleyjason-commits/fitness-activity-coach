@@ -76,6 +76,19 @@ describe('muscle balance and strength history', () => {
     expect(result.byMuscle[0]).toEqual({ muscle: 'Chest', sets: 2 });
   });
 
+  it('ends on the later of two workouts on one day', () => {
+    const bench = (weight: number, reps: number) => [{
+      id: 'bench', name: 'Bench', muscleGroup: 'Chest', sets: [{ reps, weight, rir: 1, completed: true }],
+    }];
+    // Newest first, as the history is loaded.
+    const points = strengthHistory([
+      { date: '2026-12-02', exercises: bench(205, 5) },
+      { date: '2026-12-02', exercises: bench(185, 8) },
+      { date: '2026-12-01', exercises: bench(175, 8) },
+    ], 'bench');
+    expect(points.map((point) => point.weight)).toEqual([175, 185, 205]);
+  });
+
   it('keeps one point per session that has a working estimated max', () => {
     const points = strengthHistory(
       [

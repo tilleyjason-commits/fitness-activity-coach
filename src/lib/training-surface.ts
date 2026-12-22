@@ -245,12 +245,13 @@ export function buildScorecard(
   };
 }
 
+/** Oldest first, from sessions given newest first (two can share a date). */
 export function strengthHistory(
   sessions: { date: string; exercises: ScoredExercise[] }[],
   exerciseId: string,
 ): StrengthPoint[] {
   const points: StrengthPoint[] = [];
-  for (const session of sessions) {
+  for (const session of [...sessions].reverse()) {
     const match = session.exercises.find((exercise) => exercise.id === exerciseId);
     if (!match) continue;
     const e1rm = bestE1rm(match.sets);

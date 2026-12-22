@@ -8,17 +8,38 @@ const REST_CAP = 1000;
 const api = vi.hoisted(() => ({
   workouts: [] as unknown[],
   requests: [] as { table: string; ids: number }[],
-  failFrom: null as number | null,
+  failOnRequest: null as number | null,
   afterRequest: null as null | (() => void),
 }));
 
-/** Like the hosted API: filters, orders and ranges apply, and every list stops at 1000 rows. */
+/** Like the hosted API: only selected columns come back, and every list stops at 1000 rows. */
 function capped(value: unknown): unknown {
   if (Array.isArray(value)) return value.slice(0, REST_CAP).map(capped);
   if (value && typeof value === 'object') {
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, capped(item)]));
   }
   return value;
+}
+
+/** Splits "a, b(c, d)" at its outer commas. */
+function columnsOf(select: string): string[] {
+  const parts = [''];
+  let depth = 0;
+  for (const char of select) {
+    if (char === '(') depth += 1;
+    if (char === ')') depth -= 1;
+    if (char === ',' && depth === 0) parts.push('');
+    else parts[parts.length - 1] += char;
+  }
+  return parts.map((part) => part.trim());
+}
+
+function project(row: Row, select: string): Row {
+  return Object.fromEntries(columnsOf(select).map((column) => {
+    const nested = /^(\w+)\((.*)\)$/s.exec(column);
+    if (!nested) return [column, row[column]];
+    return [nested[1], (row[nested[1]] as Row[]).map((child) => project(child, nested[2]))];
+  })) as Row;
 }
 
 vi.mock('./supabase', () => ({
@@ -34,10 +55,22 @@ vi.mock('./supabase', () => ({
       } as Record<string, Row[]>)[table];
       const orders: { column: string; up: boolean }[] = [];
       const request = { table, ids: 0 };
+      let columns = '';
       let from = 0;
       let to = Infinity;
       const query = {
-        select: () => query,
+        select: (value: string) => {
+          columns = value;
+          return query;
+        },
+        lte: (column: string, value: string) => {
+          rows = rows.filter((row) => (row[column] as string) <= value);
+          return query;
+        },
+        limit: (count: number) => {
+          to = count;
+          return query;
+        },
         eq: (column: string, value: unknown) => {
           rows = rows.filter((row) => row[column] === value);
           return query;
@@ -59,7 +92,7 @@ vi.mock('./supabase', () => ({
         },
         then: (resolve: (value: unknown) => unknown) => {
           api.requests.push(request);
-          if (api.failFrom !== null && from >= api.failFrom) {
+          if (api.requests.length === api.failOnRequest) {
             return Promise.resolve({ data: null, error: { message: 'page failed' } }).then(resolve);
           }
           const sorted = [...rows].sort((a, b) => {
@@ -69,7 +102,7 @@ vi.mock('./supabase', () => ({
             }
             return 0;
           });
-          const data = capped(sorted.slice(from, to));
+          const data = capped(sorted.slice(from, to).map((row) => project(row, columns)));
           const hook = api.afterRequest;
           api.afterRequest = null;
           hook?.();
@@ -122,7 +155,7 @@ const many = (count: number, exercises = 1, sets = 1) =>
   Array.from({ length: count }, (_, n) => workout(n, exercises, sets));
 
 beforeEach(() => {
-  Object.assign(api, { workouts: [], requests: [], failFrom: null, afterRequest: null });
+  Object.assign(api, { workouts: [], requests: [], failOnRequest: null, afterRequest: null });
 });
 
 describe('getWorkoutHistory', () => {
@@ -161,11 +194,36 @@ describe('getWorkoutHistory', () => {
     const ids = (await getWorkoutHistory('user-1')).map((entry) => entry.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toHaveLength(300);
+    expect(api.requests.length).toBeGreaterThan(1);
+  });
+
+  it.each([
+    ['reopened', (rows: Workout[]) => { rows[295].status = 'active'; }],
+    ['deleted', (rows: Workout[]) => { rows.splice(295, 1); }],
+  ])('skips no other workout when one is %s between two pages', async (_what, change) => {
+    api.workouts = many(300);
+    api.afterRequest = () => change(api.workouts as Workout[]);
+    const dates = (await getWorkoutHistory('user-1')).map((entry) => entry.date);
+    expect(dates).toEqual(Array.from({ length: 300 }, (_, n) => day(299 - n)));
+    expect(api.requests.length).toBeGreaterThan(1);
+  });
+
+  it('keeps every workout of a day that falls on two pages', async () => {
+    // Positions 198 to 201, newest first, share one date.
+    api.workouts = many(300).map((row, n) => (n >= 98 && n <= 101 ? { ...row, workout_date: day(101) } : row));
+    const ids = (await getWorkoutHistory('user-1')).map((entry) => entry.id);
+    expect(new Set(ids).size).toBe(300);
+    expect(ids).toHaveLength(300);
+  });
+
+  it('fails instead of looping or cutting off when one day fills a page', async () => {
+    api.workouts = many(250).map((row) => ({ ...row, workout_date: day(1) }));
+    await expect(getWorkoutHistory('user-1')).rejects.toThrow(/too many workouts/i);
   });
 
   it('fails as a whole when a later page fails', async () => {
     api.workouts = many(300);
-    api.failFrom = 200;
+    api.failOnRequest = 2;
     await expect(getWorkoutHistory('user-1')).rejects.toThrow('page failed');
   });
 
@@ -182,6 +240,21 @@ describe('getWorkoutHistory', () => {
     const cardio = (id: string, sort_order: number) => ({
       id, equipment_id: id, equipment_name: id, equipment_category: 'Cardio', duration_minutes: 10, distance_miles: 1, sort_order,
     });
+    const lift = workout(1).workout_exercises[0];
+    api.workouts = [
+      workout(2, 0, 0, {
+        workout_exercises: [{
+          ...lift, log_type: 'duration', notes: 'slow', rest_seconds: 75, superset_group: 2,
+          workout_sets: [{ ...lift.workout_sets[0], set_type: 'warmup', duration_seconds: 40, rir: null, completed: false }],
+        }],
+      }),
+    ];
+    expect((await getWorkoutHistory('user-1'))[0].exercises).toEqual([{
+      exercise: { id: 'x0', name: 'Lift 0', muscleGroup: 'Back' },
+      sets: [{ reps: 8, weight: 100, rir: null, completed: false, setType: 'warmup', durationSeconds: 40 }],
+      targetSets: 1, targetReps: 8, targetWeight: 100, logType: 'duration', notes: 'slow', restSeconds: 75, supersetGroup: 2,
+    }]);
+
     api.workouts = [workout(1, 3, 3, { workout_cardio: [cardio('bike', 1), cardio('treadmill', 0)] })];
     const [entry] = await getWorkoutHistory('user-1');
     expect(entry.exercises.map((exercise) => exercise.exercise.id)).toEqual(['x0', 'x1', 'x2']);
