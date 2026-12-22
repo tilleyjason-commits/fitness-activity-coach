@@ -33,7 +33,13 @@ import {
 } from '~/lib/training-surface';
 import type { WorkoutState } from '~/lib/types';
 import { friendlyErrorMessage, logTechnicalError, type UserErrorContext } from '~/lib/user-errors';
-import { WEEKDAYS, createWorkoutExercise, getTodayWeekday } from '~/lib/workout-mappers';
+import {
+  WEEKDAYS,
+  createWorkoutExercise,
+  fillWeightsFromHistory,
+  getTodayWeekday,
+  needsWeight,
+} from '~/lib/workout-mappers';
 import { getWorkoutHistory } from '~/lib/workout-repo';
 import { startWorkoutSession, WorkoutInProgressError } from '~/lib/workout-start';
 import type { CloudWorkout } from '~/lib/workout-sync';
@@ -41,6 +47,8 @@ import type { CloudWorkout } from '~/lib/workout-sync';
 const FOCI: PlanFocus[] = ['bulking', 'maintaining', 'cutting', 'sport'];
 const LEVELS: PlanLevel[] = ['beginner', 'intermediate', 'advanced'];
 const MAX_WEEKS = 12;
+/** Starting a workout matters more than its suggested weights. */
+const HISTORY_WAIT_MS = 4000;
 const SECONDARY =
   'min-h-11 rounded-xl border border-slate-300 px-3 text-sm font-semibold disabled:opacity-50 dark:border-slate-600';
 
@@ -77,6 +85,26 @@ function workingSet(index: number): PlanExerciseDraft['sets'][number] {
     durationSeconds: null,
     restSeconds: 90,
   };
+}
+
+/** Last time's weights where the plan has none, or the workout as planned when history is unavailable. */
+async function withLastWeights(userId: string, workout: WorkoutState): Promise<WorkoutState> {
+  if (!workout.exercises.some((item) => item.sets.some((set) => needsWeight(item, set)))) return workout;
+  let timer: number | undefined;
+  try {
+    const history = await Promise.race([
+      getWorkoutHistory(userId),
+      new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => reject(new Error('Workout history took too long')), HISTORY_WAIT_MS);
+      }),
+    ]);
+    return fillWeightsFromHistory(workout, history);
+  } catch (e) {
+    logTechnicalError('plans', e);
+    return workout;
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 /** A question asked before something is discarded, shown next to its trigger. */
@@ -433,7 +461,7 @@ function PlansEditor() {
     setBusy('starting');
     setStartError(null);
     try {
-      await startWorkoutSession(user.id, workout, null, replacing);
+      await startWorkoutSession(user.id, await withLastWeights(user.id, workout), null, replacing);
       navigate('/training');
     } catch (e) {
       if (e instanceof WorkoutInProgressError) setInProgress(e.current);

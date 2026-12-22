@@ -479,6 +479,59 @@ describe('starting a day', () => {
     expect(isWorkoutFromHistory('user-1', workout.date)).toBe(true);
   });
 
+  describe('without planned weights', () => {
+    beforeEach(() => {
+      server.a.days[0].exercises[0].sets.forEach((set) => {
+        set.weight = 0;
+      });
+    });
+    const started = () => repo.saveWorkoutState.mock.calls[0][1].exercises[0];
+    const weights = () => started().sets.map((set: { weight: number }) => set.weight);
+
+    it('opens with the weights from last time', async () => {
+      const user = userEvent.setup();
+      repo.getWorkoutHistory.mockResolvedValue([{
+        date: '2020-01-06',
+        exercises: [{
+          exercise: { id: 'alpha lift' },
+          sets: [{ reps: 6, weight: 135, rir: 1, completed: true, setType: 'working' }],
+        }],
+      }]);
+      renderPage();
+      await user.click(await screen.findByRole('button', { name: 'Start this day' }));
+      await screen.findByText('Training page');
+      expect(weights()).toEqual([0, 135]);
+      expect(started()).toMatchObject({ targetReps: 8, targetWeight: 135 });
+    });
+
+    it('still starts when history cannot be loaded', async () => {
+      const user = userEvent.setup();
+      repo.getWorkoutHistory.mockRejectedValue(new Error('Failed to fetch'));
+      renderPage();
+      await user.click(await screen.findByRole('button', { name: 'Start this day' }));
+      await screen.findByText('Training page');
+      expect(weights()).toEqual([0, 0]);
+    });
+
+    it('does not wait forever for history', async () => {
+      const user = userEvent.setup();
+      repo.getWorkoutHistory.mockReturnValue(new Promise(() => {}));
+      renderPage();
+      await user.click(await screen.findByRole('button', { name: 'Start this day' }));
+      expect(button('Start this day')).toBeDisabled();
+      expect(await screen.findByText('Training page', {}, { timeout: 5000 })).toBeInTheDocument();
+      expect(weights()).toEqual([0, 0]);
+    }, 10_000);
+  });
+
+  it('does not load history when every working set has a weight', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: 'Start this day' }));
+    await screen.findByText('Training page');
+    expect(repo.getWorkoutHistory).not.toHaveBeenCalled();
+  });
+
   it('is unavailable for a day without exercises', async () => {
     const user = userEvent.setup();
     renderPage();
