@@ -523,7 +523,7 @@ export async function deleteMeal(dailyLogId: string, mealSlot: MealSlot): Promis
   if (error) throw requestError(`Meal delete failed (delete_meal): ${error.message}`, error, status);
 }
 
-/** Ask the calculate-macros Edge Function (OpenRouter first, NVIDIA fallback). */
+/** Ask the calculate-macros Edge Function (OpenRouter). */
 export async function calculateMacros(
   description: string,
   mealSlot: MealSlot,

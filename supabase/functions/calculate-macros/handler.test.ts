@@ -12,7 +12,7 @@ import {
 /**
  * Unit tests for the calculate-macros Edge Function core. The handler is
  * dependency-injected so these tests cover auth rejection, rate limiting,
- * OpenRouter→NVIDIA fallback (never silent), provider failure mapping, and
+ * retries, provider failure mapping, and
  * log hygiene without Deno or network access.
  */
 
@@ -45,17 +45,13 @@ function openrouterOk(): ProviderAttempt {
   return { provider: 'openrouter', model: 'openai/gpt-4o-mini', response: providerOk(SAMPLE_FOODS) };
 }
 
-function nvidiaOk(): ProviderAttempt {
-  return { provider: 'nvidia', model: 'z-ai/glm-5.2', response: providerOk(SAMPLE_FOODS) };
-}
-
 function makeDeps(overrides: Partial<MacroHandlerDeps> = {}): MacroHandlerDeps {
   return {
     verifyUser: vi.fn().mockResolvedValue('user-1'),
     consumeRateLimit: vi.fn().mockResolvedValue({ allowed: true }),
-    callPrimaryProvider: vi.fn().mockResolvedValue(openrouterOk()),
-    callPhotoProvider: vi.fn().mockResolvedValue(openrouterOk()),
-    callFallbackProvider: vi.fn().mockResolvedValue(nvidiaOk()),
+    // A new response each time: a body can be read only once.
+    callTextProvider: vi.fn(async () => openrouterOk()),
+    callPhotoProvider: vi.fn(async () => openrouterOk()),
     log: vi.fn(),
     ...overrides,
   };
@@ -69,7 +65,10 @@ function post(body: unknown, headers: Record<string, string> = {}): Request {
   });
 }
 
-import { requestPhotoEstimate } from './photo-provider.ts';
+import handlerSource from './handler.ts?raw';
+import indexSource from './index.ts?raw';
+import { requestPhotoEstimate, requestTextEstimate } from './openrouter.ts';
+import openrouterSource from './openrouter.ts?raw';
 
 it('uses inline photo input and retention-restricted OpenRouter routing', async () => {
   const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response('{}'));
@@ -86,6 +85,30 @@ it('uses inline photo input and retention-restricted OpenRouter routing', async 
     { type: 'text', text: expect.stringContaining('lunch') },
     { type: 'image_url', image_url: { url: photo } },
   ]);
+});
+
+it('sends typed meals with the same no-retention routing and time limit as photos', async () => {
+  const timeout = vi.spyOn(AbortSignal, 'timeout');
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response('{}'));
+  await requestPhotoEstimate('data:image/jpeg;base64,/9j/2Q==', 'lunch', 'test-key', fetcher);
+  await requestTextEstimate(DESCRIPTION, 'dinner', 'test-key', fetcher);
+  const [photoCall, textCall] = fetcher.mock.calls;
+  const body = JSON.parse(String(textCall[1]?.body));
+  expect(textCall[0]).toBe('https://openrouter.ai/api/v1/chat/completions');
+  expect(textCall[1]?.redirect).toBe('error');
+  expect(textCall[1]?.signal).toBeInstanceOf(AbortSignal);
+  expect(timeout.mock.calls).toEqual([[30_000], [30_000]]);
+  expect(body.provider).toEqual({ zdr: true, data_collection: 'deny', require_parameters: true });
+  expect(body.provider).toEqual(JSON.parse(String(photoCall[1]?.body)).provider);
+  expect(body.messages[1]).toEqual({ role: 'user', content: `Meal slot: dinner\nMeal description: ${DESCRIPTION}` });
+  expect(body.messages[0].content).toMatch(/USDA/);
+  timeout.mockRestore();
+});
+
+it('does not send a request without an API key', async () => {
+  const fetcher = vi.fn<typeof fetch>();
+  await expect(requestTextEstimate(DESCRIPTION, 'lunch', '', fetcher)).rejects.toThrow(/not configured/);
+  expect(fetcher).not.toHaveBeenCalled();
 });
 
 const VALID_BODY = { description: DESCRIPTION, meal_slot: 'lunch' };
@@ -108,8 +131,7 @@ describe('calculate-macros handler', () => {
     expect((await response.json()).meal_total).toEqual(SAMPLE_FOODS.meal_total);
     expect(deps.consumeRateLimit).toHaveBeenCalledExactlyOnceWith('user-1', AUTH.Authorization);
     expect(deps.callPhotoProvider).toHaveBeenCalledExactlyOnceWith(photo, 'lunch');
-    expect(deps.callPrimaryProvider).not.toHaveBeenCalled();
-    expect(deps.callFallbackProvider).not.toHaveBeenCalled();
+    expect(deps.callTextProvider).not.toHaveBeenCalled();
     expect(deps.log).not.toHaveBeenCalled();
   });
 
@@ -137,14 +159,13 @@ describe('calculate-macros handler', () => {
     expect(deps.callPhotoProvider).not.toHaveBeenCalled();
   });
 
-  it('does not retry or send photos to the text fallback when the provider is unavailable', async () => {
+  it('does not retry or send photos as text when the provider is unavailable', async () => {
     deps = makeDeps({ callPhotoProvider: vi.fn().mockRejectedValue(new Error(photo)) });
     const response = await createMacroHandler(deps)(post(photoBody, AUTH));
     expect(response.status).toBe(503);
     expect(await response.text()).not.toContain(photo);
     expect(JSON.stringify(vi.mocked(deps.log).mock.calls)).not.toContain(photo);
     expect(deps.callPhotoProvider).toHaveBeenCalledTimes(1);
-    expect(deps.callFallbackProvider).not.toHaveBeenCalled();
   });
 
   it('does not offer a meal to save when the AI sees no food', async () => {
@@ -154,7 +175,6 @@ describe('calculate-macros handler', () => {
     const response = await createMacroHandler(deps)(post(photoBody, AUTH));
     expect(response.status).toBe(422);
     expect((await response.json()).error.code).toBe('no_food_detected');
-    expect(deps.callFallbackProvider).not.toHaveBeenCalled();
   });
 
   it('rejects requests without an Authorization header with 401 before touching the provider', async () => {
@@ -163,7 +183,7 @@ describe('calculate-macros handler', () => {
     expect(res.status).toBe(401);
     const body = await res.json();
     expect(body.error.code).toBe('unauthenticated');
-    expect(deps.callPrimaryProvider).not.toHaveBeenCalled();
+    expect(deps.callTextProvider).not.toHaveBeenCalled();
     expect(deps.consumeRateLimit).not.toHaveBeenCalled();
   });
 
@@ -172,7 +192,7 @@ describe('calculate-macros handler', () => {
     const handler = createMacroHandler(deps);
     const res = await handler(post(VALID_BODY, AUTH));
     expect(res.status).toBe(401);
-    expect(deps.callPrimaryProvider).not.toHaveBeenCalled();
+    expect(deps.callTextProvider).not.toHaveBeenCalled();
   });
 
   it('never trusts a user id in the request JSON — identity comes from the verified JWT only', async () => {
@@ -196,94 +216,54 @@ describe('calculate-macros handler', () => {
     expect(res.status).toBe(429);
     const body = await res.json();
     expect(body.error.code).toBe('rate_limited');
-    expect(deps.callPrimaryProvider).not.toHaveBeenCalled();
+    expect(deps.callTextProvider).not.toHaveBeenCalled();
   });
 
-  it('returns OpenRouter success without calling the fallback and sets fallback:false', async () => {
-    const handler = createMacroHandler(deps);
-    const res = await handler(post(VALID_BODY, AUTH));
+  const reply = (response: Response): ProviderAttempt => ({ provider: 'openrouter', model: 'openai/gpt-4o-mini', response });
+
+  it('returns a typed estimate from one request', async () => {
+    const res = await createMacroHandler(deps)(post(VALID_BODY, AUTH));
     expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.provider).toBe('openrouter');
-    expect(body.model).toBe('openai/gpt-4o-mini');
-    expect(body.fallback).toBe(false);
-    expect(body.foods).toHaveLength(1);
-    expect(deps.callFallbackProvider).not.toHaveBeenCalled();
+    expect(await res.json()).toMatchObject({ provider: 'openrouter', model: 'openai/gpt-4o-mini', meal_total: SAMPLE_FOODS.meal_total });
+    expect(deps.callTextProvider).toHaveBeenCalledExactlyOnceWith(DESCRIPTION, 'lunch');
+    expect(deps.callPhotoProvider).not.toHaveBeenCalled();
   });
 
-  it('falls back to NVIDIA on OpenRouter 429 and announces fallback:true (never silent)', async () => {
-    deps = makeDeps({
-      callPrimaryProvider: vi.fn().mockResolvedValue({
-        provider: 'openrouter',
-        model: 'openai/gpt-4o-mini',
-        response: new Response('rate limited', { status: 429 }),
-      }),
-    });
-    const handler = createMacroHandler(deps);
-    const res = await handler(post(VALID_BODY, AUTH));
+  it.each([429, 500, 503])('tries a typed meal once more after a %i', async (status) => {
+    deps.callTextProvider = vi.fn()
+      .mockResolvedValueOnce(reply(new Response('busy', { status })))
+      .mockResolvedValueOnce(openrouterOk());
+    const res = await createMacroHandler(deps)(post(VALID_BODY, AUTH));
     expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.fallback).toBe(true);
-    expect(body.provider).toBe('nvidia');
-    expect(body.model).toBe('z-ai/glm-5.2');
-    expect(body.fallback_reason).toMatch(/rate-limiting|OpenRouter/i);
-    expect(deps.callFallbackProvider).toHaveBeenCalledTimes(1);
-    // NVIDIA gets one initial attempt + one retry on transient 429.
-    expect(deps.callPrimaryProvider).toHaveBeenCalledTimes(2);
+    expect(deps.callTextProvider).toHaveBeenCalledTimes(2);
   });
 
-  it('falls back to NVIDIA when OpenRouter output is unparseable', async () => {
-    deps = makeDeps({
-      callPrimaryProvider: vi.fn().mockResolvedValue({
-        provider: 'openrouter',
-        model: 'openai/gpt-4o-mini',
-        response: providerOk('this is not the JSON you are looking for'),
-      }),
-    });
-    const handler = createMacroHandler(deps);
-    const res = await handler(post(VALID_BODY, AUTH));
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.fallback).toBe(true);
-    expect(body.provider).toBe('nvidia');
-  });
-
-  it('returns 503 when OpenRouter fails and NVIDIA is not configured', async () => {
-    deps = makeDeps({
-      callPrimaryProvider: vi.fn().mockResolvedValue({
-        provider: 'openrouter',
-        model: 'openai/gpt-4o-mini',
-        response: new Response('rate limited', { status: 429 }),
-      }),
-      callFallbackProvider: vi.fn().mockResolvedValue(null),
-    });
-    const handler = createMacroHandler(deps);
-    const res = await handler(post(VALID_BODY, AUTH));
+  it.each([
+    ['stays down', () => Promise.resolve(reply(new Response('down', { status: 503 }))), 2],
+    ['refuses the request', () => Promise.resolve(reply(new Response('no', { status: 404 }))), 1],
+    ['cannot be reached or takes too long', () => Promise.reject(new DOMException('timed out', 'TimeoutError')), 1],
+  ])('asks the user to retry or type the macros when the AI %s', async (_case, call, calls) => {
+    deps.callTextProvider = vi.fn(call);
+    const res = await createMacroHandler(deps)(post(VALID_BODY, AUTH));
     expect(res.status).toBe(503);
-    const body = await res.json();
-    expect(body.error.code).toBe('provider_unavailable');
-    expect(body.error.message).toMatch(/NVIDIA|not configured/i);
+    expect((await res.json()).error).toEqual({
+      code: 'provider_unavailable',
+      message: 'AI estimates are unavailable right now. Retry or enter the meal manually.',
+    });
+    expect(deps.callTextProvider).toHaveBeenCalledTimes(calls);
   });
 
-  it('returns 503 when both providers fail', async () => {
-    deps = makeDeps({
-      callPrimaryProvider: vi.fn().mockResolvedValue({
-        provider: 'openrouter',
-        model: 'openai/gpt-4o-mini',
-        response: new Response('down', { status: 503 }),
-      }),
-      callFallbackProvider: vi.fn().mockResolvedValue({
-        provider: 'nvidia',
-        model: 'z-ai/glm-5.2',
-        response: new Response('down', { status: 503 }),
-      }),
-    });
-    const handler = createMacroHandler(deps);
-    const res = await handler(post(VALID_BODY, AUTH));
-    expect(res.status).toBe(503);
-    const body = await res.json();
-    expect(body.error.code).toBe('provider_unavailable');
-    expect(body.error.message).toMatch(/NVIDIA/i);
+  it('reports an estimate it cannot read', async () => {
+    deps.callTextProvider = vi.fn().mockResolvedValue(reply(providerOk('this is not the JSON you are looking for')));
+    const res = await createMacroHandler(deps)(post(VALID_BODY, AUTH));
+    expect(res.status).toBe(502);
+    expect((await res.json()).error.code).toBe('provider_invalid_output');
+  });
+
+  it('knows only one AI service', () => {
+    const source = indexSource + handlerSource + openrouterSource;
+    expect(source.match(/https:\/\/[^/'"]+/g)).toEqual(['https://openrouter.ai']);
+    expect(source).not.toMatch(/nvidia/i);
   });
 
   it('accepts authenticated pre_workout_snack and bedtime_snack slots', async () => {
@@ -291,7 +271,7 @@ describe('calculate-macros handler', () => {
     for (const meal_slot of ['pre_workout_snack', 'bedtime_snack'] as const) {
       const res = await handler(post({ description: DESCRIPTION, meal_slot }, AUTH));
       expect(res.status).toBe(200);
-      expect(deps.callPrimaryProvider).toHaveBeenCalledWith(DESCRIPTION, meal_slot);
+      expect(deps.callTextProvider).toHaveBeenCalledWith(DESCRIPTION, meal_slot);
     }
   });
 
@@ -300,7 +280,7 @@ describe('calculate-macros handler', () => {
     const res = await handler(post({ description: DESCRIPTION, meal_slot: 'brunch' }, AUTH));
     expect(res.status).toBe(400);
     expect(deps.consumeRateLimit).not.toHaveBeenCalled();
-    expect(deps.callPrimaryProvider).not.toHaveBeenCalled();
+    expect(deps.callTextProvider).not.toHaveBeenCalled();
   });
 
   it('rejects oversized descriptions before rate limiting or provider access', async () => {
@@ -310,7 +290,7 @@ describe('calculate-macros handler', () => {
     );
     expect(res.status).toBe(400);
     expect(deps.consumeRateLimit).not.toHaveBeenCalled();
-    expect(deps.callPrimaryProvider).not.toHaveBeenCalled();
+    expect(deps.callTextProvider).not.toHaveBeenCalled();
   });
 
   it('rejects non-string descriptions before rate limiting', async () => {
@@ -340,15 +320,10 @@ describe('calculate-macros handler', () => {
 
   it('never logs the meal description, auth header, or provider body', async () => {
     deps = makeDeps({
-      callPrimaryProvider: vi.fn().mockResolvedValue({
+      callTextProvider: vi.fn().mockResolvedValue({
         provider: 'openrouter',
         model: 'openai/gpt-4o-mini',
         response: new Response('provider secret sauce diagnostics', { status: 500 }),
-      }),
-      callFallbackProvider: vi.fn().mockResolvedValue({
-        provider: 'nvidia',
-        model: 'z-ai/glm-5.2',
-        response: new Response('also secret', { status: 500 }),
       }),
     });
     const handler = createMacroHandler(deps);

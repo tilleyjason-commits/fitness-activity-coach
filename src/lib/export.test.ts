@@ -348,6 +348,38 @@ function seedBaseTables() {
   tables.progress_photos = [
     { id: 'ph-1', user_id: 'u1', taken_on: '2026-12-20', caption: 'Front relaxed', storage_path: 'u1/photo-1.jpg' },
   ];
+  tables.exercise_logs = [
+    {
+      id: 'el-1', daily_log_id: 'dl-1', exercise_name: 'Correction row', sets_completed: 3, target_sets: 4,
+      reps_completed: 9, target_reps: '8-10', weight_lb: 95.5, rir: 1, notes: '=felt easy', created_at: '2026-12-20T10:00:00Z',
+    },
+  ];
+  tables.custom_exercises = [
+    {
+      id: 'ce-1', user_id: 'u1', name: 'Sled push', muscle_group: 'Legs', equipment: 'Sled', log_type: 'duration',
+      cue: 'stay low', created_at: '2026-12-01T00:00:00Z',
+    },
+  ];
+  tables.overload_decisions = [
+    {
+      id: 'od-1', user_id: 'u1', exercise_id: 'bench', workout_date: '2026-12-20', decision: 'accept',
+      suggested_reps: 9, suggested_weight: 190, created_at: '2026-12-20T10:00:00Z',
+    },
+  ];
+  tables.recommendations = [
+    {
+      id: 'rec-1', user_id: 'u1', log_date: '2026-12-20', rule_id: 'protein_daily_target', message: 'Protein at 131g',
+      severity: 'high', passed: false, dismissed: true, created_at: '2026-12-20T20:00:00Z',
+    },
+  ];
+  tables.weekly_summaries = [
+    {
+      id: 'wk-1', user_id: 'u1', week_start: '2026-12-14', training_compliance_pct: 80, protein_avg_g: 171.5, calories_avg: 2210,
+      casein_compliance_pct: 60, snack_3pm_compliance_pct: 70, caffeine_cutoff_pct: 90, sleep_quality_avg: 3.5,
+      candy_cravings_total: 2, weight_change_lb: -0.8, waist_change_inches: null, compliance_pct: 77, weakest_area: 'sleep',
+      created_at: '2026-12-20T20:00:00Z',
+    },
+  ];
 }
 
 let capturedBlob: Blob | null = null;
@@ -452,6 +484,20 @@ describe('full CSV personal data export (#23)', () => {
     expect(csv).toContain("'@pause at chest");
   });
 
+  it('exports training corrections, custom exercises, overload choices, advice and weekly scores', async () => {
+    const csv = await exportCsv();
+    expect(sectionRows(csv, 'exercise_logs')).toEqual(["2026-12-20,Correction row,3,4,9,8-10,95.5,1,'=felt easy"]);
+    expect(sectionRows(csv, 'custom_exercises')).toEqual(['Sled push,Legs,Sled,duration,stay low']);
+    expect(sectionRows(csv, 'overload_decisions')).toEqual(['2026-12-20,Bench Press,bench,accept,9,190']);
+    expect(sectionRows(csv, 'recommendations')).toEqual(['2026-12-20,protein_daily_target,high,Protein at 131g,false,true']);
+    expect(sectionRows(csv, 'weekly_summaries')).toEqual(['2026-12-14,80,171.5,2210,60,70,90,3.5,2,-0.8,,77,sleep']);
+  });
+
+  it('leaves the exercise name empty when only its id is known', async () => {
+    tables.overload_decisions[0].exercise_id = 'gone';
+    expect(sectionRows(await exportCsv(), 'overload_decisions')).toEqual(['2026-12-20,,gone,accept,9,190']);
+  });
+
   it('keeps negative numeric values numeric in the export', async () => {
     tables.daily_logs = [dailyLogRow('dl-1', '2026-12-20', { weekly_waist_inches: -1.5 })];
     const csv = await exportCsv();
@@ -536,6 +582,18 @@ describe('export pagination past the 1000-row PostgREST cap (blocker: silent tru
     ]);
   });
 
+  it('pages the five added datasets and leaves out other users', async () => {
+    const added = ['exercise_logs', 'custom_exercises', 'overload_decisions', 'recommendations', 'weekly_summaries'];
+    for (const table of added) {
+      const [row] = tables[table];
+      tables[table] = Array.from({ length: 1007 }, (_, i) => ({ ...row, id: `${table}-${i}` }));
+      // exercise_logs has no user_id: the row policy filters it through its daily log.
+      if (row.user_id) tables[table].unshift({ ...row, id: 'other', user_id: 'u2' });
+    }
+    const csv = await exportCsv();
+    for (const table of added) expect(sectionRows(csv, table), table).toHaveLength(1007);
+  });
+
   it('reads every multi-row table with .range() so no request can be capped', async () => {
     await exportCsv();
     const paged = new Set(rangeCalls.map((c) => c.table));
@@ -557,6 +615,11 @@ describe('export pagination past the 1000-row PostgREST cap (blocker: silent tru
       'routine_items',
       'body_measurements',
       'progress_photos',
+      'exercise_logs',
+      'custom_exercises',
+      'overload_decisions',
+      'recommendations',
+      'weekly_summaries',
     ]) {
       expect(paged, table).toContain(table);
     }

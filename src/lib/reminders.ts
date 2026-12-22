@@ -27,6 +27,7 @@ export const DEFAULT_REMINDER_PREFS: ReminderPrefs = {
 };
 
 const STORAGE_KEY_PREFIX = 'fac-reminder-prefs-v1';
+const PREFS_CHANGED = 'fac-reminder-prefs-changed';
 
 function keyFor(userId: string): string {
   return `${STORAGE_KEY_PREFIX}:${userId}`;
@@ -48,6 +49,21 @@ export function getReminderPrefs(userId: string): ReminderPrefs {
 
 export function saveReminderPrefs(userId: string, prefs: ReminderPrefs): void {
   localStorage.setItem(keyFor(userId), JSON.stringify(prefs));
+  window.dispatchEvent(new Event(PREFS_CHANGED));
+}
+
+/** Runs `onChange` when reminder settings change in this tab or another one. */
+export function subscribeToReminderPrefs(userId: string, onChange: () => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    // A null key means all storage was cleared.
+    if (event.key === null || event.key === keyFor(userId)) onChange();
+  };
+  window.addEventListener(PREFS_CHANGED, onChange);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(PREFS_CHANGED, onChange);
+    window.removeEventListener('storage', onStorage);
+  };
 }
 
 export function isNotificationSupported(): boolean {

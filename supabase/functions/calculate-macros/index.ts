@@ -1,40 +1,18 @@
 // Supabase Edge Function (Deno) — calculate-macros
 //
 // POST { description: string, meal_slot: MealSlot }  (Authorization: user JWT required)
-// → { foods, meal_total, provider, model, fallback?, fallback_reason? }
+// → { foods, meal_total, provider, model }
 //
-// Provider policy:
-//   1. OpenRouter GPT-4o-mini (primary) — cheapest model with strong Western
-//      food nutrition knowledge and native structured JSON output.
-//   2. NVIDIA GLM-5.2 (fallback) — available when OpenRouter is degraded.
-//   Fallback is ALWAYS announced via fallback:true + model/provider fields.
+// Typed meals and photos both go only to OpenRouter, with no-retention routing
+// (openrouter.ts). There is no second service: when it is unavailable the user
+// retries or enters the meal manually.
 //
-// Required secrets: OPENROUTER_API_KEY, NVIDIA_API_KEY
+// Required secret: OPENROUTER_API_KEY
 // (SUPABASE_URL / SUPABASE_ANON_KEY injected automatically)
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import {
-  createMacroHandler,
-  type MealSlot,
-  type ProviderAttempt,
-  type RateLimitDecision,
-} from './handler.ts';
-import { OPENROUTER_API_URL, OPENROUTER_MODEL, requestPhotoEstimate } from './photo-provider.ts';
-
-const NVIDIA_API_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
-const NVIDIA_MODEL = 'z-ai/glm-5.2';
-
-const SYSTEM_PROMPT =
-  'You are a nutrition analysis AI. Parse meal descriptions into individual food items with macro estimates. ' +
-  'Use standard USDA nutrition data as your reference. Return ONLY valid JSON with no markdown or commentary. ' +
-  'For each food, provide the most accurate macronutrient breakdown you can based on standard serving sizes. ' +
-  'Pay close attention to quantities mentioned (e.g. "6 oz chicken breast", "2 eggs", "1 cup rice") and ' +
-  'convert to standard USDA portion values — never guess a portion when the user specifies one. ' +
-  "Set confidence to 'high' when the food is a well-known branded item with reliable data, 'medium' for common " +
-  "whole foods with standard nutrition, and 'low' for unusual items or quantities you're uncertain about. " +
-  'Respond with a JSON object of the shape: {"foods": [{"food_name": string, "quantity": number, "unit": string, ' +
-  '"calories": number, "protein_g": number, "carbs_g": number, "fat_g": number, "confidence": "high"|"medium"|"low"}], ' +
-  '"meal_total": {"calories": number, "protein_g": number, "carbs_g": number, "fat_g": number}}';
+import { createMacroHandler, type RateLimitDecision } from './handler.ts';
+import { requestPhotoEstimate, requestTextEstimate } from './openrouter.ts';
 
 const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
 const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
@@ -68,69 +46,13 @@ async function consumeRateLimit(_userId: string, authHeader: string): Promise<Ra
   return data as RateLimitDecision;
 }
 
-async function callPrimaryProvider(description: string, mealSlot: MealSlot): Promise<ProviderAttempt> {
-  const apiKey = Deno.env.get('OPENROUTER_API_KEY');
-  if (!apiKey) {
-    return {
-      provider: 'openrouter',
-      model: OPENROUTER_MODEL,
-      response: new Response('provider key not configured', { status: 500 }),
-    };
-  }
-  const response = await fetch(OPENROUTER_API_URL, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: OPENROUTER_MODEL,
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: `Meal slot: ${mealSlot}\nMeal description: ${description}` },
-      ],
-      temperature: 0.1,
-      max_tokens: 2048,
-      stream: false,
-      response_format: { type: 'json_object' },
-    }),
-  });
-  return { provider: 'openrouter', model: OPENROUTER_MODEL, response };
-}
-
-async function callFallbackProvider(
-  description: string,
-  mealSlot: MealSlot,
-): Promise<ProviderAttempt | null> {
-  const apiKey = Deno.env.get('NVIDIA_API_KEY');
-  if (!apiKey) return null;
-  // NVIDIA API may not support response_format — send plain body.
-  const response = await fetch(NVIDIA_API_URL, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: NVIDIA_MODEL,
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: `Meal slot: ${mealSlot}\nMeal description: ${description}` },
-      ],
-      temperature: 0.1,
-      max_tokens: 2048,
-      stream: false,
-    }),
-  });
-  return { provider: 'nvidia', model: NVIDIA_MODEL, response };
-}
+const openRouterKey = () => Deno.env.get('OPENROUTER_API_KEY') ?? '';
 
 const handler = createMacroHandler({
   verifyUser,
   consumeRateLimit,
-  callPrimaryProvider,
-  callPhotoProvider: (photo, slot) => requestPhotoEstimate(photo, slot, Deno.env.get('OPENROUTER_API_KEY') ?? ''),
-  callFallbackProvider,
+  callTextProvider: (description, slot) => requestTextEstimate(description, slot, openRouterKey()),
+  callPhotoProvider: (photo, slot) => requestPhotoEstimate(photo, slot, openRouterKey()),
   log: (...parts: string[]) => console.error(...parts),
 });
 

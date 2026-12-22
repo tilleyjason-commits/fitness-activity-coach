@@ -272,11 +272,6 @@ export function MealCard({
   const [photoEstimates, setPhotoEstimates] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
   const photoRequest = useRef<AbortController | null>(null);
-  /** Visible notice when the backup model served — never silent. */
-  const [providerNotice, setProviderNotice] = useState<{
-    model: string;
-    reason: string | null;
-  } | null>(null);
   // Empty slots collapse to a one-line row so seven cards fit one screen.
   const [expanded, setExpanded] = useState(mealLog !== null);
 
@@ -302,7 +297,6 @@ export function MealCard({
       setExpanded(false);
     }
     setError(null);
-    setProviderNotice(null);
     return () => {
       photoRequest.current?.abort();
       photoRequest.current = null;
@@ -326,7 +320,6 @@ export function MealCard({
       if (controller.signal.aborted) return;
       discardPhoto();
       setDescription('');
-      setProviderNotice(null);
       setPhotoEstimates(true);
       setDrafts(result.foods.map((food) => aiToDraft(food, true)));
       setState('results');
@@ -348,19 +341,10 @@ export function MealCard({
     discardPhoto();
     setState('calculating');
     setError(null);
-    setProviderNotice(null);
     try {
       const result = await onCalculate(trimmed, slot);
       setPhotoEstimates(false);
       setDrafts(result.foods.map((food) => aiToDraft(food)));
-      if (result.fallback) {
-        setProviderNotice({
-          model: result.model ?? 'the backup model',
-          reason: result.fallback_reason ?? null,
-        });
-      } else {
-        setProviderNotice(null);
-      }
       setState('results');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Macro calculation failed');
@@ -634,25 +618,6 @@ export function MealCard({
                 />
               </div>
             </header>
-
-            {providerNotice && (
-              <div
-                role="status"
-                className="mb-3 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200"
-              >
-                <p className="font-medium">
-                  Backup AI estimated these macros — double-check the numbers.
-                </p>
-                <details className="mt-1">
-                  <summary className="cursor-pointer font-semibold">Details</summary>
-                  <p className="mt-1">
-                    Served by {providerNotice.model}
-                    {providerNotice.reason && ` — ${providerNotice.reason}`}. The primary provider
-                    was unavailable, so the backup answered instead.
-                  </p>
-                </details>
-              </div>
-            )}
 
       {state === 'saved' && mealLog ? (
         <>

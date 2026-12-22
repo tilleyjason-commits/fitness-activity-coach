@@ -160,46 +160,12 @@ describe('MealCard manual entry when AI is unavailable', () => {
     await user.click(screen.getByRole('button', { name: /calculate with ai/i }));
     expect(await screen.findByDisplayValue('Apple')).toBeInTheDocument();
 
-    onCalculate.mockRejectedValueOnce(new Error('NVIDIA API request failed (429)'));
+    onCalculate.mockRejectedValueOnce(new Error('AI request failed (429)'));
     await user.click(screen.getByRole('button', { name: /calculate with ai/i }));
     expect(await screen.findByText(/failed \(429\)/i)).toBeInTheDocument();
 
     // The previously calculated draft survives the failure.
     await user.click(screen.getByRole('button', { name: /try again/i }));
     expect(screen.getByDisplayValue('Apple')).toBeInTheDocument();
-  });
-
-  it('shows a visible notice when the AI response used NVIDIA fallback', async () => {
-    const user = userEvent.setup();
-    const fallbackResult: MacrosFromAI = {
-      foods: [
-        {
-          food_name: 'Banana',
-          quantity: 1,
-          unit: 'medium',
-          calories: 105,
-          protein_g: 1.3,
-          carbs_g: 27,
-          fat_g: 0.4,
-          confidence: 'high',
-        },
-      ],
-      meal_total: { calories: 105, protein_g: 1.3, carbs_g: 27, fat_g: 0.4 },
-      provider: 'nvidia',
-      model: 'z-ai/glm-5.2',
-      fallback: true,
-      fallback_reason: 'OpenRouter is rate-limiting requests.',
-    };
-    onCalculate.mockResolvedValueOnce(fallbackResult);
-    renderCard();
-
-    await user.click(screen.getByRole('button', { name: /^Add Lunch/i }));
-    await user.type(screen.getByLabelText(/lunch description/i), 'one banana');
-    await user.click(screen.getByRole('button', { name: /calculate with ai/i }));
-
-    // User-facing copy first; vendor detail stays available in the disclosure.
-    expect(await screen.findByRole('status')).toHaveTextContent(/Backup AI estimated these macros/i);
-    expect(screen.getByRole('status')).toHaveTextContent(/z-ai\/glm-5\.2/i);
-    expect(screen.getByDisplayValue('Banana')).toBeInTheDocument();
   });
 });

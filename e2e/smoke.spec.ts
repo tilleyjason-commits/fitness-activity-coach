@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { signInDisposable, type DisposableAccount } from './smoke-accounts';
 
 const smokeEmail = process.env.SMOKE_USER_EMAIL;
 const smokePassword = process.env.SMOKE_USER_PASSWORD;
@@ -7,6 +8,14 @@ const smokeUserBEmail = process.env.SMOKE_USER_B_EMAIL;
 const smokeUserBPassword = process.env.SMOKE_USER_B_PASSWORD;
 const supabaseUrl = process.env.VITE_SUPABASE_URL;
 const supabaseAnonKey = process.env.VITE_SUPABASE_ANON_KEY;
+const smokeUserId = process.env.SMOKE_USER_ID;
+const smokeUserBId = process.env.SMOKE_USER_B_ID;
+const accountA: DisposableAccount = {
+  name: 'SMOKE_USER', email: smokeEmail!, password: smokePassword!, expectedId: smokeUserId, otherId: smokeUserBId,
+};
+const accountB: DisposableAccount = {
+  name: 'SMOKE_USER_B', email: smokeUserBEmail!, password: smokeUserBPassword!, expectedId: smokeUserBId, otherId: smokeUserId,
+};
 const hasSmokeCredentials = Boolean(smokeEmail && smokePassword && supabaseUrl && supabaseAnonKey);
 const hasCatalogSmokeCredentials = Boolean(
   smokeUserBEmail && smokeUserBPassword && supabaseUrl && supabaseAnonKey,
@@ -90,6 +99,10 @@ test.describe('authenticated disposable-account smoke', () => {
     let dailyLogId: string | null = null;
 
     try {
+      api = createClient(supabaseUrl!, supabaseAnonKey!, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const userId = await signInDisposable(api, accountA);
       await signInThroughUi(page);
 
       await page.getByRole('link', { name: 'Workout', exact: true }).click();
@@ -102,23 +115,13 @@ test.describe('authenticated disposable-account smoke', () => {
       await expect(page).toHaveURL(/#\/training\?tab=history/);
       await expect(page.getByRole('button', { name: 'History' })).toHaveAttribute('aria-pressed', 'true');
 
-      api = createClient(supabaseUrl!, supabaseAnonKey!, {
-        auth: { persistSession: false, autoRefreshToken: false },
-      });
-      const { data: auth, error: authError } = await api.auth.signInWithPassword({
-        email: smokeEmail!,
-        password: smokePassword!,
-      });
-      expect(authError).toBeNull();
-      expect(auth.user).not.toBeNull();
-
       const offset = Date.now() % 3000;
       const smokeDate = new Date(Date.UTC(2080, 0, 1 + offset)).toISOString().slice(0, 10);
       const { data: created, error: createError } = await api
         .from('daily_logs')
         .upsert(
           {
-            user_id: auth.user!.id,
+            user_id: userId,
             log_date: smokeDate,
             day_of_week: 'Monday',
             energy_score: 3,
@@ -129,7 +132,7 @@ test.describe('authenticated disposable-account smoke', () => {
         .single();
       expect(createError).toBeNull();
       dailyLogId = created?.id ?? null;
-      expect(created?.user_id).toBe(auth.user!.id);
+      expect(created?.user_id).toBe(userId);
       expect(created?.energy_score).toBe(3);
 
       const { data: readBack, error: readError } = await api
@@ -187,19 +190,15 @@ test.describe('authenticated user-supplements smoke', () => {
 
     let userAId: string | null = null;
     let creatineId: string | null = null;
-    let creatineExistedBefore = false;
+    let creatineCreated = false;
     let priorCreatineActive: boolean | null = null;
-    let priorCreatinePresence = false;
-    let dailyLogExistedBefore = false;
+    // null = not read yet: cleanup then leaves the rows alone.
+    let priorCreatinePresence: boolean | null = null;
+    let dailyLogExistedBefore: boolean | null = null;
     let priorCreatineTaken: boolean | null = null;
 
     try {
-      const { data: authA, error: authAError } = await apiA.auth.signInWithPassword({
-        email: smokeEmail!,
-        password: smokePassword!,
-      });
-      expect(authAError).toBeNull();
-      userAId = authA.user!.id;
+      userAId = await signInDisposable(apiA, accountA);
 
       // Baseline: remember whether canonical Creatine and today's daily log
       // pre-exist so cleanup can restore the exact prior state.
@@ -210,7 +209,6 @@ test.describe('authenticated user-supplements smoke', () => {
         .eq('slug', 'creatine')
         .maybeSingle();
       expect(existingCreatineError).toBeNull();
-      creatineExistedBefore = existingCreatine !== null;
       priorCreatineActive = existingCreatine?.active ?? null;
 
       const { data: priorDailyLog, error: priorDailyLogError } = await apiA
@@ -250,6 +248,7 @@ test.describe('authenticated user-supplements smoke', () => {
           .single();
         expect(creatineInsertError).toBeNull();
         creatineId = creatineRow!.id;
+        creatineCreated = true;
       }
 
       // Deterministic start: no presence row for today.
@@ -316,11 +315,7 @@ test.describe('authenticated user-supplements smoke', () => {
       ).toHaveAttribute('aria-checked', 'true');
 
       // --- Two-user isolation, API as user B.
-      const { data: authB, error: authBError } = await apiB.auth.signInWithPassword({
-        email: smokeUserBEmail!,
-        password: smokeUserBPassword!,
-      });
-      expect(authBError).toBeNull();
+      const userBId = await signInDisposable(apiB, accountB);
 
       const { data: bVisibleRows, error: bReadError } = await apiB
         .from('user_supplements')
@@ -331,7 +326,7 @@ test.describe('authenticated user-supplements smoke', () => {
 
       // Cross-user reference: rejected even with B's own user_id on the row.
       const { error: bInsertError } = await apiB.from('supplement_logs').insert({
-        user_id: authB.user!.id,
+        user_id: userBId,
         supplement_id: creatineId!,
         log_date: today,
       });
@@ -371,7 +366,7 @@ test.describe('authenticated user-supplements smoke', () => {
           await apiA.from('user_supplements').delete().eq('user_id', userAId).eq('name', customName)
         ).error;
         expect(cleanupError1).toBeNull();
-        if (!creatineExistedBefore && creatineId) {
+        if (creatineCreated && creatineId) {
           const cleanupError2 = (
             await apiA.from('user_supplements').delete().eq('id', creatineId)
           ).error;
@@ -391,7 +386,7 @@ test.describe('authenticated user-supplements smoke', () => {
                 { onConflict: 'supplement_id,log_date' },
               );
             expect(presenceRestoreError).toBeNull();
-          } else {
+          } else if (priorCreatinePresence === false) {
             const { error: presenceCleanupError } = await apiA
               .from('supplement_logs')
               .delete()
@@ -404,12 +399,12 @@ test.describe('authenticated user-supplements smoke', () => {
           .from('user_supplements')
           .select('id,name,slug')
           .eq('user_id', userAId)
-          .or(`name.eq.${customName}${creatineExistedBefore ? '' : ',slug.eq.creatine'}`);
+          .or(`name.eq.${customName}${creatineCreated ? ',slug.eq.creatine' : ''}`);
         expect(leftoversError).toBeNull();
         expect(leftovers).toEqual([]);
 
         // Restore today's daily log to its prior state.
-        if (!dailyLogExistedBefore) {
+        if (dailyLogExistedBefore === false) {
           const { error: dailyCleanupError } = await apiA
             .from('daily_logs')
             .delete()
@@ -479,12 +474,7 @@ test.describe('authenticated meal-slot smoke', () => {
     let userAId: string | null = null;
 
     try {
-      const { data: authA, error: authAError } = await apiA.auth.signInWithPassword({
-        email: smokeEmail!,
-        password: smokePassword!,
-      });
-      expect(authAError).toBeNull();
-      userAId = authA.user!.id;
+      userAId = await signInDisposable(apiA, accountA);
 
       // Deterministic start: no far-future daily log (cascade removes meals).
       const { error: precleanError } = await apiA
@@ -545,11 +535,7 @@ test.describe('authenticated meal-slot smoke', () => {
       expect(Number(dailyRow?.daily_fat_g)).toBe(1);
 
       // --- Two-user isolation as user B: rows hidden, cross-user write rejected.
-      const { error: authBError } = await apiB.auth.signInWithPassword({
-        email: smokeUserBEmail!,
-        password: smokeUserBPassword!,
-      });
-      expect(authBError).toBeNull();
+      await signInDisposable(apiB, accountB);
 
       const { data: bVisibleMeals, error: bReadError } = await apiB
         .from('meal_logs')
@@ -601,27 +587,24 @@ test.describe('authenticated commercial-gym catalog smoke', () => {
       auth: { persistSession: false, autoRefreshToken: false },
     });
 
+    let userId: string | null = null;
+
     try {
-      const { data: auth, error: authError } = await api.auth.signInWithPassword({
-        email: smokeUserBEmail!,
-        password: smokeUserBPassword!,
-      });
-      expect(authError).toBeNull();
-      expect(auth.user).not.toBeNull();
+      userId = await signInDisposable(api, accountB);
 
       const { error: precleanError } = await api
         .from('workouts')
         .delete()
-        .eq('user_id', auth.user!.id)
+        .eq('user_id', userId)
         .eq('status', 'active');
       expect(precleanError).toBeNull();
 
-      await clearOwnProfile(api, auth.user!.id);
+      await clearOwnProfile(api, userId);
       await signInAndCompleteSetup(page, smokeUserBEmail!, smokeUserBPassword!);
       const { data: savedProfile, error: profileError } = await api
         .from('profiles')
         .select('age,weight_lb,goal_weight_lb')
-        .eq('user_id', auth.user!.id)
+        .eq('user_id', userId)
         .single();
       expect(profileError).toBeNull();
       expect(savedProfile?.age).toBe(30);
@@ -646,7 +629,7 @@ test.describe('authenticated commercial-gym catalog smoke', () => {
       const { data: activeWorkout, error: workoutError } = await api
         .from('workouts')
         .select('id')
-        .eq('user_id', auth.user!.id)
+        .eq('user_id', userId)
         .eq('status', 'active')
         .single();
       expect(workoutError).toBeNull();
@@ -674,22 +657,21 @@ test.describe('authenticated commercial-gym catalog smoke', () => {
       await routineSelector.getByRole('button', { name: 'Add to Routine' }).click();
       await expect(page.getByRole('button', { name: 'Remove Dumbbell Bench Press' })).toBeVisible();
     } finally {
-      const { data: session } = await api.auth.getUser();
-      if (session.user) {
+      if (userId) {
         const { error: cleanupError } = await api
           .from('workouts')
           .delete()
-          .eq('user_id', session.user.id)
+          .eq('user_id', userId)
           .eq('status', 'active');
         expect(cleanupError).toBeNull();
         const { data: activeAfterCleanup, error: verifyCleanupError } = await api
           .from('workouts')
           .select('id')
-          .eq('user_id', session.user.id)
+          .eq('user_id', userId)
           .eq('status', 'active');
         expect(verifyCleanupError).toBeNull();
         expect(activeAfterCleanup).toEqual([]);
-        await clearOwnProfile(api, session.user.id);
+        await clearOwnProfile(api, userId);
       }
       await api.auth.signOut();
     }
