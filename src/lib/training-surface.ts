@@ -3,6 +3,7 @@
  * mesocycle preview, calendar marks, and CSV export. No network. Cues are
  * original short form notes, not copied from another app.
  */
+import { WEEKDAYS } from './workout-mappers';
 
 export type LogType = 'weight_reps' | 'reps' | 'duration' | 'reps_duration';
 export type SetKind = 'working' | 'warmup';
@@ -84,13 +85,38 @@ export interface PlanDayDraft {
   exercises: PlanExerciseDraft[];
 }
 
+/** One exercise slot whose working sets should change next week. */
 export interface WeekChange {
+  dayIndex: number;
+  dayName: string;
   exerciseId: string;
+  /** Which copy of the exercise on that day, starting at 0. */
+  occurrence: number;
   name: string;
   from: string;
   to: string;
   reason: string;
-  sets: PlanSetDraft[];
+  /** New targets by working-set position; null leaves that set as it is. */
+  targets: (SetTarget | null)[];
+}
+
+export interface WeekPreview {
+  changes: WeekChange[];
+  /** Next week has no exercises yet, so applying copies this week first. */
+  copiesWeek: boolean;
+  /** Exercises with a suggestion that next week does not contain. */
+  missing: string[];
+}
+
+export interface SetTarget {
+  reps: number | null;
+  weight: number | null;
+}
+
+/** The part of a workout history entry the preview needs. */
+export interface LoggedSession {
+  date: string;
+  exercises: { exercise: { id: string }; sets: ScoredSet[] }[];
 }
 
 const E1RM_REP_CAP = 12;
@@ -225,108 +251,207 @@ function roundToFive(value: number): number {
   return Math.max(0, Math.round(value / 5) * 5);
 }
 
+function isWorking(set: { setType?: SetKind }): boolean {
+  return set.setType !== 'warmup';
+}
+
 function describeSets(sets: PlanSetDraft[]): string {
-  const working = sets.filter((set) => set.setType !== 'warmup');
+  const working = sets.filter(isWorking);
   if (working.length === 0) return 'no working sets';
   const first = working[0];
   if (first.durationSeconds && !first.reps) return `${working.length} × ${first.durationSeconds}s`;
-  return `${working.length} × ${first.reps ?? 0} @ ${first.weight ?? 0}`;
+  const list = (values: number[]) => (new Set(values).size === 1 ? String(values[0]) : values.join('/'));
+  const weights = working.map((set) => set.weight ?? 0);
+  const load = weights.some((weight) => weight > 0) ? ` @ ${list(weights)} lb` : ', no weight set';
+  return `${working.length} × ${list(working.map((set) => set.reps ?? 0))}${load}`;
 }
 
 /**
- * Propose next week's working-set targets from this week's completed sets.
- * Does not mutate the plan. The caller applies the result only after confirm.
+ * New targets for one exercise, judged set by set so uneven sets keep their
+ * shape. Null means hold. A set without a planned weight builds on the weight
+ * that was lifted. More reps or load need every planned set done in full.
+ */
+function progressSets(
+  exercise: PlanExerciseDraft,
+  logged: (ScoredSet | undefined)[],
+): { targets: (SetTarget | null)[]; reason: string } | null {
+  if (exercise.logType === 'duration' || exercise.logType === 'reps_duration') return null;
+  const working = exercise.sets.filter(isWorking);
+  const pairs = working.flatMap((target, index) => {
+    const done = logged[index];
+    return done ? [{ reps: target.reps ?? 0, weight: target.weight ?? 0, done }] : [];
+  });
+  const rirs = pairs.flatMap(({ done }) => (typeof done.rir === 'number' ? [done.rir] : []));
+  if (rirs.length === 0) return null;
+  const avgRir = rirs.reduce((sum, rir) => sum + rir, 0) / rirs.length;
+
+  /** Null for sets without any load to change, such as bodyweight. */
+  const loadStep = (step: (base: number) => number, reps = (planned: number) => planned) =>
+    working.map((set, index): SetTarget | null => {
+      const base = set.weight || (logged[index]?.weight ?? 0);
+      if (exercise.logType === 'reps' || base <= 0) return null;
+      return { reps: set.reps === null ? null : reps(set.reps), weight: step(base) };
+    });
+
+  // Fewer reps at more than the planned weight is not a miss.
+  if (pairs.some(({ reps, weight, done }) => done.reps <= reps - 2 && !(weight > 0 && done.weight > weight))) {
+    if (avgRir > 1) return null;
+    return {
+      targets: loadStep((base) => roundToFive(base * 0.9)),
+      reason: 'Deload 10%. Reps were short and the set was at or near failure.',
+    };
+  }
+  if (pairs.length < working.length || pairs.some(({ reps, done }) => done.reps < Math.max(reps, 1))) return null;
+  // Lighter work than planned says nothing about the planned load.
+  if (pairs.some(({ weight, done }) => weight > 0 && done.weight < weight)) return null;
+  if (avgRir >= 3) {
+    if (working.some((set) => set.reps !== null && set.reps < 12)) {
+      return {
+        targets: working.map((set) => ({
+          reps: set.reps !== null && set.reps < 12 ? set.reps + 1 : set.reps,
+          weight: set.weight,
+        })),
+        reason: 'Reps in reserve were high. Add a rep before adding load.',
+      };
+    }
+    return {
+      targets: loadStep((base) => base + 5, () => 8),
+      reason: 'Reps are already high with reps in reserve. Add load and reset the rep target.',
+    };
+  }
+  if (avgRir <= 1) {
+    return {
+      targets: loadStep((base) => base + 5),
+      reason: 'Target reps were hit near failure. Add 5 lb and keep the reps.',
+    };
+  }
+  return null;
+}
+
+/** Monday is 0, as in PlanDayDraft.dayIndex. */
+function dayIndexOf(date: string): number {
+  return (new Date(`${date}T00:00:00`).getDay() + 6) % 7;
+}
+
+function slotOf(day: PlanDayDraft | undefined, exerciseId: string, occurrence: number): PlanExerciseDraft | undefined {
+  return day?.exercises.filter((item) => item.exerciseId === exerciseId)[occurrence];
+}
+
+function occurrenceAt(day: PlanDayDraft, index: number): number {
+  const { exerciseId } = day.exercises[index];
+  return day.exercises.slice(0, index).filter((item) => item.exerciseId === exerciseId).length;
+}
+
+function patchSets(sets: PlanSetDraft[], targets: (SetTarget | null)[]): PlanSetDraft[] {
+  let position = -1;
+  return sets.map((set) => {
+    if (!isWorking(set)) return set;
+    position += 1;
+    const target = targets[position];
+    return target ? { ...set, reps: target.reps, weight: target.weight } : set;
+  });
+}
+
+/**
+ * Propose next week's working-set targets from the given sessions, newest
+ * first. Does not mutate the plan. The caller applies the result only after
+ * confirm. Exercises that should hold are left out.
  */
 export function previewNextWeek(
   days: PlanDayDraft[],
   currentWeek: number,
-  lastByExercise: Record<string, ScoredSet[]>,
-): WeekChange[] {
+  sessions: LoggedSession[],
+): WeekPreview {
+  const training = days.filter((day) => day.weekIndex === currentWeek && !day.restDay);
+  const nextWeek = days.filter((day) => day.weekIndex === currentWeek + 1 && !day.restDay);
+  const copiesWeek = nextWeek.every((day) => day.exercises.length === 0);
   const changes: WeekChange[] = [];
-  for (const day of days.filter((item) => item.weekIndex === currentWeek && !item.restDay)) {
-    for (const exercise of day.exercises) {
-      const logged = (lastByExercise[exercise.exerciseId] ?? []).filter(
-        (set) => set.completed && set.setType !== 'warmup',
+  const missing: string[] = [];
+
+  for (const day of training) {
+    day.exercises.forEach((exercise, index) => {
+      const { exerciseId, name } = exercise;
+      const occurrence = occurrenceAt(day, index);
+      const withExercise = sessions.filter((session) =>
+        session.exercises.some((item) => item.exercise.id === exerciseId && item.sets.some((set) => set.completed && isWorking(set))));
+      // Planned on several days, each day has its own targets, so a session
+      // from another day must not judge this one.
+      const plannedDays = training.filter((item) => slotOf(item, exerciseId, 0)).length;
+      const session = withExercise.find((item) => dayIndexOf(item.date) === day.dayIndex)
+        ?? (plannedDays === 1 ? withExercise[0] : undefined);
+      const logged = session?.exercises.filter((item) => item.exercise.id === exerciseId)[occurrence];
+      if (!logged) return;
+      const next = progressSets(
+        exercise,
+        logged.sets.filter(isWorking).map((set) => (set.completed ? set : undefined)),
       );
-      const working = exercise.sets.filter((set) => set.setType !== 'warmup');
-      if (working.length === 0) continue;
-      const targetReps = working[0].reps ?? 0;
-      const targetWeight = working[0].weight ?? 0;
-      let nextReps = targetReps;
-      let nextWeight = targetWeight;
-      let reason = 'Hold. Not enough completed work to change the load.';
-      if (logged.length > 0) {
-        const avgRir =
-          logged.every((set) => set.rir === null || set.rir === undefined)
-            ? null
-            : logged.reduce((sum, set) => sum + (set.rir ?? 0), 0) / logged.length;
-        const hitReps = logged.every((set) => set.reps + 1 >= targetReps);
-        const missed = logged.some((set) => set.reps <= targetReps - 2);
-        if (missed && avgRir !== null && avgRir <= 1 && targetWeight > 0) {
-          nextWeight = roundToFive(targetWeight * 0.9);
-          reason = 'Deload 10%. Reps were short and the set was at or near failure.';
-        } else if (missed || avgRir === null) {
-          reason = missed
-            ? 'Hold. Reps came up short of the plan.'
-            : 'Hold. Log RIR before the load changes.';
-        } else if (avgRir >= 3) {
-          if (targetReps >= 12) {
-            nextWeight = targetWeight + 5;
-            nextReps = Math.min(targetReps, 8);
-            reason = 'Reps are already high with reps in reserve. Add load and reset the rep target.';
-          } else {
-            nextReps = targetReps + 1;
-            reason = 'Reps in reserve were high. Add a rep before adding load.';
-          }
-        } else if (avgRir <= 1 && hitReps) {
-          nextWeight = targetWeight + 5;
-          reason = 'Target reps were hit near failure. Add 5 lb and keep the reps.';
-        } else {
-          reason = 'Hold. The set was in the working range.';
-        }
+      if (!next || next.targets.every((target) => target === null)) return;
+
+      const current = copiesWeek
+        ? exercise
+        : slotOf(nextWeek.find((item) => item.dayIndex === day.dayIndex), exerciseId, occurrence);
+      if (!current) {
+        missing.push(name);
+        return;
       }
-      const nextSets = exercise.sets.map((set) =>
-        set.setType === 'warmup'
-          ? set
-          : { ...set, reps: set.reps === null ? null : nextReps, weight: set.weight === null ? null : nextWeight },
+      const patched = patchSets(current.sets, next.targets);
+      const changed = patched.some(
+        (set, i) => set.reps !== current.sets[i].reps || set.weight !== current.sets[i].weight,
       );
-      const changed = nextSets.some(
-        (set, index) => set.reps !== exercise.sets[index].reps || set.weight !== exercise.sets[index].weight,
-      );
-      if (!changed && reason.startsWith('Hold')) continue;
+      if (!changed) return;
       changes.push({
-        exerciseId: exercise.exerciseId,
-        name: exercise.name,
-        from: describeSets(exercise.sets),
-        to: describeSets(nextSets),
-        reason,
-        sets: nextSets,
+        dayIndex: day.dayIndex,
+        dayName: day.name,
+        exerciseId,
+        occurrence,
+        name,
+        from: describeSets(current.sets),
+        to: describeSets(patched),
+        reason: next.reason,
+        targets: next.targets,
       });
-    }
+    });
   }
-  return changes;
+  return { changes, copiesWeek, missing };
 }
 
-export function applyWeekPreview(days: PlanDayDraft[], currentWeek: number, changes: WeekChange[]): PlanDayDraft[] {
-  const byId = new Map(changes.map((change) => [change.exerciseId, change]));
-  return days.map((day) => {
-    if (day.weekIndex !== currentWeek + 1) return day;
+export function applyWeekPreview(days: PlanDayDraft[], currentWeek: number, preview: WeekPreview): PlanDayDraft[] {
+  const nextIndex = currentWeek + 1;
+  const base = preview.copiesWeek
+    ? days
+        .filter((day) => day.weekIndex === currentWeek)
+        .reduce((result, day) => copyDay(result, day, nextIndex, day.dayIndex), days)
+    : days;
+  return base.map((day) => {
+    if (day.weekIndex !== nextIndex) return day;
     return {
       ...day,
-      exercises: day.exercises.map((exercise) => {
-        const change = byId.get(exercise.exerciseId);
-        return change ? { ...exercise, sets: change.sets } : exercise;
+      exercises: day.exercises.map((exercise, index) => {
+        const occurrence = occurrenceAt(day, index);
+        const change = preview.changes.find(
+          (item) =>
+            item.dayIndex === day.dayIndex &&
+            item.exerciseId === exercise.exerciseId &&
+            item.occurrence === occurrence,
+        );
+        return change ? { ...exercise, sets: patchSets(exercise.sets, change.targets) } : exercise;
       }),
     };
   });
 }
 
+/** Put a copy of a day at the given position, replacing what was there. */
 export function copyDay(days: PlanDayDraft[], from: PlanDayDraft, weekIndex: number, dayIndex: number): PlanDayDraft[] {
+  const weekday = WEEKDAYS[dayIndex];
   const clone: PlanDayDraft = {
     ...from,
     weekIndex,
     dayIndex,
-    exercises: from.exercises.map((exercise) => ({
+    weekday,
+    // An unnamed day is called after its weekday.
+    name: from.name === from.weekday ? weekday : from.name,
+    // A rest day may still hold exercises that the next save removes.
+    exercises: from.restDay ? [] : from.exercises.map((exercise) => ({
       ...exercise,
       sets: exercise.sets.map((set) => ({ ...set })),
     })),

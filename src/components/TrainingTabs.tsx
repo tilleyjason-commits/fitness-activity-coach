@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom';
 export type TrainingTab = 'workout' | 'history' | 'routines';
 
 interface TrainingTabsProps {
-  active: TrainingTab;
+  /** Omitted on /plans, which is none of these tabs. */
+  active?: TrainingTab;
   /**
    * Present on /training, where Workout/History switch in-page state.
    * Omitted on /routines, where they navigate back to /training instead.

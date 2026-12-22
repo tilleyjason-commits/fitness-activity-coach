@@ -13,6 +13,8 @@ export interface PlanSummary {
   weekCount: number;
   currentWeek: number;
   active: boolean;
+  /** Server version of this copy; null when unknown, and then a save asks first. */
+  updatedAt: string | null;
 }
 
 export interface TrainingPlan extends PlanSummary {
@@ -58,57 +60,49 @@ function asPlan(row: Record<string, unknown>): PlanSummary {
     weekCount: Number(row.week_count),
     currentWeek: Number(row.current_week),
     active: Boolean(row.active),
+    updatedAt: (row.updated_at as string | null | undefined) ?? null,
   };
 }
+
+const PLAN_COLUMNS = 'id, name, focus, level, description, week_count, current_week, active, updated_at';
 
 export async function listPlans(): Promise<PlanSummary[]> {
   const { data, error } = await supabase
     .from('training_plans')
-    .select('id, name, focus, level, description, week_count, current_week, active')
+    .select(PLAN_COLUMNS)
     .order('updated_at', { ascending: false });
   if (error) throw new Error(error.message);
   return (data ?? []).map((row) => asPlan(row as Record<string, unknown>));
 }
 
+/**
+ * Read in one request, so the plan is a single consistent version. Separate
+ * reads of each table stop at 1000 rows, and saving replaces everything: the
+ * sets past the limit would be deleted. Nested lists are limited per parent.
+ */
 export async function getPlan(planId: string): Promise<TrainingPlan> {
-  const { data: plan, error } = await supabase
+  const { data, error } = await supabase
     .from('training_plans')
-    .select('id, name, focus, level, description, week_count, current_week, active')
+    .select(`${PLAN_COLUMNS}, plan_days(
+      id, week_index, day_index, weekday, name, rest_day,
+      plan_exercises(
+        id, exercise_id, exercise_name, muscle_group, equipment, log_type, rest_seconds, superset_group, notes, sort_order,
+        plan_sets(set_index, set_type, reps, weight, duration_seconds, rest_seconds)
+      )
+    )`)
     .eq('id', planId)
     .single();
   if (error) throw new Error(error.message);
-  const { data: days, error: dayError } = await supabase
-    .from('plan_days')
-    .select('id, week_index, day_index, weekday, name, rest_day, sort_order')
-    .eq('plan_id', planId)
-    .order('week_index')
-    .order('day_index');
-  if (dayError) throw new Error(dayError.message);
-  const dayIds = (days ?? []).map((day) => day.id as string);
-  const { data: exercises, error: exerciseError } = dayIds.length
-    ? await supabase
-        .from('plan_exercises')
-        .select('id, plan_day_id, exercise_id, exercise_name, muscle_group, equipment, log_type, rest_seconds, superset_group, notes, sort_order')
-        .in('plan_day_id', dayIds)
-        .order('sort_order')
-    : { data: [], error: null };
-  if (exerciseError) throw new Error(exerciseError.message);
-  const exerciseIds = (exercises ?? []).map((exercise) => exercise.id as string);
-  const { data: sets, error: setError } = exerciseIds.length
-    ? await supabase
-        .from('plan_sets')
-        .select('plan_exercise_id, set_index, set_type, reps, weight, duration_seconds, rest_seconds')
-        .in('plan_exercise_id', exerciseIds)
-        .order('set_index')
-    : { data: [], error: null };
-  if (setError) throw new Error(setError.message);
-
-  return mapPlanRows(
-    plan as Record<string, unknown>,
-    (days ?? []) as Record<string, unknown>[],
-    (exercises ?? []) as Record<string, unknown>[],
-    (sets ?? []) as Record<string, unknown>[],
-  );
+  type Row = Record<string, unknown>;
+  const by = (...keys: string[]) => (a: Row, b: Row) =>
+    keys.reduce((order, key) => order || Number(a[key]) - Number(b[key]), 0);
+  const plan = data as unknown as Row;
+  const days = [...(plan.plan_days as Row[])].sort(by('week_index', 'day_index'));
+  const exercises = days.flatMap((day) =>
+    [...(day.plan_exercises as Row[])].sort(by('sort_order')).map((item): Row => ({ ...item, plan_day_id: day.id })));
+  const sets = exercises.flatMap((exercise) =>
+    [...(exercise.plan_sets as Row[])].sort(by('set_index')).map((set): Row => ({ ...set, plan_exercise_id: exercise.id })));
+  return mapPlanRows(plan, days, exercises, sets);
 }
 
 /**
@@ -158,7 +152,31 @@ export function mapPlanRows(
   };
 }
 
-export async function savePlan(plan: TrainingPlan): Promise<string> {
+/** The plan was saved or activated elsewhere after this copy was opened. */
+export class PlanChangedError extends Error {
+  constructor() {
+    super('This plan changed since you opened it.');
+    this.name = 'PlanChangedError';
+  }
+}
+
+/**
+ * Replace the stored plan with this one and return its id. Throws
+ * PlanChangedError when the stored plan is newer, unless `overwrite` is set.
+ * Whether the plan is active always stays as it is on the server.
+ */
+export async function savePlan(plan: TrainingPlan, { overwrite = false } = {}): Promise<string> {
+  let active = false;
+  if (plan.id) {
+    const { data: current, error: readError } = await supabase
+      .from('training_plans')
+      .select('active, updated_at')
+      .eq('id', plan.id)
+      .single();
+    if (readError) throw new Error(readError.message);
+    if (!overwrite && current.updated_at !== plan.updatedAt) throw new PlanChangedError();
+    active = Boolean(current.active);
+  }
   const { data, error } = await supabase.rpc('save_training_plan', {
     p_plan: {
       id: plan.id || null,
@@ -168,7 +186,7 @@ export async function savePlan(plan: TrainingPlan): Promise<string> {
       description: plan.description,
       week_count: plan.weekCount,
       current_week: plan.currentWeek,
-      active: plan.active,
+      active,
       days: plan.days.map((day) => ({
         week_index: day.weekIndex,
         day_index: day.dayIndex,

@@ -7,7 +7,7 @@ import TrainingPage from '~/pages/TrainingPage';
 import RoutinesPage from '~/pages/RoutinesPage';
 import { getTodayWeekday } from '~/lib/workout-mappers';
 import { enqueueWorkoutSave, getPendingWorkoutSaves } from '~/lib/workout-offline-queue';
-import { persistWorkoutDraft, readWorkoutDraft } from '~/lib/workout-draft';
+import { persistWorkoutDraft, readWorkoutDraft, readWorkoutSourceDay } from '~/lib/workout-draft';
 import { setSyncBase, workoutContentHash } from '~/lib/workout-sync';
 import type { WorkoutState } from '~/lib/types';
 
@@ -549,6 +549,7 @@ describe('starting from Routines', () => {
     await waitFor(() => expect(row.exercises[0].exercise_name).toBe('Bench Press'));
     expect(rows()).toHaveLength(1);
     expect(readWorkoutDraft(USER, today)).toMatchObject({ sessionId: row.id });
+    expect(readWorkoutSourceDay(USER, today)).toBe(getTodayWeekday());
   });
 });
 

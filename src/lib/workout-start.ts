@@ -1,4 +1,9 @@
-import { readWorkoutDraft, replaceWorkoutDraft } from './workout-draft';
+import {
+  persistWorkoutHistorySource,
+  persistWorkoutSourceDay,
+  readWorkoutDraft,
+  replaceWorkoutDraft,
+} from './workout-draft';
 import { saveWorkoutAheadOfQueue } from './workout-offline-queue';
 import { saveWorkoutState } from './workout-repo';
 import {
@@ -7,7 +12,7 @@ import {
   WorkoutConflictError,
   type CloudWorkout,
 } from './workout-sync';
-import type { WorkoutState } from './types';
+import type { Weekday, WorkoutState } from './types';
 
 /** Starting would discard logged work; the user has to confirm it first. */
 export class WorkoutInProgressError extends Error {
@@ -27,10 +32,14 @@ export class WorkoutInProgressError extends Error {
  * with logged sets for the date. Pass that error's `current` as `replacing`
  * once the user agrees. The local draft is replaced too: the workout page
  * prefers it, and would otherwise bring the old workout back.
+ *
+ * `routineDay` is the weekly routine the workout came from. Logged sets update
+ * that routine's targets; null (a plan day) updates none of them.
  */
 export async function startWorkoutSession(
   userId: string,
   workout: WorkoutState,
+  routineDay: Weekday | null,
   replacing?: CloudWorkout,
 ): Promise<void> {
   const draft = readWorkoutDraft(userId, workout.date);
@@ -61,4 +70,6 @@ export async function startWorkoutSession(
     }
   }
   replaceWorkoutDraft(userId, next);
+  if (routineDay) persistWorkoutSourceDay(userId, next.date, routineDay);
+  else persistWorkoutHistorySource(userId, next.date);
 }

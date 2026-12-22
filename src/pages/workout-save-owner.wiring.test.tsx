@@ -33,7 +33,8 @@ vi.mock('~/lib/workout-repo', () => ({
   saveWorkoutState: (...args: unknown[]) => repo.saveWorkoutState(...args),
 }));
 
-vi.mock('~/lib/plan-repo', () => ({
+vi.mock('~/lib/plan-repo', async (importActual) => ({
+  ...(await importActual<typeof import('~/lib/plan-repo')>()),
   listPlans: vi.fn().mockResolvedValue([]),
   listCustomExercises: vi.fn().mockResolvedValue([]),
   getPlan: vi.fn(),
@@ -78,7 +79,10 @@ describe('PlansPage and RoutinesPage workout save owner wiring', () => {
         <PlansPage />
       </MemoryRouter>,
     );
-    await user.click(await screen.findByRole('button', { name: 'Start this day' }));
+    await user.type(await screen.findByLabelText('Exercise library'), 'bench press');
+    await user.click(screen.getAllByRole('button', { name: /bench press/i })[0]);
+    await user.click(screen.getByRole('button', { name: 'Start this day' }));
+    await user.click(await screen.findByRole('button', { name: 'Start without saving' }));
     await waitFor(() => expect(repo.saveWorkoutState).toHaveBeenCalled());
     expect(repo.saveWorkoutState.mock.calls[0]?.[0]).toBe('user-abc');
     expect(repo.saveWorkoutState.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ date: expect.any(String) }));

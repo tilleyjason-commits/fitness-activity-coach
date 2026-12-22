@@ -39,6 +39,7 @@ export function readWorkoutSourceDay(userId: string, date: string): Weekday | nu
   }
 }
 
+/** The workout came from history or a plan, so it must not teach any weekly routine. */
 export function persistWorkoutHistorySource(userId: string, date: string): void {
   try {
     localStorage.setItem(sourceDayKey(userId, date), HISTORY_RELOAD_SOURCE);
