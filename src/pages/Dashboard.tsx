@@ -427,6 +427,7 @@ export default function Dashboard() {
   const [todayWorkout, setTodayWorkout] = useState<TodayWorkout>({ kind: 'loading' });
   const [workoutAttempt, setWorkoutAttempt] = useState(0);
   const [recsError, setRecsError] = useState(false);
+  const [dismissError, setDismissError] = useState(false);
   const [recsAttempt, setRecsAttempt] = useState(0);
   const {
     supplements,
@@ -657,12 +658,16 @@ export default function Dashboard() {
     [weighIns],
   );
 
-  async function handleDismiss(id: string) {
-    setRecs((current) => current.filter((r) => r.id !== id));
+  async function handleDismiss(rec: Recommendation) {
+    setDismissError(false);
+    setRecs((current) => current.filter((r) => r.id !== rec.id));
     try {
-      await dismissRecommendation(id);
+      await dismissRecommendation(rec.id);
     } catch (e) {
       console.error(e);
+      // Not stored, so it would come back on reload: show it again now.
+      setRecs((current) => (current.some((r) => r.id === rec.id) ? current : [...current, rec]));
+      setDismissError(true);
     }
   }
 
@@ -709,6 +714,11 @@ export default function Dashboard() {
 
       <section className="mb-4" aria-label="Recommendations">
         <h2 className="section-title">Needs attention</h2>
+        {dismissError && (
+          <p role="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">
+            Could not dismiss that recommendation. Check your connection and try again.
+          </p>
+        )}
         {loading || supplementsLoading ? (
           <SkeletonCard label="Evaluating today's rules" lines={['w-1/4', 'w-full', 'w-3/5']} />
         ) : sortedRecs.length === 0 && recsError ? (
@@ -747,7 +757,7 @@ export default function Dashboard() {
                   actionTo={action.to}
                   actionLabel={action.label}
                   evidence={rule?.evidence}
-                  onDismiss={() => void handleDismiss(sortedRecs[0].id)}
+                  onDismiss={() => void handleDismiss(sortedRecs[0])}
                 />
               );
             })()}
