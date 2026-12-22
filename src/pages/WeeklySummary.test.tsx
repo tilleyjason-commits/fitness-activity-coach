@@ -49,7 +49,10 @@ vi.mock('~/lib/db', () => ({
 }));
 
 // The coach scores training against the weekly routine; none is set here.
-vi.mock('~/lib/workout-repo', () => ({ getWeeklyRoutines: () => Promise.resolve({}) }));
+vi.mock('~/lib/workout-repo', () => ({
+  getCompletedWorkoutsBetween: () => Promise.resolve([]),
+  getWeeklyRoutines: () => Promise.resolve({}),
+}));
 
 function renderProgress() {
   return render(

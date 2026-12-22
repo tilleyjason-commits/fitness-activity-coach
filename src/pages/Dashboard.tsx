@@ -14,7 +14,13 @@ import {
   reconcileInapplicableRecommendations,
   syncRecommendations,
 } from '~/lib/db';
-import { getActiveWorkout, getWeeklyRoutines, hasCompletedWorkout } from '~/lib/workout-repo';
+import {
+  getActiveWorkout,
+  getCompletedWorkoutsBetween,
+  getWeeklyRoutines,
+  hasCompletedWorkout,
+} from '~/lib/workout-repo';
+import { compareLifts, type LiftComparison } from '~/lib/training-surface';
 import { getTodayWeekday, getWorkoutTotals, routineHasItems } from '~/lib/workout-mappers';
 import {
   computeWeeklyDerived,
@@ -407,7 +413,7 @@ export default function Dashboard() {
     logs: DailyLog[];
     exercises: Awaited<ReturnType<typeof getExerciseLogs>>;
     prevLogs: DailyLog[];
-    prevExercises: Awaited<ReturnType<typeof getExerciseLogs>>;
+    lifts: LiftComparison;
     weekStart: string;
     trainingDays: ReadonlySet<string>;
   } | null>(null);
@@ -502,21 +508,19 @@ export default function Dashboard() {
         const prevStart = format(subDays(weekStartDate, 7), 'yyyy-MM-dd');
         const prevEnd = format(subDays(weekStartDate, 1), 'yyyy-MM-dd');
 
-        const [logs, prevLogs, routines] = await Promise.all([
+        const [logs, prevLogs, routines, workouts] = await Promise.all([
           getLogsBetween(userId, weekStart, weekEnd),
           getLogsBetween(userId, prevStart, prevEnd),
           getWeeklyRoutines(userId),
+          getCompletedWorkoutsBetween(userId, prevStart, weekEnd),
         ]);
-        const [exercises, prevExercises] = await Promise.all([
-          getExerciseLogs(logs.map((l) => l.id)),
-          getExerciseLogs(prevLogs.map((l) => l.id)),
-        ]);
+        const exercises = await getExerciseLogs(logs.map((l) => l.id));
         if (cancelled) return;
         setWeeklyRaw({
           logs,
           exercises,
           prevLogs,
-          prevExercises,
+          lifts: compareLifts(workouts, weekStart),
           weekStart,
           trainingDays: trainingDaysOf(routines),
         });
@@ -544,7 +548,7 @@ export default function Dashboard() {
             weeklyRaw.logs,
             weeklyRaw.exercises,
             weeklyRaw.prevLogs,
-            weeklyRaw.prevExercises,
+            weeklyRaw.lifts,
             profile,
             {
               firstDay: firstScoredDay(weeklyRaw.weekStart, weeklyRaw.logs, weeklyRaw.prevLogs),

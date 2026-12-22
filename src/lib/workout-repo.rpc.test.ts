@@ -233,3 +233,43 @@ describe('saveRoutine via save_routine RPC', () => {
     expect(fromMock).not.toHaveBeenCalled();
   });
 });
+
+describe('getCompletedWorkoutsBetween', () => {
+  it('reads finished workouts of the date range with their sets', async () => {
+    const calls: unknown[][] = [];
+    const row = {
+      id: 'w1', user_id: 'user-1', workout_date: '2026-12-15', status: 'completed', started_at: null,
+      created_at: '2026-12-15T12:00:00Z', updated_at: '2026-12-15T13:00:00Z', version: 1, last_writer: null,
+      auto_seeded: false, workout_cardio: [],
+      workout_exercises: [{
+        id: 'e1', workout_id: 'w1', exercise_id: 'row', exercise_name: 'Row', muscle_group: 'Back',
+        target_sets: 1, target_reps: 8, target_weight: 100, sort_order: 0, log_type: 'weight_reps',
+        workout_sets: [{
+          id: 's1', workout_exercise_id: 'e1', set_number: 1, reps: 8, weight: 100, rir: 2,
+          completed: true, completed_at: null, set_type: 'working',
+        }],
+      }],
+    };
+    const builder: Record<string, unknown> = {
+      then: (resolve: (v: unknown) => unknown) => Promise.resolve({ data: [row], error: null }).then(resolve),
+    };
+    for (const name of ['select', 'eq', 'gte', 'lte']) {
+      builder[name] = (...args: unknown[]) => {
+        if (name !== 'select') calls.push([name, ...args]);
+        return builder;
+      };
+    }
+    fromMock.mockReturnValue(builder);
+    const { getCompletedWorkoutsBetween } = await import('./workout-repo');
+    const [workout] = await getCompletedWorkoutsBetween('user-1', '2026-12-08', '2026-12-20');
+    expect(calls).toEqual([
+      ['eq', 'user_id', 'user-1'],
+      ['eq', 'status', 'completed'],
+      ['gte', 'workout_date', '2026-12-08'],
+      ['lte', 'workout_date', '2026-12-20'],
+    ]);
+    expect(workout.date).toBe('2026-12-15');
+    expect(workout.exercises[0].exercise.id).toBe('row');
+    expect(workout.exercises[0].sets[0]).toMatchObject({ reps: 8, weight: 100, rir: 2, completed: true });
+  });
+});

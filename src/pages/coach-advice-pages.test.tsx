@@ -43,6 +43,7 @@ vi.mock('~/lib/db', () => db);
 
 const repo = vi.hoisted(() => ({
   getActiveWorkout: vi.fn(),
+  getCompletedWorkoutsBetween: vi.fn(),
   getWeeklyRoutines: vi.fn(),
   hasCompletedWorkout: vi.fn(),
 }));
@@ -109,6 +110,7 @@ beforeEach(() => {
   db.syncRecommendations.mockResolvedValue([]);
   db.upsertWeeklySummary.mockResolvedValue(undefined);
   repo.getActiveWorkout.mockResolvedValue(null);
+  repo.getCompletedWorkoutsBetween.mockResolvedValue([]);
   repo.hasCompletedWorkout.mockResolvedValue(false);
   repo.getWeeklyRoutines.mockResolvedValue(routinesOn('Monday', 'Tuesday', 'Thursday', 'Friday'));
 });
@@ -202,6 +204,15 @@ describe('Home', () => {
     expect(synced('training_compliance')?.status).toBe('pass');
   });
 
+  it('scores no training without a routine, whatever the weekday', async () => {
+    today.log = log(TUE, { training_done: true });
+    setWeek([log(TUE, { training_done: true })]);
+    repo.getWeeklyRoutines.mockResolvedValue(routinesOn());
+    show(<Dashboard />);
+    await waitFor(() => expect(db.syncRecommendations).toHaveBeenCalled());
+    expect(synced('training_compliance')?.status).toBe('skipped');
+  });
+
   it('still shows a warning that holds today', async () => {
     today.log = log(TUE, { daily_calories: 5000 });
     setWeek([]);
@@ -219,5 +230,49 @@ describe('Home', () => {
     await waitFor(() => expect(db.syncRecommendations).toHaveBeenCalled());
     expect(synced('training_compliance')).toBeUndefined();
     expect(synced('weekly_compliance_summary')).toBeUndefined();
+  });
+});
+
+describe('performance advice on a Sunday', () => {
+  const SUN = '2026-12-27';
+  const LIFTS = ['row', 'press', 'curl'];
+  const workout = (date: string, weight: number, reps: number) => ({
+    date,
+    cardioExercises: [],
+    exercises: LIFTS.map((id) => ({
+      exercise: { id, name: id, muscleGroup: 'Back' },
+      sets: [{ weight, reps, rir: 1, completed: true, setType: 'working' }],
+    })),
+  });
+  const sunday = log(SUN, { ...goodDay, day_of_week: 'Sunday' });
+
+  beforeEach(() => {
+    vi.setSystemTime(new Date(2026, 11, 27, 20, 0));
+    today.log = sunday;
+    setWeek([sunday]);
+    repo.getWeeklyRoutines.mockResolvedValue(routinesOn());
+  });
+
+  it.each([
+    ['heavier for fewer reps', 110, 7, false],
+    ['the same weight for far fewer reps', 100, 5, true],
+  ])('Progress, %s: warns %s', async (_name, weight, reps, warns) => {
+    repo.getCompletedWorkoutsBetween.mockResolvedValue([workout('2026-12-15', 100, 10), workout(MON, weight, reps)]);
+    show(<WeeklySummary />);
+    await waitFor(() => expect(db.upsertWeeklySummary).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByLabelText(/evaluating this week/i)).not.toBeInTheDocument());
+    expect(repo.getCompletedWorkoutsBetween).toHaveBeenCalledWith('user-1', '2026-12-14', SUN);
+    expect(screen.queryByText(/3 of 3 lifts were weaker/) !== null).toBe(warns);
+  });
+
+  it.each([
+    ['heavier for fewer reps', 110, 7, 'pass'],
+    ['the same weight for far fewer reps', 100, 5, 'fail'],
+  ])('Home, %s: %s', async (_name, weight, reps, status) => {
+    repo.getCompletedWorkoutsBetween.mockResolvedValue([workout('2026-12-15', 100, 10), workout(MON, weight, reps)]);
+    show(<Dashboard />);
+    await waitFor(() => expect(db.syncRecommendations).toHaveBeenCalled());
+    const results = db.syncRecommendations.mock.calls.at(-1)?.[2] as RuleResult[];
+    expect(results.find((r) => r.rule.id === 'performance_trend_weekly')?.status).toBe(status);
   });
 });

@@ -10,6 +10,7 @@ import {
 import type { DailyLog, ExerciseLog, Profile, Recommendation, Severity, WeeklyRoutines } from './types';
 import { SEVERITY_ORDER } from './types';
 import { isSupplementRuleApplicable } from './supplements';
+import type { LiftComparison } from './training-surface';
 import { routineHasItems } from './workout-mappers';
 
 /**
@@ -481,7 +482,9 @@ export interface WeeklyDerived {
   weekly_weight_change_lbs: number | null;
   waist_change_inches: number | null;
   weekly_compliance_pct: number | null;
-  weekly_performance_trend: 'up' | 'stable' | 'dropping' | null;
+  weekly_performance_trend: 'stable' | 'dropping' | null;
+  lifts_compared: number | null;
+  lifts_weaker: number | null;
   weakest_area: string | null;
   missed_sessions: number | null;
   /** Routine days that passed without a workout or a make-up. Null when training is not scored. */
@@ -497,6 +500,8 @@ export const EMPTY_WEEKLY: WeeklyDerived = {
   waist_change_inches: null,
   weekly_compliance_pct: null,
   weekly_performance_trend: null,
+  lifts_compared: null,
+  lifts_weaker: null,
   weakest_area: null,
   missed_sessions: null,
   missed_training_dates: null,
@@ -919,22 +924,8 @@ function latestValue(
   return null;
 }
 
-function averageRepsByExercise(exercises: ExerciseLog[]): Map<string, number> {
-  const sums = new Map<string, { total: number; count: number }>();
-  for (const ex of exercises) {
-    if (ex.reps_completed === null) continue;
-    const key = ex.exercise_name.trim().toLowerCase();
-    const entry = sums.get(key) ?? { total: 0, count: 0 };
-    entry.total += ex.reps_completed;
-    entry.count += 1;
-    sums.set(key, entry);
-  }
-  const averages = new Map<string, number>();
-  for (const [key, { total, count }] of sums) {
-    averages.set(key, total / count);
-  }
-  return averages;
-}
+/** Fewer lifts than this say nothing about overall performance. */
+const MIN_COMPARED_LIFTS = 3;
 
 /**
  * Weekly metrics the Sunday rules read (volume, face pulls, weight/waist deltas,
@@ -944,7 +935,7 @@ export function computeWeeklyDerived(
   weekLogs: DailyLog[],
   weekExercises: ExerciseLog[],
   prevWeekLogs: DailyLog[] = [],
-  prevWeekExercises: ExerciseLog[] = [],
+  lifts: LiftComparison | null = null,
   profile: Profile | null = null,
   scoring: WeekScoring = {},
 ): WeeklyDerived {
@@ -1008,19 +999,9 @@ export function computeWeeklyDerived(
     }
   }
 
-  // Performance trend: avg reps per exercise vs last week.
-  // Encoded as up/stable/dropping so the rule's lexical >= 'stable' works.
   let weekly_performance_trend: WeeklyDerived['weekly_performance_trend'] = null;
-  const thisReps = averageRepsByExercise(weekExercises);
-  const prevReps = averageRepsByExercise(prevWeekExercises);
-  const deltas: number[] = [];
-  for (const [name, avg] of thisReps) {
-    const prev = prevReps.get(name);
-    if (prev !== undefined) deltas.push(avg - prev);
-  }
-  if (deltas.length > 0) {
-    const avgDelta = deltas.reduce((a, b) => a + b, 0) / deltas.length;
-    weekly_performance_trend = avgDelta <= -2 ? 'dropping' : avgDelta >= 1 ? 'up' : 'stable';
+  if (lifts && lifts.compared >= MIN_COMPARED_LIFTS) {
+    weekly_performance_trend = lifts.weaker * 2 >= lifts.compared ? 'dropping' : 'stable';
   }
 
   return {
@@ -1030,6 +1011,8 @@ export function computeWeeklyDerived(
     waist_change_inches,
     weekly_compliance_pct,
     weekly_performance_trend,
+    lifts_compared: lifts?.compared ?? null,
+    lifts_weaker: lifts?.weaker ?? null,
     weakest_area,
     missed_sessions: missed_training_dates?.length ?? null,
     missed_training_dates,

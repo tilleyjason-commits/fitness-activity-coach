@@ -142,6 +142,20 @@ export async function getWorkoutSession(
   return row ? mapNestedWorkout(row) : null;
 }
 
+/** Completed workouts from `startDate` to `endDate`, both included. */
+export async function getCompletedWorkoutsBetween(
+  userId: string,
+  startDate: string,
+  endDate: string,
+): Promise<CloudWorkout[]> {
+  const { data, error } = await selectWholeWorkout(userId)
+    .eq('status', 'completed')
+    .gte('workout_date', startDate)
+    .lte('workout_date', endDate);
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as unknown as NestedWorkoutRow[]).map(mapNestedWorkout);
+}
+
 /** Completed workouts, newest first. */
 export async function getWorkoutHistory(userId: string): Promise<WorkoutHistoryEntry[]> {
   const { data, error } = await supabase

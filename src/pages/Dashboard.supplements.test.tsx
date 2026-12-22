@@ -59,6 +59,7 @@ vi.mock('~/lib/db', () => ({
 // needs to resolve so the page settles without touching the network.
 vi.mock('~/lib/workout-repo', () => ({
   getActiveWorkout: () => Promise.resolve(null),
+  getCompletedWorkoutsBetween: () => Promise.resolve([]),
   getWeeklyRoutines: () => Promise.resolve({}),
   hasCompletedWorkout: () => Promise.resolve(false),
 }));
@@ -409,7 +410,7 @@ describe('weekly context on Home', () => {
     // Two distinct, non-overlapping seven-day windows (current week, prior week).
     expect(firstCall[1]).not.toBe(secondCall[1]);
 
-    await waitFor(() => expect(db.getExerciseLogs).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(db.getExerciseLogs).toHaveBeenCalledTimes(1));
   });
 
   it('waits for the weekly context before syncing, then syncs once with it', async () => {

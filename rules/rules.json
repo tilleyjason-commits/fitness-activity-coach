@@ -184,7 +184,7 @@
         "trigger": "log.training.completed",
         "evaluate": "compound_rir >= 1 AND compound_rir <= 2",
         "pass": "Compounds at RIR {compound_rir} ✓",
-        "fail": "Compounds at RIR {compound_rir}. Target 1-2 RIR on compounds. In a deficit, excessive proximity to failure increases fatigue without additional hypertrophy benefit.",
+        "fail": "Compounds at RIR {compound_rir}. Target 1-2 RIR on compounds. Going closer to failure adds fatigue without much extra growth{weight_goal == 'lose' ? ', especially in a deficit' : ''}.",
         "severity": "medium",
         "evidence": "Grgic, Schoenfeld et al. (2022, PMID 33497853): Failure NOT required for hypertrophy. 0-2 RIR produces equal gains. Refalo/Trexler/Helms (2025): In a deficit, excessive fatigue impairs recovery."
       },
@@ -476,11 +476,11 @@
       {
         "id": "performance_trend_weekly",
         "domain": "recovery",
-        "description": "Weekly performance trend (reps/weight)",
+        "description": "Best set of each lift against last week's",
         "trigger": "log.day_of_week == 'Sunday'",
-        "evaluate": "weekly_performance_trend >= 'stable'",
-        "pass": "Performance trend: {weekly_performance_trend} ✓",
-        "fail": "Performance DROPPING 2+ reps across all lifts for 2 weeks. Possible causes: deficit too large, insufficient sleep, accumulated fatigue. Action: deload week OR add 200 cal/day for 1 week and monitor.",
+        "evaluate": "weekly_performance_trend != 'dropping'",
+        "pass": "Performance holding ✓",
+        "fail": "{lifts_weaker} of {lifts_compared} lifts were weaker than the week before, counting weight and reps together. Unless you planned a light week, check your sleep, stress and food.{weight_goal == 'lose' ? ' The deficit may also be too large.' : ''} If it happens again next week, take a lighter week.",
         "severity": "high",
         "evidence": "Zourdos et al. (2023): Performance drops across multiple lifts signal accumulated fatigue. Helms: 'If everything is going wrong at once, it's recovery, not the program.'"
       },
