@@ -106,11 +106,19 @@ it('sends typed meals with the same no-retention routing and time limit as photo
 });
 
 it('passes on the status and the whole reply', async () => {
-  const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response('{"busy":true}', { status: 503 }));
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response('{"ok":true}', { status: 203 }));
+  const { response } = await requestTextEstimate(DESCRIPTION, 'lunch', 'test-key', fetcher);
+  expect(response.status).toBe(203);
+  expect(await response.json()).toEqual({ ok: true });
+});
+
+it('reports a busy AI by its status, even when the rest of that reply never arrives', async () => {
+  const cancel = vi.fn();
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response(new ReadableStream({ cancel }), { status: 503 }));
   const { response } = await requestTextEstimate(DESCRIPTION, 'lunch', 'test-key', fetcher);
   expect(response.status).toBe(503);
-  expect(await response.json()).toEqual({ busy: true });
-});
+  expect(cancel).toHaveBeenCalledOnce();
+}, 1_000);
 
 it('fails the request when the reply stops halfway', async () => {
   const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response(new ReadableStream({

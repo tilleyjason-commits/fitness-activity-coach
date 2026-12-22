@@ -53,8 +53,10 @@ async function requestEstimate(
       response_format: { type: 'json_object' },
     }),
   });
-  // Read the whole reply here, so a timeout halfway counts as unavailable, not as unreadable.
-  const body = await response.text();
+  // Read the whole estimate here, so a timeout halfway counts as unavailable, not as unreadable.
+  // Of a refusal only the status matters: the caller retries on it, so do not wait for the rest.
+  if (!response.ok) void response.body?.cancel().catch(() => undefined);
+  const body = response.ok ? await response.text() : null;
   return {
     provider: 'openrouter',
     model: OPENROUTER_MODEL,

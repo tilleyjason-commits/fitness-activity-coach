@@ -302,7 +302,17 @@ export function MealCard({
       photoRequest.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mealLog?.id, slotMeta.start]);
+  }, [mealLog?.id]);
+
+  // The slot's default time follows the training time. That may change only a
+  // time that is still the default, never the rest of an unsaved meal.
+  const defaultTime = useRef(slotMeta.start);
+  const savedTime = mealLog?.meal_time;
+  useEffect(() => {
+    const previous = defaultTime.current;
+    defaultTime.current = slotMeta.start;
+    if (!savedTime) setMealTime((current) => (current === previous ? slotMeta.start : current));
+  }, [slotMeta.start, savedTime]);
 
   function discardPhoto() {
     setPhoto(null);
