@@ -320,7 +320,7 @@ export function ExerciseSelector({
             className="flex h-full w-full flex-col outline-none"
           >
             <header className="border-b border-slate-200 bg-white/95 backdrop-blur dark:border-slate-700/60 dark:bg-slate-900/95">
-              <div className="mx-auto flex w-full max-w-lg items-center gap-3 px-4 py-3">
+              <div className="mx-auto flex w-full max-w-lg items-center gap-3 px-4 py-2">
                 <button
                   type="button"
                   onClick={closeConfigure}
@@ -342,16 +342,12 @@ export function ExerciseSelector({
               </div>
             </header>
 
-            <div className="flex-1 overflow-y-auto px-4 py-4">
-              <div className="mx-auto w-full max-w-lg space-y-4">
-                {selectedIsStrength && prefilledFromHistory && (
-                  <p className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-50 px-3 py-2 text-xs text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300">
-                    <History className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                    Pre-filled from your last session — adjust any target below.
-                  </p>
-                )}
-
-                <div className="card space-y-4">
+            <div
+              className="flex-1 overflow-y-auto px-4 pt-3"
+              style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}
+            >
+              <div className="mx-auto w-full max-w-lg space-y-3">
+                <div className="card space-y-3 py-3">
                   {selectedIsStrength ? (
                     <>
                       <div className="grid grid-cols-2 gap-3">
@@ -442,6 +438,27 @@ export function ExerciseSelector({
                   )}
                 </div>
 
+                {/* In the content, not a pinned footer, with nothing optional above it: this has to stay
+                    visible while the phone keyboard is open. */}
+                {selectedAlreadyAdded ? (
+                  <div className="flex items-center justify-center gap-2 rounded-xl bg-emerald-50 py-3 text-sm font-semibold text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400">
+                    <Check className="h-4 w-4" aria-hidden />
+                    Already added
+                  </div>
+                ) : (
+                  <button type="button" onClick={handleAdd} className="btn-primary">
+                    <Plus className="h-4 w-4" aria-hidden />
+                    {addLabel}
+                  </button>
+                )}
+
+                {selectedIsStrength && prefilledFromHistory && (
+                  <p className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-50 px-3 py-2 text-xs text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300">
+                    <History className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                    Pre-filled from your last session — adjust any target above.
+                  </p>
+                )}
+
                 {selectedIsStrength && (
                   <div className="card p-0">
                     <button
@@ -482,25 +499,6 @@ export function ExerciseSelector({
                 )}
               </div>
             </div>
-
-            <footer
-              className="border-t border-slate-200 bg-white/95 px-4 pt-3 backdrop-blur dark:border-slate-700/60 dark:bg-slate-900/95"
-              style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
-            >
-              <div className="mx-auto w-full max-w-lg">
-                {selectedAlreadyAdded ? (
-                  <div className="flex items-center justify-center gap-2 rounded-xl bg-emerald-50 py-3 text-sm font-semibold text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400">
-                    <Check className="h-4 w-4" aria-hidden />
-                    Already added
-                  </div>
-                ) : (
-                  <button type="button" onClick={handleAdd} className="btn-primary">
-                    <Plus className="h-4 w-4" aria-hidden />
-                    {addLabel}
-                  </button>
-                )}
-              </div>
-            </footer>
           </div>
         </div>
       )}

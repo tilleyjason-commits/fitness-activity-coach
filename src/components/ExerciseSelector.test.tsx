@@ -173,7 +173,12 @@ describe('ExerciseSelector full-screen configure step', () => {
     await user.click(screen.getByRole('button', { name: /Barbell Back Squat/i }));
 
     const dialog = screen.getByRole('dialog', { name: 'Barbell Back Squat' });
-    expect(within(dialog).getByText(/Pre-filled from your last session/i)).toBeInTheDocument();
+    const note = within(dialog).getByText(/Pre-filled from your last session/i);
+    // Below the button, so the note cannot push the button behind the phone keyboard.
+    expect(
+      within(dialog).getByRole('button', { name: 'Add to Workout' }).compareDocumentPosition(note) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(within(dialog).getByLabelText('Weight (lb)')).toHaveValue(165);
 
     await user.click(within(dialog).getByRole('button', { name: 'Increase RIR' }));
@@ -186,6 +191,23 @@ describe('ExerciseSelector full-screen configure step', () => {
       165,
       2,
     );
+  });
+
+  it('places the add button right after the targets, before the form cue, in the scrolling content', async () => {
+    const user = userEvent.setup();
+    renderSelector({ showRir: true });
+
+    await user.type(screen.getByLabelText('Search exercises'), 'barbell back squat');
+    await user.click(screen.getByRole('button', { name: /Barbell Back Squat/i }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Barbell Back Squat' });
+    const names = within(dialog)
+      .getAllByRole('button')
+      .map((button) => button.getAttribute('aria-label') ?? button.textContent);
+    expect(names.slice(-3)).toEqual(['Increase RIR', 'Add to Workout', 'Form cue & substitutes']);
+
+    // A pinned footer puts a screen-height gap above the button and hides it behind the phone keyboard.
+    expect(dialog.querySelector('footer')).toBeNull();
   });
 
   it('opens the configure dialog for cardio equipment and submits duration and miles', async () => {
