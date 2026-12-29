@@ -13,6 +13,8 @@ Ship in this order — each step depends on the previous one being live:
    - `014_expand_meal_slots.sql` — widens the `meal_logs.meal_slot` CHECK to the seven canonical slots (adds `pre_workout_snack`, `bedtime_snack`).
    - `021_routine_set_targets.sql` — optional `routine_items.set_targets` jsonb plus `save_routine` / `validate_routine_payload` support for per-set last-completed reps/weight. **Must be live before the frontend that selects/sends `set_targets`.** Legacy rows stay valid (no backfill).
 
+   - `031_signup_approval.sql` — `account_access` plus a restrictive "approved accounts only" policy on every user table. Existing accounts stay approved. **Every new user table needs the same policy**; `supabase/tests/verify_031.sql` lists any that miss it. Administrators are set by hand: `UPDATE public.account_access SET is_admin = true WHERE user_id = '<id>';`
+
    Apply with `supabase db push` (or paste into the SQL editor in order).
    Migration 014 is intentionally **not** idempotent: it fails closed if the
    expected `meal_logs_meal_slot_check` constraint is absent (schema history
@@ -31,6 +33,13 @@ Ship in this order — each step depends on the previous one being live:
    users can calculate those meals with AI. Separately, migration 014 must be
    live before the frontend can save either new slot. Ship in the order
    migration 014 → redeploy `calculate-macros` → frontend.
+
+   `supabase functions deploy signup-approval` emails the administrator about a
+   new account and the person once approved. It needs migration 031 and the
+   secrets `SMTP_USER` (Gmail address; it also receives the requests) and
+   `SMTP_PASS` (Google app password), or optionally `APPROVAL_NOTICE_TO`. It uses
+   port 465, because Supabase blocks 25 and 587 for functions. Without the
+   secrets no email is sent, but requests still show under More > Approvals.
 
 3. **Web frontend**: merge to `main` → GitHub Actions runs quality gates
    (lint, typecheck, unit/component tests, build) and then deploys to GitHub Pages.

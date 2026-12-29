@@ -27,6 +27,10 @@ vi.mock('~/lib/db', () => ({
   savePreferredUnits: (...args: unknown[]) => savePreferredUnitsMock(...args),
 }));
 
+vi.mock('~/lib/access', () => ({
+  getMyAccess: () => Promise.resolve({ status: 'approved', isAdmin: false }),
+}));
+
 vi.mock('~/context/AuthContext', () => ({
   useAuth: () => ({
     user: { id: 'user-abc' },

@@ -8,6 +8,10 @@ INSERT INTO auth.users (id, email) VALUES
   ('55555555-5555-5555-5555-555555555555', 'conflict-a@example.test'),
   ('66666666-6666-6666-6666-666666666666', 'conflict-b@example.test');
 
+-- Accounts made after migration 031 wait for approval.
+UPDATE public.account_access SET status = 'approved'
+ WHERE user_id IN ('55555555-5555-5555-5555-555555555555', '66666666-6666-6666-6666-666666666666');
+
 SET ROLE authenticated;
 
 DO $$

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { Check, Dumbbell, Loader2 } from 'lucide-react';
 import { useAuth } from '~/context/AuthContext';
+import { getMyAccess } from '~/lib/access';
 import { getProfile, savePreferredUnits, upsertProfile } from '~/lib/db';
 import { validateBodyMetric } from '~/lib/body-metrics';
 import { isProfileComplete } from '~/lib/profile-gate';
@@ -160,6 +161,7 @@ export default function SetupWizard() {
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const [alreadySetUp, setAlreadySetUp] = useState(false);
+  const [locked, setLocked] = useState(false);
 
   // A finished profile must not be overwritten by revisiting /setup.
   useEffect(() => {
@@ -172,12 +174,20 @@ export default function SetupWizard() {
       .catch(() => {
         // Lookup failed: stay on the wizard; saving it again is the user's explicit choice.
       });
+    // Outside AuthGuard, so /setup has to send an account without access to its waiting screen.
+    getMyAccess()
+      .then((access) => {
+        if (active && access.status !== 'approved') setLocked(true);
+      })
+      .catch(() => {
+        // Lookup failed: the database still refuses the save.
+      });
     return () => {
       active = false;
     };
   }, [user]);
 
-  if (alreadySetUp && !saving) return <Navigate to="/" replace />;
+  if ((alreadySetUp || locked) && !saving) return <Navigate to="/" replace />;
 
   if (loading) {
     return (

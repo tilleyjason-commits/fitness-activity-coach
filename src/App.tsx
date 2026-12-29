@@ -5,8 +5,10 @@ import { ProfileProvider } from '~/context/ProfileContext';
 import type { Profile } from '~/lib/types';
 import { NavBar } from '~/components/NavBar';
 import { ReminderScheduler } from '~/components/ReminderScheduler';
+import { WaitingForApproval } from '~/components/WaitingForApproval';
+import { AdminContext, getMyAccess, type AccessStatus } from '~/lib/access';
 import { getProfile } from '~/lib/db';
-import { resolveProfileGate, type ProfileGateOutcome } from '~/lib/profile-gate';
+import { forgetProfileComplete, resolveProfileGate, type ProfileGateOutcome } from '~/lib/profile-gate';
 import { lazy, Suspense, useEffect, useState } from 'react';
 
 const Login = lazy(() => import('~/pages/Login'));
@@ -25,6 +27,7 @@ const MacroTrackerPage = lazy(() => import('~/pages/MacroTrackerPage'));
 const WeeklySummary = lazy(() => import('~/pages/WeeklySummary'));
 const Settings = lazy(() => import('~/pages/Settings'));
 const ManageSupplements = lazy(() => import('~/pages/ManageSupplements'));
+const Approvals = lazy(() => import('~/pages/Approvals'));
 const SetupWizard = lazy(() => import('~/pages/SetupWizard'));
 const ResetPassword = lazy(() => import('~/pages/ResetPassword'));
 
@@ -64,14 +67,36 @@ function ProfileLoadError({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-/** Redirects unauthenticated visitors to /login; redirects new users to /setup. */
+interface GateState {
+  userId: string;
+  outcome: ProfileGateOutcome | Exclude<AccessStatus, 'approved'>;
+  profile: Profile | null;
+  isAdmin: boolean;
+}
+
+/** Decides what a signed-in account sees. Rejects when the lookups fail. */
+async function lookUpGate(userId: string): Promise<GateState> {
+  // An account that is not approved gets an empty profile, never an error.
+  const [access, profile] = await Promise.all([getMyAccess(), getProfile(userId)]);
+  if (access.status !== 'approved') {
+    forgetProfileComplete(userId);
+    return { userId, outcome: access.status, profile: null, isAdmin: false };
+  }
+  return {
+    userId,
+    outcome: resolveProfileGate(userId, { ok: true, profile }),
+    profile,
+    isAdmin: access.isAdmin,
+  };
+}
+
+/**
+ * Redirects unauthenticated visitors to /login and new users to /setup, and
+ * holds accounts that are not approved on a waiting screen.
+ */
 function AuthGuard() {
   const { user, loading, stalled } = useAuth();
-  const [profileState, setProfileState] = useState<{
-    userId: string;
-    outcome: ProfileGateOutcome;
-    profile: Profile | null;
-  } | null>(null);
+  const [profileState, setProfileState] = useState<GateState | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
@@ -80,14 +105,9 @@ function AuthGuard() {
     // Same-user token refresh must not blank the tree. Clearing profileState
     // here unmounts TrainingPage and drops unsaved sets.
     setProfileState((prev) => (prev?.userId === user.id ? prev : null));
-    getProfile(user.id)
-      .then((p) => {
-        if (!active) return;
-        setProfileState({
-          userId: user.id,
-          outcome: resolveProfileGate(user.id, { ok: true, profile: p }),
-          profile: p,
-        });
+    lookUpGate(user.id)
+      .then((next) => {
+        if (active) setProfileState(next);
       })
       .catch(() => {
         // A user who is known to have finished setup keeps working offline;
@@ -97,6 +117,7 @@ function AuthGuard() {
             userId: user.id,
             outcome: resolveProfileGate(user.id, { ok: false }),
             profile: null,
+            isAdmin: false,
           });
         }
       });
@@ -121,6 +142,19 @@ function AuthGuard() {
       />
     );
   }
+  if (profileState.outcome === 'pending' || profileState.outcome === 'declined') {
+    const { userId } = profileState;
+    return (
+      <WaitingForApproval
+        status={profileState.outcome}
+        onCheckAgain={async () => {
+          const next = await lookUpGate(userId);
+          // The person may have logged out, or switched account, meanwhile.
+          setProfileState((prev) => (prev?.userId === userId ? next : prev));
+        }}
+      />
+    );
+  }
   if (profileState.outcome === 'needs-setup') return <Navigate to="/setup" replace />;
 
   // Phone: single column with the tab bar fixed to the bottom. Desktop (md+):
@@ -131,7 +165,9 @@ function AuthGuard() {
         <ReminderScheduler />
         <NavBar />
         <main className="mx-auto w-full max-w-md px-4 pb-28 pt-6 md:max-w-2xl md:pb-10 md:pt-8 lg:max-w-3xl">
-          <Outlet />
+          <AdminContext.Provider value={profileState.isAdmin}>
+            <Outlet />
+          </AdminContext.Provider>
         </main>
       </div>
     </ProfileProvider>
@@ -175,6 +211,7 @@ export default function App() {
             <Route path="/weekly" element={<WeeklySummary />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/settings/supplements" element={<ManageSupplements />} />
+            <Route path="/settings/approvals" element={<Approvals />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

@@ -38,6 +38,7 @@ import {
   clearDeletedAccountDeviceData,
   setPostLogoutNotice,
 } from '~/lib/account-device-data';
+import { ApprovalsLink } from '~/components/ApprovalsLink';
 import { ToggleRow } from '~/components/ToggleRow';
 
 const REMINDER_CATEGORY_LABELS: Record<ReminderCategory, string> = {
@@ -478,6 +479,7 @@ export default function Settings() {
 
       <section className="mb-4" aria-label="Tools">
         <h2 className="section-title">Tools</h2>
+        <ApprovalsLink />
         <Link to="/routines" className="card mb-2 flex w-full items-center gap-3">
           <span className="min-w-0 flex-1">
             <span className="block text-sm font-medium">Weekly routines</span>
