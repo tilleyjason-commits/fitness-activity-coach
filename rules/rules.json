@@ -425,7 +425,7 @@
         "trigger": "log.day_of_week == 'Sunday' AND log.weight_goal == 'lose'",
         "evaluate": "weekly_weight_change_lbs >= -0.8 AND weekly_weight_change_lbs <= -0.1",
         "pass": "Weight change: {weekly_weight_change_lbs} lb this week — in range ✓",
-        "fail": "Weight change: {weekly_weight_change_lbs} lb/week. Target -0.3 to -0.6 lb/week. {weekly_weight_change < -0.8 ? 'Too fast — deficit too large. Add 150-200 cal/day.' : 'Too slow — tighten dinner portion or reduce 100 cal. Wait 3 weeks before adjusting.'}",
+        "fail": "Weight change: {weekly_weight_change_lbs} lb/week. Target -0.3 to -0.6 lb/week. {weekly_weight_change < -0.8 ? 'Too fast — deficit too large. Add 150-200 cal/day.' : ''}{weekly_weight_change > -0.1 AND calories_can_drop == true ? 'Too slow — tighten dinner portion or reduce 100 cal. Wait 3 weeks before adjusting.' : ''}{weekly_weight_change > -0.1 AND calories_can_drop == false ? 'Slower than planned. Your calorie target is already at or near the lowest this app sets, so do not cut calories further.' : ''}",
         "severity": "high",
         "evidence": "Helms MASS V10I7: Body recomposition requires modest deficit (135-356 cal/day). Fast weight loss = muscle loss."
       },
@@ -436,7 +436,7 @@
         "trigger": "log.day_of_week == 'Sunday' AND log.weight_goal == 'lose'",
         "evaluate": "waist_change_inches < 0",
         "pass": "Waist {waist_change_inches > 0 ? 'up' : 'down'} {abs(waist_change_inches)}\" ✓ — trending in right direction",
-        "fail": "Waist unchanged or up this week. If weight is stable but waist is the same or larger after 3+ weeks, deficit may need adjustment or dinner system needs tightening.",
+        "fail": "Waist unchanged or up this week. {calories_can_drop == true ? 'If weight is stable but waist is the same or larger after 3+ weeks, deficit may need adjustment or dinner system needs tightening.' : 'Your calorie target is already at or near the lowest this app sets, so do not cut calories further.'}",
         "severity": "medium",
         "evidence": "Waist circumference is the primary recomposition metric — it tracks fat loss independent of muscle gain (which may mask scale changes)."
       },

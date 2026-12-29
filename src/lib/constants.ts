@@ -79,12 +79,10 @@ export const CALORIE_MINIMUM = 1500;
 /** Goal-aware calories before the minimum and maximum; null without a body weight. */
 function estimateCalories(weight: number | null, goalWeight: number | null): number | null {
   if (!weight) return null;
-  // No goal weight: maintenance-ish, not a deficit.
-  if (!goalWeight) return weight * 13;
   // Recomposition deficit: ~200-300 cal/day max (Helms MASS V10I7).
   // Maintenance estimate ~12 cal/lb, deficit capped at 250, scaled at
-  // 8 cal/lb of gap.
-  const deltaLb = weight - goalWeight;
+  // 8 cal/lb of gap. No goal weight counts as keeping the current weight.
+  const deltaLb = weight - (goalWeight ?? weight);
   return 12 * weight - Math.sign(deltaLb) * Math.min(250, Math.abs(deltaLb) * 8);
 }
 
@@ -99,9 +97,9 @@ export function calorieMinimumNote(profile: Profile | null | undefined): string 
   const estimate = estimateCalories(weight, goalWeight);
   if (estimate === null || Math.round(estimate) >= CALORIE_MINIMUM) return null;
   const losing = weight !== null && goalWeight !== null && goalWeight < weight;
-  return `${CALORIE_MINIMUM.toLocaleString('en-US')} is the lowest daily calorie target this app sets. The estimate for your weight ${
-    losing ? 'and goal is lower, so weight loss may be slow or stall.' : 'is a little lower.'
-  }`;
+  return `${CALORIE_MINIMUM.toLocaleString('en-US')} is the lowest daily calorie target this app sets. The estimate for your weight${
+    goalWeight === null ? '' : ' and goal'
+  } is lower${losing ? ', so weight loss may be slow or stall.' : '.'}`;
 }
 
 /**

@@ -62,9 +62,28 @@ describe('resolveTargets', () => {
     }
   });
 
-  it('applies the minimum without a goal weight too', () => {
-    expect(resolveTargets(baseProfile({ weight_lb: 110, goal_weight_lb: null })).calories).toBe(1500);
-    expect(resolveTargets(baseProfile({ weight_lb: 130, goal_weight_lb: null })).calories).toBe(1690);
+  it.each([
+    [110, 1500],
+    [130, 1560],
+    [200, 2400],
+    [260, 3120],
+  ])('treats a missing or zero goal at %i lb as keeping weight', (weight_lb, calories) => {
+    for (const goal_weight_lb of [null, 0, weight_lb]) {
+      expect(resolveTargets(baseProfile({ weight_lb, goal_weight_lb })).calories).toBe(calories);
+    }
+  });
+
+  it('adds up to 250 calories for a higher goal', () => {
+    const calories = (goal_weight_lb: number) => resolveTargets(baseProfile({ weight_lb: 200, goal_weight_lb })).calories;
+    expect(calories(215)).toBe(2520);
+    expect(calories(260)).toBe(2650);
+  });
+
+  it('keeps the default targets without a usable weight', () => {
+    for (const weight_lb of [null, 0]) {
+      expect(resolveTargets(baseProfile({ weight_lb })).calories).toBe(DEFAULT_TARGETS.calories);
+      expect(resolveTargets(baseProfile({ weight_lb })).proteinG).toBe(DEFAULT_TARGETS.proteinG);
+    }
   });
 
   it('sets protein at 1 g per lb for light people and keeps the 220 g cap', () => {
@@ -87,12 +106,13 @@ describe('calorieMinimumNote', () => {
   it('explains the minimum, and that loss may be slow, only when it raised the target', () => {
     expect(note(120, 110)).toMatch(/1,500/);
     expect(note(120, 110)).toMatch(/weight loss may be slow/i);
+    expect(note(135, 125)).toBeNull();
     expect(note(150, 140)).toBeNull();
     expect(note(208, 185)).toBeNull();
   });
 
   it('does not talk about weight loss without a lower goal', () => {
-    for (const goal of [null, 110]) {
+    for (const goal of [null, 0, 110, 118]) {
       expect(note(110, goal)).toMatch(/1,500/);
       expect(note(110, goal)).not.toMatch(/loss/i);
     }
@@ -100,6 +120,10 @@ describe('calorieMinimumNote', () => {
 
   it('is silent when the estimate equals the minimum or the weight is unknown', () => {
     expect(note(125, 125)).toBeNull();
+    // 1,499.6 rounds up to the minimum; 1,499.2 does not.
+    expect(note(125.1, 124.9)).toBeNull();
+    expect(note(125.2, 124.8)).toMatch(/1,500/);
+    expect(note(0, 110)).toBeNull();
     expect(note(null, null)).toBeNull();
     expect(calorieMinimumNote(null)).toBeNull();
   });

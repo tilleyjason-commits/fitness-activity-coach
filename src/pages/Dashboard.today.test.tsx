@@ -397,6 +397,8 @@ describe('macro hero', () => {
     db.getProfile.mockResolvedValue(profile);
     const { unmount } = renderDashboard();
     expect(await screen.findByText(/1,500 is the lowest daily calorie target/i)).toBeInTheDocument();
+    // Read on its own, not as part of the link's name.
+    expect(screen.getByRole('link', { name: /today's macros/i })).not.toHaveAccessibleName(/lowest daily/i);
     unmount();
 
     db.getProfile.mockResolvedValue({ ...profile, weight_lb: 208, goal_weight_lb: 185 });

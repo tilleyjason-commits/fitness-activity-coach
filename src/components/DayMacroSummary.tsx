@@ -21,7 +21,8 @@ export function DayMacroSummary({
   fat,
   targets = DEFAULT_TARGETS,
 }: DayMacroSummaryProps) {
-  const pct = Math.min(100, Math.round((calories / targets.calories) * 100));
+  // Rounded down, so 100% never sits next to "close".
+  const pct = Math.min(100, Math.floor((calories / targets.calories) * 100));
   const proteinPct = Math.min(100, Math.round((protein / targets.proteinG) * 100));
   const status =
     calories > targets.caloriesMax
