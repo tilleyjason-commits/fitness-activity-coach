@@ -7,13 +7,14 @@
 BEGIN;
 -- An account from before the migration.
 INSERT INTO auth.users (id, email, email_confirmed_at) VALUES
-  ('a0000000-0000-0000-0000-000000000001', 'owner@example.test', now());
+  ('a0000000-0000-0000-0000-000000000001', 'owner@example.test', now()),
+  ('a0000000-0000-0000-0000-000000000004', 'member@example.test', now());
 DROP TABLE public.account_access;
 -- CASCADE takes the policies that use it along.
 DROP FUNCTION public.is_approved() CASCADE;
 DROP FUNCTION public.my_access(), public.is_access_admin(uuid), public.list_account_access(),
   public.set_account_access(uuid, text), public.claim_access_notice(text, uuid),
-  public.finish_access_notice(text, uuid, boolean);
+  public.finish_access_notice(text, uuid, timestamptz, boolean);
 
 \ir ../migrations/031_signup_approval.sql
 
@@ -40,13 +41,14 @@ BEGIN
     FROM pg_class c
    WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
      AND c.relname NOT IN ('account_access', 'macro_calc_attempts')
-     AND NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND NOT p.polpermissive
-                       AND p.polname = 'approved accounts only' AND p.polcmd = '*');
+     AND NOT (c.relrowsecurity
+              AND EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND NOT p.polpermissive
+                            AND p.polname = 'approved accounts only' AND p.polcmd = '*'));
   ASSERT missing IS NULL, 'tables without the approval rule: ' || missing;
   ASSERT NOT has_table_privilege('authenticated', 'public.account_access', 'select,insert,update,delete')
      AND NOT has_table_privilege('anon', 'public.account_access', 'select,insert,update,delete'), 'table is closed to clients';
   ASSERT NOT has_function_privilege('authenticated', 'public.claim_access_notice(text,uuid)', 'execute')
-     AND NOT has_function_privilege('authenticated', 'public.finish_access_notice(text,uuid,boolean)', 'execute')
+     AND NOT has_function_privilege('authenticated', 'public.finish_access_notice(text,uuid,timestamptz,boolean)', 'execute')
      AND NOT has_function_privilege('authenticated', 'public.is_access_admin(uuid)', 'execute')
      AND NOT has_function_privilege('anon', 'public.set_account_access(uuid,text)', 'execute')
      AND NOT has_function_privilege('anon', 'public.list_account_access()', 'execute')
@@ -110,17 +112,28 @@ DO $$ BEGIN
 END $$;
 
 RESET ROLE;
-DO $$ BEGIN
+DO $$
+DECLARE
+  c jsonb;
+BEGIN
+  ASSERT public.claim_access_notice('approval', 'a0000000-0000-0000-0000-000000000004') IS NULL, 'no email about an account from before';
+  UPDATE public.account_access SET status = 'approved' WHERE user_id = 'a0000000-0000-0000-0000-000000000003';
+  ASSERT public.claim_access_notice('approval', 'a0000000-0000-0000-0000-000000000003') IS NULL, 'no email to an unconfirmed address';
+  UPDATE public.account_access SET status = 'pending' WHERE user_id = 'a0000000-0000-0000-0000-000000000003';
   ASSERT public.claim_access_notice('request', 'a0000000-0000-0000-0000-000000000003') IS NULL, 'no notice before the email is confirmed';
   ASSERT public.claim_access_notice('approval', 'a0000000-0000-0000-0000-000000000002') IS NULL, 'no approval notice while pending';
   ASSERT public.claim_access_notice('request', 'a0000000-0000-0000-0000-000000000001') IS NULL, 'no request from an approved account';
-  ASSERT public.claim_access_notice('request', 'a0000000-0000-0000-0000-000000000002') = 'new@example.test', 'first claim';
+  c := public.claim_access_notice('request', 'a0000000-0000-0000-0000-000000000002');
+  ASSERT c->>'email' = 'new@example.test', 'first claim';
   ASSERT public.claim_access_notice('request', 'a0000000-0000-0000-0000-000000000002') IS NULL, 'a claim is exclusive';
-  PERFORM public.finish_access_notice('request', 'a0000000-0000-0000-0000-000000000002', false);
+  PERFORM public.finish_access_notice('request', 'a0000000-0000-0000-0000-000000000002', (c->>'claimed_at')::timestamptz - interval '1 second', false);
+  ASSERT public.claim_access_notice('request', 'a0000000-0000-0000-0000-000000000002') IS NULL, 'an older attempt must not release a newer claim';
+  PERFORM public.finish_access_notice('request', 'a0000000-0000-0000-0000-000000000002', (c->>'claimed_at')::timestamptz, false);
   ASSERT public.claim_access_notice('request', 'a0000000-0000-0000-0000-000000000002') IS NOT NULL, 'a failed email can be tried again';
   UPDATE public.account_access SET request_claimed_at = now() - interval '6 minutes' WHERE user_id = 'a0000000-0000-0000-0000-000000000002';
-  ASSERT public.claim_access_notice('request', 'a0000000-0000-0000-0000-000000000002') IS NOT NULL, 'an abandoned claim expires';
-  PERFORM public.finish_access_notice('request', 'a0000000-0000-0000-0000-000000000002', true);
+  c := public.claim_access_notice('request', 'a0000000-0000-0000-0000-000000000002');
+  ASSERT c IS NOT NULL, 'an abandoned claim expires';
+  PERFORM public.finish_access_notice('request', 'a0000000-0000-0000-0000-000000000002', (c->>'claimed_at')::timestamptz, true);
   UPDATE public.account_access SET request_claimed_at = NULL WHERE user_id = 'a0000000-0000-0000-0000-000000000002';
   ASSERT public.claim_access_notice('request', 'a0000000-0000-0000-0000-000000000002') IS NULL, 'a sent notice is never repeated';
 END $$;
@@ -177,9 +190,14 @@ BEGIN
 END $$;
 
 RESET ROLE;
-DO $$ BEGIN
-  ASSERT public.claim_access_notice('approval', 'a0000000-0000-0000-0000-000000000002') = 'new@example.test', 'approval notice';
-  PERFORM public.finish_access_notice('approval', 'a0000000-0000-0000-0000-000000000002', true);
+DO $$
+DECLARE
+  c jsonb := public.claim_access_notice('approval', 'a0000000-0000-0000-0000-000000000002');
+BEGIN
+  ASSERT c->>'email' = 'new@example.test', 'approval notice';
+  PERFORM public.finish_access_notice('approval', 'a0000000-0000-0000-0000-000000000002', (c->>'claimed_at')::timestamptz - interval '1 second', false);
+  ASSERT public.claim_access_notice('approval', 'a0000000-0000-0000-0000-000000000002') IS NULL, 'an older approval attempt must not release a newer claim';
+  PERFORM public.finish_access_notice('approval', 'a0000000-0000-0000-0000-000000000002', (c->>'claimed_at')::timestamptz, true);
   ASSERT public.claim_access_notice('approval', 'a0000000-0000-0000-0000-000000000002') IS NULL, 'announced once';
 END $$;
 
@@ -198,6 +216,8 @@ DO $$ BEGIN
   PERFORM pg_temp.expect_locked('removed');
   -- Needed to delete the account: its own photos stay visible to it.
   ASSERT (SELECT count(*) = 1 FROM storage.objects), 'a removed account can still find its photos';
+  UPDATE storage.objects SET name = auth.uid()::text || '/renamed.jpg' WHERE bucket_id = 'progress-photos';
+  ASSERT NOT FOUND, 'a removed account must not change its photos';
 END $$;
 
 RESET ROLE;

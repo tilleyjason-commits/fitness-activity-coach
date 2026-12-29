@@ -1,14 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createSignupApprovalHandler, type Mail, type SignupApprovalDeps } from './handler.ts';
+import { createSignupApprovalHandler, type Mail, type NoticeClaim, type SignupApprovalDeps } from './handler.ts';
 
 const NEW_USER = 'a0000000-0000-0000-0000-000000000002';
+const CLAIMED_AT = '2026-12-29T12:00:00.123456+00:00';
 const ADMIN = 'a0000000-0000-0000-0000-000000000001';
 
 function setup() {
   const deps = {
     verifyUser: vi.fn(async (header: string) => header.replace('Bearer ', '') || null),
     isAdmin: vi.fn(async (id: string) => id === ADMIN),
-    claimNotice: vi.fn(async (): Promise<string | null> => 'new@example.test'),
+    claimNotice: vi.fn(async (): Promise<NoticeClaim | null> => ({ email: 'new@example.test', claimed_at: CLAIMED_AT })),
     finishNotice: vi.fn(async () => undefined),
     sendMail: vi.fn(async (_mail: Mail): Promise<void> => undefined),
     adminAddress: 'owner@example.test',
@@ -38,7 +39,7 @@ describe('signup-approval', () => {
     expect(mail.to).toBe('owner@example.test');
     expect(mail.subject).toBe('New sign-up: new@example.test');
     expect(mail.text.match(/https?:\S+/g)).toEqual(['https://app.test/#/settings/approvals']);
-    expect(deps.finishNotice).toHaveBeenCalledExactlyOnceWith('request', NEW_USER, true);
+    expect(deps.finishNotice).toHaveBeenCalledExactlyOnceWith('request', NEW_USER, CLAIMED_AT, true);
   });
 
   it('sends nothing when there is nothing to claim', async () => {
@@ -57,7 +58,7 @@ describe('signup-approval', () => {
     const res = await post({ action: 'request' });
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({ error: { code: 'email_failed' } });
-    expect(deps.finishNotice).toHaveBeenCalledExactlyOnceWith('request', NEW_USER, false);
+    expect(deps.finishNotice).toHaveBeenCalledExactlyOnceWith('request', NEW_USER, CLAIMED_AT, false);
     expect(JSON.stringify(deps.log.mock.calls)).not.toMatch(/@|535/);
   });
 

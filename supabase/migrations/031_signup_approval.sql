@@ -31,8 +31,9 @@ BEGIN
       CONSTRAINT account_access_admin_is_approved CHECK (NOT is_admin OR status = 'approved')
     );
     -- Only when the table is new: a second run must not approve people who wait.
-    INSERT INTO public.account_access (user_id, status, decided_at)
-    SELECT id, 'approved', now() FROM auth.users;
+    -- They are not new, so no email about them is due either.
+    INSERT INTO public.account_access (user_id, status, decided_at, request_sent_at, approval_sent_at)
+    SELECT id, 'approved', now(), now(), now() FROM auth.users;
   END IF;
 END;
 $$;
@@ -277,16 +278,16 @@ GRANT EXECUTE ON FUNCTION public.set_account_access(uuid, text) TO authenticated
 -- Emails, sent by the signup-approval Edge Function (service role only)
 -- ---------------------------------------------------------------------------
 
--- Returns the address the notice is about, once. NULL: nothing to send. A claim
--- that never finished (the function died) can be taken again after 5 minutes.
+-- Returns {email, claimed_at} once. NULL: nothing to send. A claim that never
+-- finished (the function died) can be taken again after 5 minutes.
 CREATE OR REPLACE FUNCTION public.claim_access_notice(p_kind text, p_user_id uuid)
-RETURNS text
+RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-  v_email text;
+  v_claim jsonb;
 BEGIN
   IF p_kind = 'request' THEN
     UPDATE account_access a SET request_claimed_at = now()
@@ -294,25 +295,26 @@ BEGIN
      WHERE a.user_id = p_user_id AND u.id = a.user_id AND u.email_confirmed_at IS NOT NULL
        AND a.status = 'pending' AND a.request_sent_at IS NULL
        AND (a.request_claimed_at IS NULL OR a.request_claimed_at < now() - interval '5 minutes')
-    RETURNING u.email::text INTO v_email;
+    RETURNING jsonb_build_object('email', u.email, 'claimed_at', a.request_claimed_at) INTO v_claim;
   ELSIF p_kind = 'approval' THEN
     UPDATE account_access a SET approval_claimed_at = now()
       FROM auth.users u
-     WHERE a.user_id = p_user_id AND u.id = a.user_id
+     WHERE a.user_id = p_user_id AND u.id = a.user_id AND u.email_confirmed_at IS NOT NULL
        AND a.status = 'approved' AND NOT a.is_admin AND a.approval_sent_at IS NULL
        AND (a.approval_claimed_at IS NULL OR a.approval_claimed_at < now() - interval '5 minutes')
-    RETURNING u.email::text INTO v_email;
+    RETURNING jsonb_build_object('email', u.email, 'claimed_at', a.approval_claimed_at) INTO v_claim;
   ELSE
     RAISE EXCEPTION 'unknown notice' USING ERRCODE = '22023';
   END IF;
-  RETURN v_email;
+  RETURN v_claim;
 END;
 $$;
 REVOKE ALL ON FUNCTION public.claim_access_notice(text, uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_access_notice(text, uuid) TO service_role;
 
--- Not sent: give the claim back so the next attempt can try at once.
-CREATE OR REPLACE FUNCTION public.finish_access_notice(p_kind text, p_user_id uuid, p_sent boolean)
+-- Not sent: give the claim back so the next attempt can try at once. Only the
+-- claim that was handed out is closed, never a newer one.
+CREATE OR REPLACE FUNCTION public.finish_access_notice(p_kind text, p_user_id uuid, p_claimed_at timestamptz, p_sent boolean)
 RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -321,18 +323,18 @@ AS $$
 BEGIN
   IF p_kind = 'request' THEN
     UPDATE account_access
-       SET request_sent_at = CASE WHEN p_sent THEN now() END, request_claimed_at = NULL
-     WHERE user_id = p_user_id AND request_claimed_at IS NOT NULL;
+       SET request_sent_at = CASE WHEN p_sent THEN now() ELSE request_sent_at END, request_claimed_at = NULL
+     WHERE user_id = p_user_id AND request_claimed_at = p_claimed_at;
   ELSIF p_kind = 'approval' THEN
     UPDATE account_access
-       SET approval_sent_at = CASE WHEN p_sent THEN now() END, approval_claimed_at = NULL
-     WHERE user_id = p_user_id AND approval_claimed_at IS NOT NULL;
+       SET approval_sent_at = CASE WHEN p_sent THEN now() ELSE approval_sent_at END, approval_claimed_at = NULL
+     WHERE user_id = p_user_id AND approval_claimed_at = p_claimed_at;
   ELSE
     RAISE EXCEPTION 'unknown notice' USING ERRCODE = '22023';
   END IF;
 END;
 $$;
-REVOKE ALL ON FUNCTION public.finish_access_notice(text, uuid, boolean) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.finish_access_notice(text, uuid, boolean) TO service_role;
+REVOKE ALL ON FUNCTION public.finish_access_notice(text, uuid, timestamptz, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.finish_access_notice(text, uuid, timestamptz, boolean) TO service_role;
 
 GRANT EXECUTE ON FUNCTION public.is_access_admin(uuid) TO service_role;

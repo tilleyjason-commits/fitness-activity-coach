@@ -15,7 +15,8 @@ interface WaitingForApprovalProps {
 export function WaitingForApproval({ status, onCheckAgain }: WaitingForApprovalProps) {
   const { user, signOut } = useAuth();
   const [busy, setBusy] = useState<'check' | 'signout' | null>(null);
-  const [checked, setChecked] = useState(false);
+  // The status a check confirmed. A check that changed it has nothing to add to the new screen.
+  const [confirmed, setConfirmed] = useState<typeof status | null>(null);
   const [error, setError] = useState<string | null>(null);
   const userId = user?.id;
   const waiting = status === 'pending';
@@ -30,10 +31,10 @@ export function WaitingForApproval({ status, onCheckAgain }: WaitingForApprovalP
   async function run(kind: 'check' | 'signout', act: () => Promise<void>, failure: string) {
     setBusy(kind);
     setError(null);
-    setChecked(false);
+    setConfirmed(null);
     try {
       await act();
-      if (kind === 'check') setChecked(true);
+      if (kind === 'check') setConfirmed(status);
     } catch (e) {
       logTechnicalError('waiting-for-approval', e);
       setError(failure);
@@ -57,7 +58,7 @@ export function WaitingForApproval({ status, onCheckAgain }: WaitingForApprovalP
         </p>
       )}
       <p role="status" className="min-h-5 text-sm text-slate-500 dark:text-slate-400">
-        {checked ? (waiting ? 'Not approved yet.' : 'Nothing has changed.') : ''}
+        {confirmed === status ? (waiting ? 'Not approved yet.' : 'Nothing has changed.') : ''}
       </p>
       {error && (
         <p role="alert" className="text-sm text-red-600 dark:text-red-400">

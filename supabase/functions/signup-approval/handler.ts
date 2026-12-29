@@ -16,6 +16,12 @@
 
 export type NoticeKind = 'request' | 'approval';
 
+/** One hand-out of a notice; finishing names it, so a late reply cannot close a newer one. */
+export interface NoticeClaim {
+  email: string;
+  claimed_at: string;
+}
+
 export interface Mail {
   to: string;
   subject: string;
@@ -26,9 +32,9 @@ export interface SignupApprovalDeps {
   /** Resolve the verified Supabase user id from the Authorization header, or null. */
   verifyUser: (authHeader: string) => Promise<string | null>;
   isAdmin: (userId: string) => Promise<boolean>;
-  /** The address the notice is about, handed out once; null when there is nothing to send. */
-  claimNotice: (kind: NoticeKind, userId: string) => Promise<string | null>;
-  finishNotice: (kind: NoticeKind, userId: string, sent: boolean) => Promise<void>;
+  /** Handed out once; null when there is nothing to send. */
+  claimNotice: (kind: NoticeKind, userId: string) => Promise<NoticeClaim | null>;
+  finishNotice: (kind: NoticeKind, userId: string, claimedAt: string, sent: boolean) => Promise<void>;
   sendMail: (mail: Mail) => Promise<void>;
   /** Where requests for approval go. */
   adminAddress: string;
@@ -80,17 +86,17 @@ export function approvedMail(email: string, appUrl: string): Mail {
 
 export function createSignupApprovalHandler(deps: SignupApprovalDeps) {
   async function notify(kind: NoticeKind, userId: string, mailFor: (email: string) => Mail): Promise<Response> {
-    const email = await deps.claimNotice(kind, userId);
-    if (!email) return reply(200, { sent: false });
+    const claim = await deps.claimNotice(kind, userId);
+    if (!claim) return reply(200, { sent: false });
     try {
-      await deps.sendMail(mailFor(email));
+      await deps.sendMail(mailFor(claim.email));
     } catch {
       deps.log(`signup-approval ${kind} email failed`);
-      await deps.finishNotice(kind, userId, false);
+      await deps.finishNotice(kind, userId, claim.claimed_at, false);
       return refuse(502, 'email_failed');
     }
     try {
-      await deps.finishNotice(kind, userId, true);
+      await deps.finishNotice(kind, userId, claim.claimed_at, true);
     } catch {
       // The email is out. Reporting a failure would invite a second one.
       deps.log(`signup-approval ${kind} email sent but not recorded`);

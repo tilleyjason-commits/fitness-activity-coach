@@ -71,6 +71,19 @@ describe('access gate', () => {
     expect(await screen.findByRole('heading', { name: 'Set up your profile' })).toBeInTheDocument();
   });
 
+  it('does not say that nothing changed when the check finds a refusal', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const check = await screen.findByRole('button', { name: 'Check again' });
+    mocks.getMyAccess.mockResolvedValue({ status: 'declined', isAdmin: false });
+    await user.click(check);
+    expect(await screen.findByRole('heading', { name: 'No access' })).toBeInTheDocument();
+    await waitFor(() => expect(check).toBeEnabled());
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    await user.click(check);
+    expect(await screen.findByText('Nothing has changed.')).toBeInTheDocument();
+  });
+
   it('says so when checking fails, and keeps the screen', async () => {
     const user = userEvent.setup();
     render(<App />);

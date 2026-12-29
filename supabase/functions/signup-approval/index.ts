@@ -11,7 +11,7 @@
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import nodemailer from 'npm:nodemailer@7.0.11';
-import { createSignupApprovalHandler, type Mail } from './handler.ts';
+import { createSignupApprovalHandler, type Mail, type NoticeClaim } from './handler.ts';
 
 const env = (name: string, fallback = '') => Deno.env.get(name) || fallback;
 const supabaseUrl = env('SUPABASE_URL');
@@ -61,9 +61,9 @@ Deno.serve(
   createSignupApprovalHandler({
     verifyUser,
     isAdmin: (userId) => rpc<boolean>('is_access_admin', { p_user_id: userId }),
-    claimNotice: (kind, userId) => rpc<string | null>('claim_access_notice', { p_kind: kind, p_user_id: userId }),
-    finishNotice: (kind, userId, sent) =>
-      rpc<void>('finish_access_notice', { p_kind: kind, p_user_id: userId, p_sent: sent }),
+    claimNotice: (kind, userId) => rpc<NoticeClaim | null>('claim_access_notice', { p_kind: kind, p_user_id: userId }),
+    finishNotice: (kind, userId, claimedAt, sent) =>
+      rpc<void>('finish_access_notice', { p_kind: kind, p_user_id: userId, p_claimed_at: claimedAt, p_sent: sent }),
     sendMail,
     adminAddress: env('APPROVAL_NOTICE_TO', env('SMTP_USER')),
     appUrl: env('APP_URL', 'https://fitness-coach-xi-nine.vercel.app/'),
