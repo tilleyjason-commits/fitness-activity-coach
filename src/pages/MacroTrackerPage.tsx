@@ -187,7 +187,7 @@ export default function MacroTrackerPage() {
   // reference, so an object-identity dependency would never stop re-firing.
   useEffect(() => {
     if (!userId) return;
-    getRecentMeals()
+    getRecentMeals(userId)
       .then((recent) => setRecentsBySlot(groupRecentsBySlot(recent)))
       .catch(() => setRecentsBySlot(groupRecentsBySlot([])));
   }, [userId]);

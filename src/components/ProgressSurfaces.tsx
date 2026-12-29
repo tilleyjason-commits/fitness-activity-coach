@@ -51,7 +51,7 @@ export function ProgressSurfaces({ lens }: { lens: 'calendar' | 'body' | 'streng
   useEffect(() => {
     if (!user) return;
     let active = true;
-    Promise.all([getWorkoutHistory(user.id), listMeasurements(), listPhotos()])
+    Promise.all([getWorkoutHistory(user.id), listMeasurements(user.id), listPhotos(user.id)])
       .then(([workouts, measured, images]) => {
         if (!active) return;
         setHistory(workouts);

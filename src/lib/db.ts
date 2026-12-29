@@ -457,19 +457,24 @@ export interface RecentMeal {
 }
 
 /**
- * The signed-in user's most recently logged meals across all slots (RLS
- * scopes this to auth.uid() the same way every other meal_logs read does).
+ * The user's most recently logged meals across all slots. meal_logs has no
+ * user_id, so the owner is matched through the day's log, on top of RLS.
  * Callers group/dedupe by slot client-side — this is a "recents" feed, not
  * a per-slot query, so one round trip covers all seven slots.
  */
-export async function getRecentMeals(limit = 60): Promise<RecentMeal[]> {
+export async function getRecentMeals(userId: string, limit = 60): Promise<RecentMeal[]> {
   const { data: logs, error } = await supabase
     .from('meal_logs')
-    .select('*')
+    .select('*, daily_logs!inner(user_id)')
+    .eq('daily_logs.user_id', userId)
     .order('created_at', { ascending: false })
     .limit(limit);
   if (error) throw new Error(error.message);
-  const mealLogs = (logs ?? []) as MealLog[];
+  const mealLogs = (logs ?? []).map((row) => {
+    const log = { ...row };
+    delete log.daily_logs;
+    return log as MealLog;
+  });
   const foods = await getMealFoods(mealLogs.map((l) => l.id));
   const foodsByMealId = new Map<string, MealFood[]>();
   for (const food of foods) {

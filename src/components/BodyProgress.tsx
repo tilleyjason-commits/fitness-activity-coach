@@ -149,7 +149,7 @@ export function BodyProgress({
         ...(Object.fromEntries(parsed) as Record<FieldKey, number | null>),
         notes: notes.trim(),
       });
-      onMeasurements(await listMeasurements());
+      onMeasurements(await listMeasurements(userId));
       setValues({ chestIn: '', armIn: '', thighIn: '', hipIn: '', neckIn: '', calfIn: '' });
       setNotes('');
       setMeasureSaved(true);
@@ -173,7 +173,7 @@ export function BodyProgress({
     try {
       await uploadProgressPhoto(userId, file, today, caption.trim());
       setCaption('');
-      onPhotos(await listPhotos());
+      onPhotos(await listPhotos(userId));
     } catch (e) {
       setPhotoError(e instanceof Error ? e.message : 'Could not upload the photo.');
     } finally {

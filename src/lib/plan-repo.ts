@@ -66,10 +66,11 @@ function asPlan(row: Record<string, unknown>): PlanSummary {
 
 const PLAN_COLUMNS = 'id, name, focus, level, description, week_count, current_week, active, updated_at';
 
-export async function listPlans(): Promise<PlanSummary[]> {
+export async function listPlans(userId: string): Promise<PlanSummary[]> {
   const { data, error } = await supabase
     .from('training_plans')
     .select(PLAN_COLUMNS)
+    .eq('user_id', userId)
     .order('updated_at', { ascending: false });
   if (error) throw new Error(error.message);
   return (data ?? []).map((row) => asPlan(row as Record<string, unknown>));
@@ -225,10 +226,11 @@ export async function setActivePlan(planId: string | null): Promise<void> {
   if (error) throw new Error(error.message);
 }
 
-export async function listCustomExercises(): Promise<CustomExercise[]> {
+export async function listCustomExercises(userId: string): Promise<CustomExercise[]> {
   const { data, error } = await supabase
     .from('custom_exercises')
     .select('id, name, muscle_group, equipment, log_type, cue')
+    .eq('user_id', userId)
     .order('name');
   if (error) throw new Error(error.message);
   return (data ?? []).map((row) => ({
@@ -257,10 +259,11 @@ export async function saveCustomExercise(
   if (error) throw new Error(error.message);
 }
 
-export async function listMeasurements(): Promise<BodyMeasurement[]> {
+export async function listMeasurements(userId: string): Promise<BodyMeasurement[]> {
   const { data, error } = await supabase
     .from('body_measurements')
     .select('id, measured_on, chest_in, arm_in, thigh_in, hip_in, neck_in, calf_in, notes')
+    .eq('user_id', userId)
     .order('measured_on', { ascending: false });
   if (error) throw new Error(error.message);
   return (data ?? []).map((row) => ({
@@ -304,10 +307,11 @@ export async function saveMeasurement(
   if (error) throw new Error(error.message);
 }
 
-export async function listPhotos(): Promise<ProgressPhoto[]> {
+export async function listPhotos(userId: string): Promise<ProgressPhoto[]> {
   const { data, error } = await supabase
     .from('progress_photos')
     .select('id, taken_on, storage_path, caption')
+    .eq('user_id', userId)
     .order('taken_on', { ascending: false });
   if (error) throw new Error(error.message);
   const photos = data ?? [];
