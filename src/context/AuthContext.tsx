@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { Session, User } from '@supabase/supabase-js';
+import { isAuthRetryableFetchError, type AuthError, type Session, type User } from '@supabase/supabase-js';
 import { GLOBAL_SIGNOUT_PARTIAL_NOTICE, setPostLogoutNotice } from '~/lib/account-device-data';
 import { stabilizeSession } from '~/lib/auth-session';
 import {
@@ -59,6 +59,18 @@ const LOADED_FROM_RECOVERY_LINK =
   typeof window !== 'undefined' && /[#&]type=recovery(&|$)/.test(window.location.hash);
 
 /**
+ * A refusal keeps Supabase's own words. auth-js puts no usable text on a server
+ * failure (the message is "{}") or a lost connection (the browser's own error).
+ */
+function authErrorText(error: AuthError, sendsEmail = false): string {
+  if (!isAuthRetryableFetchError(error)) return error.message;
+  if (!error.status) return 'Could not reach the server. Check your connection and try again.';
+  return sendsEmail
+    ? "We couldn't send the email. Try again in a few minutes."
+    : 'Something went wrong on the server. Try again in a few minutes.';
+}
+
+/**
  * Emails carry a code to type instead of a link, because mail scanners open
  * links: that confirmed accounts nobody had confirmed and used up reset links.
  */
@@ -68,7 +80,7 @@ async function verifyEmailCode(email: string, token: string, type: 'signup' | 'r
   // Supabase answers the same for a wrong and an expired code.
   return error.code === 'otp_expired'
     ? 'That code is wrong or has expired. Check it, or send a new one.'
-    : error.message;
+    : authErrorText(error);
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -159,12 +171,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signIn = useCallback(async (email: string, password: string) => {
     const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
-    return error ? error.message : null;
+    return error ? authErrorText(error) : null;
   }, []);
 
   const signUp = useCallback(async (email: string, password: string): Promise<SignUpResult> => {
     const { data, error } = await supabase.auth.signUp({ email: email.trim(), password });
-    if (error) return { error: error.message, needsConfirmation: false };
+    if (error) return { error: authErrorText(error, true), needsConfirmation: false };
     return { error: null, needsConfirmation: !data.session };
   }, []);
 
@@ -175,7 +187,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const resendSignupCode = useCallback(async (email: string) => {
     const { error } = await supabase.auth.resend({ type: 'signup', email: email.trim() });
-    return error ? error.message : null;
+    return error ? authErrorText(error, true) : null;
   }, []);
 
   const resetPassword = useCallback(async (email: string) => {
@@ -183,7 +195,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // where the recovery event (not the URL) drives the UI under HashRouter.
     const redirectTo = `${window.location.origin}${import.meta.env.BASE_URL}`;
     const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo });
-    return error ? error.message : null;
+    return error ? authErrorText(error, true) : null;
   }, []);
 
   const verifyRecoveryCode = useCallback(
@@ -193,7 +205,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const updatePassword = useCallback(async (password: string) => {
     const { error } = await supabase.auth.updateUser({ password });
-    if (error) return error.message;
+    if (error) return authErrorText(error);
     setPasswordRecovery(false);
     return null;
   }, []);
