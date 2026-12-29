@@ -22,7 +22,11 @@ type Auth = ReturnType<typeof useAuth>;
 const SENDS_EMAIL: [string, keyof typeof api, (auth: Auth) => Promise<string | null>][] = [
   ['reset', 'resetPasswordForEmail', (auth) => auth.resetPassword('me@example.com')],
   ['new sign-up code', 'resend', (auth) => auth.resendSignupCode('me@example.com')],
-  ['sign-up', 'signUp', async (auth) => (await auth.signUp('me@example.com', 'long-enough')).error],
+];
+const SIGN_UP: (typeof SENDS_EMAIL)[number] = [
+  'sign-up',
+  'signUp',
+  async (auth) => (await auth.signUp('me@example.com', 'long-enough')).error,
 ];
 const SENDS_NONE: typeof SENDS_EMAIL = [
   ['sign-in', 'signInWithPassword', (auth) => auth.signIn('me@example.com', 'long-enough')],
@@ -52,19 +56,25 @@ describe('sign-in errors in plain words', () => {
     await expect(attempt(action, new AuthRetryableFetchError('{}', 500))).resolves.toMatch(/couldn't send the email/i);
   });
 
+  it('sign-up: says no account was created, not that only the email failed', async () => {
+    const text = await attempt(SIGN_UP, new AuthRetryableFetchError('{}', 500));
+    expect(text).toMatch(/couldn't create your account/i);
+    expect(text).not.toMatch(/email/i);
+  });
+
   it.each(SENDS_NONE)('%s: blames the server, not an email, when the server fails', async (...action) => {
     const text = await attempt(action, new AuthRetryableFetchError('{}', 503));
     expect(text).toMatch(/something went wrong on the server/i);
     expect(text).not.toMatch(/email/i);
   });
 
-  it.each([...SENDS_EMAIL, ...SENDS_NONE])('%s: points to the connection when nothing answers', async (...action) => {
+  it.each([...SENDS_EMAIL, SIGN_UP, ...SENDS_NONE])('%s: points to the connection when nothing answers', async (...action) => {
     const text = await attempt(action, new AuthRetryableFetchError('Failed to fetch', 0));
     expect(text).toMatch(/check your connection/i);
     expect(text).not.toMatch(/failed to fetch/i);
   });
 
-  it.each([...SENDS_EMAIL, ...SENDS_NONE])('%s: keeps the answer when the request is refused', async (...action) => {
+  it.each([...SENDS_EMAIL, SIGN_UP, ...SENDS_NONE])('%s: keeps the answer when the request is refused', async (...action) => {
     const refusal = new AuthApiError('Email not confirmed', 400, 'email_not_confirmed');
     await expect(attempt(action, refusal)).resolves.toBe('Email not confirmed');
   });

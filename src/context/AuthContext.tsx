@@ -62,13 +62,13 @@ const LOADED_FROM_RECOVERY_LINK =
  * A refusal keeps Supabase's own words. auth-js puts no usable text on a server
  * failure (the message is "{}") or a lost connection (the browser's own error).
  */
-function authErrorText(error: AuthError, sendsEmail = false): string {
+function authErrorText(error: AuthError, serverFailure = 'Something went wrong on the server.'): string {
   if (!isAuthRetryableFetchError(error)) return error.message;
   if (!error.status) return 'Could not reach the server. Check your connection and try again.';
-  return sendsEmail
-    ? "We couldn't send the email. Try again in a few minutes."
-    : 'Something went wrong on the server. Try again in a few minutes.';
+  return `${serverFailure} Try again in a few minutes.`;
 }
+
+const EMAIL_NOT_SENT = "We couldn't send the email.";
 
 /**
  * Emails carry a code to type instead of a link, because mail scanners open
@@ -176,7 +176,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signUp = useCallback(async (email: string, password: string): Promise<SignUpResult> => {
     const { data, error } = await supabase.auth.signUp({ email: email.trim(), password });
-    if (error) return { error: authErrorText(error, true), needsConfirmation: false };
+    // Supabase undoes a sign-up whose email could not be sent.
+    if (error) return { error: authErrorText(error, "We couldn't create your account."), needsConfirmation: false };
     return { error: null, needsConfirmation: !data.session };
   }, []);
 
@@ -187,7 +188,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const resendSignupCode = useCallback(async (email: string) => {
     const { error } = await supabase.auth.resend({ type: 'signup', email: email.trim() });
-    return error ? authErrorText(error, true) : null;
+    return error ? authErrorText(error, EMAIL_NOT_SENT) : null;
   }, []);
 
   const resetPassword = useCallback(async (email: string) => {
@@ -195,7 +196,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // where the recovery event (not the URL) drives the UI under HashRouter.
     const redirectTo = `${window.location.origin}${import.meta.env.BASE_URL}`;
     const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo });
-    return error ? authErrorText(error, true) : null;
+    return error ? authErrorText(error, EMAIL_NOT_SENT) : null;
   }, []);
 
   const verifyRecoveryCode = useCallback(
