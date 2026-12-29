@@ -35,7 +35,7 @@ describe('forgot password on the login page', () => {
     await user.click(screen.getByRole('button', { name: /forgot your password/i }));
     expect(screen.queryByLabelText(/^password$/i)).not.toBeInTheDocument();
     await user.type(screen.getByLabelText(/email/i), 'me@example.com');
-    await user.click(screen.getByRole('button', { name: /send reset link/i }));
+    await user.click(screen.getByRole('button', { name: /send reset code/i }));
     expect(auth.resetPassword).toHaveBeenCalledWith('me@example.com');
     expect(await screen.findByText(/if an account exists/i)).toBeInTheDocument();
   });
@@ -50,7 +50,7 @@ describe('forgot password on the login page', () => {
     );
     await user.click(screen.getByRole('button', { name: /forgot your password/i }));
     await user.type(screen.getByLabelText(/email/i), 'me@example.com');
-    await user.click(screen.getByRole('button', { name: /send reset link/i }));
+    await user.click(screen.getByRole('button', { name: /send reset code/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/rate limit/i);
   });
 });

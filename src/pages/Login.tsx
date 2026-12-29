@@ -11,9 +11,21 @@ import {
 } from '~/lib/account-device-data';
 import { isSupabaseConfigured } from '~/lib/supabase';
 
-type Mode = 'signin' | 'signup' | 'forgot';
+type Mode = 'signin' | 'signup' | 'signup-code' | 'forgot' | 'reset-code';
 
 const SIGNUP_MIN_PASSWORD_LENGTH = 8;
+/** Matches mailer_otp_length in the Supabase Auth settings. */
+const CODE_PATTERN = /^\d{8}$/;
+const LINK_BUTTON =
+  'text-center text-sm font-medium text-emerald-600 hover:underline disabled:opacity-50 dark:text-emerald-400';
+
+const SUBMIT_LABEL: Record<Mode, string> = {
+  signin: 'Sign in',
+  signup: 'Create account',
+  'signup-code': 'Confirm account',
+  forgot: 'Send reset code',
+  'reset-code': 'Continue',
+};
 
 /**
  * Shows the one-shot post-logout notice. Reads it without side effects during
@@ -33,58 +45,111 @@ function usePostLogoutNotice(): PostLogoutNotice | null {
 }
 
 export default function Login() {
-  const { user, loading, signIn, signUp, resetPassword } = useAuth();
+  const {
+    user,
+    loading,
+    passwordRecovery,
+    signIn,
+    signUp,
+    verifySignupCode,
+    resendSignupCode,
+    resetPassword,
+    verifyRecoveryCode,
+  } = useAuth();
   const [mode, setMode] = useState<Mode>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const postLogout = usePostLogoutNotice();
-  const [submitting, setSubmitting] = useState(false);
+  // Every control is off while a request runs, so its reply always belongs to
+  // the step and the address on screen.
+  const [pending, setPending] = useState<'submit' | 'resend' | null>(null);
+  const busy = pending !== null;
 
-  if (!loading && user) return <Navigate to="/" replace />;
+  // This redirect runs after App's RecoveryRedirect, so it has to agree with it.
+  if (!loading && user) return <Navigate to={passwordRecovery ? '/reset-password' : '/'} replace />;
+
+  const asksPassword = mode === 'signin' || mode === 'signup';
+  const asksCode = mode === 'signup-code' || mode === 'reset-code';
+  const unconfirmed = mode === 'signin' && /email not confirmed/i.test(error ?? '');
+
+  function show(next: Mode, message: string | null = null) {
+    setMode(next);
+    setCode('');
+    setError(null);
+    setNotice(message);
+  }
+
+  /** Runs one request; `act` returns an error message or null. */
+  async function run(kind: 'submit' | 'resend', act: () => Promise<string | null>) {
+    setPending(kind);
+    try {
+      setError(await act());
+    } finally {
+      setPending(null);
+    }
+  }
+
+  async function submit(): Promise<string | null> {
+    if (mode === 'signin') return signIn(email, password);
+    if (mode === 'signup') {
+      const result = await signUp(email, password);
+      // Supabase answers a taken address the same way, and sends it no email.
+      if (result.needsConfirmation) {
+        show(
+          'signup-code',
+          'We emailed you an 8-digit code. Nothing arrived? You may already have an account with this email: go back and sign in.',
+        );
+      }
+      return result.error;
+    }
+    if (mode === 'forgot') {
+      const message = await resetPassword(email);
+      // Same wording whether or not the address has an account.
+      if (!message) show('reset-code', 'If an account exists for that email, an 8-digit code is on its way.');
+      return message;
+    }
+    const digits = code.replace(/[\s-]/g, '');
+    return mode === 'signup-code' ? verifySignupCode(email, digits) : verifyRecoveryCode(email, digits);
+  }
+
+  async function resend(): Promise<string | null> {
+    if (mode === 'signup-code') {
+      const message = await resendSignupCode(email);
+      if (!message) setNotice('If this account still needs confirming, a new code is on its way. Older codes no longer work.');
+      return message;
+    }
+    const message = await resetPassword(email);
+    if (!message) setNotice('If an account exists for that email, a new code is on its way. Older codes no longer work.');
+    return message;
+  }
+
+  function invalidInput(): string | null {
+    if (!email.trim()) return 'Enter your email address.';
+    if (mode === 'signin' && !password) return 'Enter your password.';
+    if (mode === 'signup' && password.length < SIGNUP_MIN_PASSWORD_LENGTH) {
+      return `Password must be at least ${SIGNUP_MIN_PASSWORD_LENGTH} characters.`;
+    }
+    if (asksCode && !CODE_PATTERN.test(code.replace(/[\s-]/g, ''))) return 'Enter the 8-digit code from the email.';
+    return null;
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setError(null);
+    if (busy) return;
     setNotice(null);
-    if (!email.trim()) {
-      setError('Enter your email address.');
-      return;
-    }
-    if (mode === 'signin' && !password) {
-      setError('Enter your password.');
-      return;
-    }
-    if (mode === 'signup' && password.length < SIGNUP_MIN_PASSWORD_LENGTH) {
-      setError(`Password must be at least ${SIGNUP_MIN_PASSWORD_LENGTH} characters.`);
-      return;
-    }
-    setSubmitting(true);
-    try {
-      if (mode === 'forgot') {
-        const message = await resetPassword(email);
-        if (message) {
-          setError(message);
-        } else {
-          // Same wording whether or not the address has an account.
-          setNotice('If an account exists for that email, a reset link is on its way.');
-        }
-      } else if (mode === 'signin') {
-        const message = await signIn(email, password);
-        if (message) setError(message);
-      } else {
-        const message = await signUp(email, password);
-        if (message) {
-          setError(message);
-        } else {
-          setNotice('Account created. Check your email for a confirmation link, then sign in.');
-          setMode('signin');
-        }
-      }
-    } finally {
-      setSubmitting(false);
-    }
+    const invalid = invalidInput();
+    setError(invalid);
+    if (!invalid) await run('submit', submit);
+  }
+
+  async function handleResend() {
+    setNotice(null);
+    const invalid = email.trim() ? null : 'Enter your email address.';
+    setError(invalid);
+    if (!invalid) await run('resend', resend);
   }
 
   return (
@@ -133,35 +198,56 @@ export default function Login() {
             type="email"
             required
             autoComplete="email"
+            disabled={busy}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             className="field"
             placeholder="you@example.com"
           />
         </div>
-        {mode !== 'forgot' && (
-        <div>
-          <label htmlFor="password" className="label">
-            Password
-          </label>
-          <input
-            id="password"
-            type="password"
-            required
-            minLength={mode === 'signup' ? SIGNUP_MIN_PASSWORD_LENGTH : undefined}
-            aria-describedby={mode === 'signup' ? 'signup-password-hint' : undefined}
-            autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="field"
-            placeholder="••••••••"
-          />
-          {mode === 'signup' && (
-            <p id="signup-password-hint" className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              At least {SIGNUP_MIN_PASSWORD_LENGTH} characters
-            </p>
-          )}
-        </div>
+        {asksPassword && (
+          <div>
+            <label htmlFor="password" className="label">
+              Password
+            </label>
+            <input
+              id="password"
+              type="password"
+              required
+              minLength={mode === 'signup' ? SIGNUP_MIN_PASSWORD_LENGTH : undefined}
+              aria-describedby={mode === 'signup' ? 'signup-password-hint' : undefined}
+              autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+              disabled={busy}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="field"
+              placeholder="••••••••"
+            />
+            {mode === 'signup' && (
+              <p id="signup-password-hint" className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                At least {SIGNUP_MIN_PASSWORD_LENGTH} characters
+              </p>
+            )}
+          </div>
+        )}
+        {asksCode && (
+          <div>
+            <label htmlFor="email-code" className="label">
+              Code from the email
+            </label>
+            <input
+              id="email-code"
+              type="text"
+              inputMode="numeric"
+              required
+              autoComplete="one-time-code"
+              disabled={busy}
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              className="field tracking-widest"
+              placeholder="8 digits"
+            />
+          </div>
         )}
 
         {error && (
@@ -169,38 +255,58 @@ export default function Login() {
             {error}
           </p>
         )}
-        {notice && <p className="text-sm text-emerald-600 dark:text-emerald-400">{notice}</p>}
+        {unconfirmed && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => show('signup-code', 'Enter the code from your sign-up email, or send a new one.')}
+            className={LINK_BUTTON}
+          >
+            Enter your code
+          </button>
+        )}
+        {notice && (
+          <p role="status" className="text-sm text-emerald-600 dark:text-emerald-400">
+            {notice}
+          </p>
+        )}
 
-        <button type="submit" disabled={submitting} className="btn-primary">
-          {submitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
-          {mode === 'signin' ? 'Sign in' : mode === 'signup' ? 'Create account' : 'Send reset link'}
+        <button type="submit" disabled={busy} className="btn-primary">
+          {pending === 'submit' && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
+          {SUBMIT_LABEL[mode]}
         </button>
       </form>
 
+      {asksCode && (
+        <button type="button" disabled={busy} onClick={() => void handleResend()} className={`mt-4 ${LINK_BUTTON}`}>
+          {pending === 'resend' ? 'Sending…' : 'Send a new code'}
+        </button>
+      )}
+
       {mode === 'signin' && (
-        <button
-          type="button"
-          onClick={() => {
-            setMode('forgot');
-            setError(null);
-            setNotice(null);
-          }}
-          className="mt-4 text-center text-sm font-medium text-emerald-600 hover:underline dark:text-emerald-400"
-        >
+        <button type="button" disabled={busy} onClick={() => show('forgot')} className={`mt-4 ${LINK_BUTTON}`}>
           Forgot your password?
+        </button>
+      )}
+
+      {/* A phone may reload the app while the user reads the email. */}
+      {mode === 'forgot' && (
+        <button type="button" disabled={busy} onClick={() => show('reset-code')} className={`mt-4 ${LINK_BUTTON}`}>
+          I already have a code
         </button>
       )}
 
       <button
         type="button"
-        onClick={() => {
-          setMode(mode === 'signup' || mode === 'forgot' ? 'signin' : 'signup');
-          setError(null);
-          setNotice(null);
-        }}
-        className="mt-4 text-center text-sm font-medium text-emerald-600 hover:underline dark:text-emerald-400"
+        disabled={busy}
+        onClick={() => show(mode === 'signin' ? 'signup' : 'signin')}
+        className={`mt-4 ${LINK_BUTTON}`}
       >
-        {mode === 'signin' ? 'New here? Create an account' : mode === 'signup' ? 'Already have an account? Sign in' : 'Back to sign in'}
+        {mode === 'signin'
+          ? 'New here? Create an account'
+          : mode === 'signup'
+            ? 'Already have an account? Sign in'
+            : 'Back to sign in'}
       </button>
     </div>
   );
