@@ -20,6 +20,15 @@ export function rememberProfileComplete(userId: string): void {
   }
 }
 
+/** An account without access must not get in through the offline exception either. */
+export function forgetProfileComplete(userId: string): void {
+  try {
+    localStorage.removeItem(KEY_PREFIX + userId);
+  } catch {
+    // Storage unavailable: nothing was remembered.
+  }
+}
+
 export function wasProfileComplete(userId: string): boolean {
   try {
     return localStorage.getItem(KEY_PREFIX + userId) === '1';

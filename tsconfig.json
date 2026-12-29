@@ -25,6 +25,8 @@
     "src",
     "rules",
     "supabase/functions/calculate-macros/handler.ts",
-    "supabase/functions/calculate-macros/handler.test.ts"
+    "supabase/functions/calculate-macros/handler.test.ts",
+    "supabase/functions/signup-approval/handler.ts",
+    "supabase/functions/signup-approval/handler.test.ts"
   ]
 }

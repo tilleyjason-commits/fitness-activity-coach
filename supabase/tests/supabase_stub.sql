@@ -19,7 +19,9 @@ CREATE SCHEMA IF NOT EXISTS storage;
 
 CREATE TABLE IF NOT EXISTS auth.users (
   id uuid PRIMARY KEY,
-  email text
+  email text,
+  email_confirmed_at timestamptz,
+  created_at timestamptz DEFAULT now()
 );
 
 CREATE OR REPLACE FUNCTION auth.uid()
