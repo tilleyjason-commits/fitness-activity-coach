@@ -51,6 +51,7 @@ Supabase's built-in auth email sender is limited to roughly **2 emails per hour*
      <h2>Reset your password</h2>
      <p>Enter this code in Fitness Activity Coach to choose a new password:</p>
      <p style="font-size:28px;letter-spacing:4px"><strong>{{ .Token }}</strong></p>
+     <p>There is no link in this email. Go back to the page where you asked for the code and enter it there.</p>
      <p>It works for one hour. If you didn't ask for this, you can ignore this email.</p>
      ```
 

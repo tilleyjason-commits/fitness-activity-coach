@@ -78,6 +78,10 @@ describe('signup-approval', () => {
     expect(deps.sendMail).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ to: 'new@example.test', text: expect.stringContaining('https://app.test/') }),
     );
+    const [mail] = deps.sendMail.mock.calls[0];
+    // The button on the waiting screen (WaitingForApproval.tsx).
+    expect(mail.text).toContain('go back to it and tap Check again');
+    expect(mail.text.match(/https?:\S+/g)).toEqual(['https://app.test/']);
   });
 
   it('refuses the approval email to anyone else', async () => {
