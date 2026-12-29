@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from '~/App';
@@ -32,6 +32,12 @@ vi.mock('~/pages/Settings', () => ({ default: () => <p>Settings page</p> }));
 
 const PROFILE = { id: 'u1', user_id: 'u1', age: 40, height_cm: 180 };
 const COMPLETE_KEY = 'fac-profile-complete-v1:u1';
+
+// The app loads these real pages on demand. On a slow machine the first load
+// alone can take longer than a test waits for text.
+beforeAll(async () => {
+  await Promise.all([import('~/pages/Approvals'), import('~/pages/SetupWizard')]);
+}, 60_000);
 
 beforeEach(() => {
   vi.resetAllMocks();
