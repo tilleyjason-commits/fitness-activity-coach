@@ -5,17 +5,15 @@
 // under Vitest (Node) unchanged.
 //
 // Response contract (structured errors, machine-readable code):
-//   200 { foods, meal_total, provider, model, fallback? }
+//   200 { foods, meal_total, provider, model }
 //   400 { error: { code: 'invalid_request' } }        — bad body
 //   401 { error: { code: 'unauthenticated' } }        — missing/invalid JWT
 //   429 { error: { code: 'rate_limited', retry_after_seconds? } } — app limit
 //   502 { error: { code: 'provider_invalid_output' } }— unparseable model output
-//   503 { error: { code: 'provider_unavailable' } }   — both providers failed
+//   503 { error: { code: 'provider_unavailable' } }   — the AI service failed
 //   500 { error: { code: 'internal' } }               — unexpected fault
 //
-// Provider policy: OpenRouter first, NVIDIA fallback. Fallback is NEVER silent —
-// the 200 body always names which provider/model served the answer and sets
-// fallback:true when NVIDIA was used after OpenRouter failed.
+// Provider policy: OpenRouter only, with no-retention routing (openrouter.ts).
 //
 // Log hygiene: nothing user-supplied (meal descriptions), no auth headers, no
 // provider response bodies — only codes, statuses, and lengths.
@@ -30,8 +28,6 @@ export const MEAL_SLOTS = [
   'bedtime_snack',
 ] as const;
 export type MealSlot = (typeof MEAL_SLOTS)[number];
-
-export type MacroProviderId = 'openrouter' | 'nvidia';
 
 export interface AIFood {
   food_name: string;
@@ -51,8 +47,7 @@ export interface RateLimitDecision {
 }
 
 export interface ProviderAttempt {
-  /** Machine id for the serving stack (openrouter | nvidia). */
-  provider: MacroProviderId;
+  provider: 'openrouter';
   /** Exact model id sent to the provider. */
   model: string;
   response: Response;
@@ -66,15 +61,8 @@ export interface MacroHandlerDeps {
    * is within quota. Server-enforced (DB RPC) — never process memory.
    */
   consumeRateLimit: (userId: string, authHeader: string) => Promise<RateLimitDecision>;
-  /** Primary provider (OpenRouter). */
-  callPrimaryProvider: (description: string, mealSlot: MealSlot) => Promise<ProviderAttempt>;
-  /** Photo requests go only to OpenRouter. */
+  callTextProvider: (description: string, mealSlot: MealSlot) => Promise<ProviderAttempt>;
   callPhotoProvider: (photo: string, mealSlot: MealSlot) => Promise<ProviderAttempt>;
-  /**
-   * Fallback provider (NVIDIA). Return null when the fallback key is not
-   * configured so the handler can report a clear dual-failure.
-   */
-  callFallbackProvider: (description: string, mealSlot: MealSlot) => Promise<ProviderAttempt | null>;
   /** Sink for diagnostic logging (console.error in production). */
   log: (...parts: string[]) => void;
 }
@@ -178,7 +166,7 @@ function boundedNumber(
   return n;
 }
 
-/** GLM sometimes wraps JSON in markdown fences; extract the outermost object. */
+/** Models sometimes wrap JSON in markdown fences; extract the outermost object. */
 export function extractJson(content: string): string {
   const start = content.indexOf('{');
   const end = content.lastIndexOf('}');
@@ -257,17 +245,30 @@ export function parseProviderCompletion(providerRes: Response, allowEmpty = fals
   });
 }
 
-function providerFailureMessage(status: number, label: string): string {
-  if (status === 401 || status === 403) {
-    return `${label} rejected the API key.`;
+async function analyzeText(deps: MacroHandlerDeps, description: string, mealSlot: MealSlot) {
+  let attempt: ProviderAttempt;
+  try {
+    attempt = await deps.callTextProvider(description, mealSlot);
+    if (attempt.response.status === 429 || attempt.response.status >= 500) {
+      deps.log(`calculate-macros text provider transient status=${attempt.response.status}; retrying once`);
+      await new Promise((r) => setTimeout(r, 800));
+      attempt = await deps.callTextProvider(description, mealSlot);
+    }
+    if (!attempt.response.ok) {
+      deps.log(`calculate-macros text provider error status=${attempt.response.status}`);
+      throw new Error();
+    }
+  } catch {
+    deps.log('calculate-macros text provider unavailable');
+    return errorResponse(503, 'provider_unavailable', 'AI estimates are unavailable right now. Retry or enter the meal manually.');
   }
-  if (status === 429) {
-    return `${label} is rate-limiting requests.`;
+  try {
+    const parsed = await parseProviderCompletion(attempt.response);
+    return jsonResponse({ ...parsed, provider: attempt.provider, model: attempt.model });
+  } catch {
+    deps.log('calculate-macros text output unparseable');
+    return errorResponse(502, 'provider_invalid_output', 'The AI estimate could not be read. Retry or enter the meal manually.');
   }
-  if (status === 404) {
-    return `${label} model is unavailable.`;
-  }
-  return `${label} returned HTTP ${status}.`;
 }
 
 async function analyzePhoto(deps: MacroHandlerDeps, photo: string, mealSlot: MealSlot) {
@@ -284,7 +285,7 @@ async function analyzePhoto(deps: MacroHandlerDeps, photo: string, mealSlot: Mea
     if (parsed.foods.length === 0) {
       return errorResponse(422, 'no_food_detected', 'No food was detected. Try a clearer photo or enter the meal manually.');
     }
-    return jsonResponse({ ...parsed, provider: attempt.provider, model: attempt.model, fallback: false });
+    return jsonResponse({ ...parsed, provider: attempt.provider, model: attempt.model });
   } catch {
     deps.log('calculate-macros photo output unparseable');
     return errorResponse(502, 'provider_invalid_output', 'The photo estimate could not be read. Retry or enter the meal manually.');
@@ -358,85 +359,9 @@ export function createMacroHandler(deps: MacroHandlerDeps) {
         );
       }
 
-      if ('photo' in input) return analyzePhoto(deps, input.photo, mealSlot);
-      const { description } = input;
-
-      // 4. OpenRouter first for text requests.
-      let primary: ProviderAttempt | null = null;
-      let primaryError = 'OpenRouter was unreachable.';
-      try {
-        primary = await deps.callPrimaryProvider(description, mealSlot);
-        if (!primary.response.ok && (primary.response.status === 429 || primary.response.status >= 500)) {
-          deps.log(`calculate-macros openrouter transient status=${primary.response.status}; retrying once`);
-          await new Promise((r) => setTimeout(r, 800));
-          primary = await deps.callPrimaryProvider(description, mealSlot);
-        }
-        if (primary.response.ok) {
-          try {
-            const parsed = await parseProviderCompletion(primary.response);
-            return jsonResponse({
-              ...parsed,
-              provider: primary.provider,
-              model: primary.model,
-              fallback: false,
-            });
-          } catch {
-            deps.log('calculate-macros openrouter output unparseable; trying nvidia fallback');
-            primaryError = 'OpenRouter returned unparseable output.';
-          }
-        } else {
-          deps.log(`calculate-macros openrouter error status=${primary.response.status}`);
-          primaryError = providerFailureMessage(primary.response.status, 'OpenRouter');
-        }
-      } catch {
-        deps.log('calculate-macros openrouter network failure; trying nvidia fallback');
-        primaryError = 'OpenRouter was unreachable.';
-      }
-
-      // 5. NVIDIA fallback — always announced in the success body.
-      let fallback: ProviderAttempt | null = null;
-      try {
-        fallback = await deps.callFallbackProvider(description, mealSlot);
-      } catch {
-        deps.log('calculate-macros nvidia network failure');
-        fallback = null;
-      }
-
-      if (!fallback) {
-        return errorResponse(
-          503,
-          'provider_unavailable',
-          `${primaryError} NVIDIA fallback is not configured (set NVIDIA_API_KEY). Enter macros manually.`,
-        );
-      }
-
-      if (!fallback.response.ok) {
-        deps.log(`calculate-macros nvidia error status=${fallback.response.status}`);
-        const fallbackError = providerFailureMessage(fallback.response.status, 'NVIDIA');
-        return errorResponse(
-          503,
-          'provider_unavailable',
-          `${primaryError} ${fallbackError} Enter macros manually.`,
-        );
-      }
-
-      try {
-        const parsed = await parseProviderCompletion(fallback.response);
-        return jsonResponse({
-          ...parsed,
-          provider: fallback.provider,
-          model: fallback.model,
-          fallback: true,
-          fallback_reason: primaryError,
-        });
-      } catch {
-        deps.log('calculate-macros nvidia output unparseable');
-        return errorResponse(
-          502,
-          'provider_invalid_output',
-          `${primaryError} NVIDIA also returned unreadable output. Enter macros manually.`,
-        );
-      }
+      return 'photo' in input
+        ? await analyzePhoto(deps, input.photo, mealSlot)
+        : await analyzeText(deps, input.description, mealSlot);
     } catch {
       deps.log('calculate-macros unexpected fault');
       return errorResponse(500, 'internal', 'Unexpected error.');

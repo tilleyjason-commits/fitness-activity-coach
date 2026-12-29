@@ -72,50 +72,8 @@ describe('compact empty slots', () => {
   });
 });
 
-describe('provider fallback disclosure', () => {
-  it('shows user-facing fallback copy with vendor detail behind a disclosure', async () => {
-    const user = userEvent.setup();
-    const result: MacrosFromAI = {
-      foods: [
-        {
-          food_name: 'Chicken bowl',
-          quantity: 1,
-          unit: 'bowl',
-          calories: 550,
-          protein_g: 40,
-          carbs_g: 50,
-          fat_g: 18,
-          confidence: 'high',
-        },
-      ],
-      meal_total: { calories: 550, protein_g: 40, carbs_g: 50, fat_g: 18 },
-      provider: 'nvidia',
-      model: 'z-ai/glm-5.2',
-      fallback: true,
-      fallback_reason: 'NVIDIA 429',
-    };
-    onCalculate.mockResolvedValue(result);
-
-    renderSlot('lunch');
-    await user.click(screen.getByRole('button', { name: /^Add Lunch/i }));
-    await user.type(screen.getByLabelText('Lunch description'), 'chicken bowl');
-    await user.click(screen.getByRole('button', { name: /calculate with ai/i }));
-
-    // Never silent: the notice is a status region with plain-language copy.
-    const notice = await screen.findByRole('status');
-    expect(notice).toHaveTextContent(
-      'Backup AI estimated these macros — double-check the numbers.',
-    );
-
-    // Vendor specifics live behind a tap but remain fully discoverable.
-    const detail = screen.getByText(/z-ai\/glm-5\.2/i);
-    expect(detail).not.toBeVisible();
-    await user.click(screen.getByText(/details/i));
-    expect(screen.getByText(/z-ai\/glm-5\.2/i)).toBeVisible();
-    expect(screen.getByText(/NVIDIA 429/i)).toBeVisible();
-  });
-
-  it('shows no fallback notice when the primary provider answered', async () => {
+describe('typed estimate', () => {
+  it('shows the foods without a notice', async () => {
     const user = userEvent.setup();
     onCalculate.mockResolvedValue({
       foods: [
@@ -131,7 +89,6 @@ describe('provider fallback disclosure', () => {
         },
       ],
       meal_total: { calories: 140, protein_g: 12, carbs_g: 1, fat_g: 10 },
-      fallback: false,
     } satisfies MacrosFromAI);
 
     renderSlot('lunch');

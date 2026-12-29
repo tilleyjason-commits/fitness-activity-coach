@@ -9,14 +9,17 @@ import {
 } from '~/lib/workout-mappers';
 import type {
   DailyLog,
+  ExerciseLog,
   MealFood,
   MealLog,
   Profile,
+  Recommendation,
   RoutineItemRow,
   RoutineRow,
   SupplementLogRow,
   UserSupplement,
   WeeklyRoutines,
+  WeeklySummary,
   WorkoutCardioRow,
   WorkoutExerciseRow,
   WorkoutHistoryEntry,
@@ -37,6 +40,22 @@ export interface ExportProgressPhoto {
   storage_path: string;
 }
 
+export interface ExportCustomExercise {
+  name: string;
+  muscle_group: string;
+  equipment: string;
+  log_type: string;
+  cue: string;
+}
+
+export interface ExportOverloadDecision {
+  exercise_id: string;
+  workout_date: string;
+  decision: string;
+  suggested_reps: number | null;
+  suggested_weight: number | null;
+}
+
 export interface PersonalExportData {
   profile: Profile | null;
   userSettings: ExportUserSettings | null;
@@ -50,6 +69,11 @@ export interface PersonalExportData {
   routines: WeeklyRoutines;
   measurements: BodyMeasurement[];
   photos: ExportProgressPhoto[];
+  exerciseLogs: ExerciseLog[];
+  customExercises: ExportCustomExercise[];
+  overloadDecisions: ExportOverloadDecision[];
+  recommendations: Recommendation[];
+  weeklySummaries: WeeklySummary[];
 }
 
 function section(name: string, headers: string[], rows: unknown[][]): string {
@@ -65,6 +89,9 @@ function section(name: string, headers: string[], rows: unknown[][]): string {
 export function buildPersonalDataCsv(data: PersonalExportData): string {
   const dateByDailyLogId = new Map(data.dailyLogs.map((log) => [log.id, log.log_date]));
   const suppById = new Map(data.supplements.map((s) => [s.id, s]));
+  const exerciseNameById = new Map(
+    data.workouts.flatMap((entry) => entry.exercises.map(({ exercise }) => [exercise.id, exercise.name] as const)),
+  );
   const foodsByMealId = new Map<string, MealFood[]>();
   for (const food of data.mealFoods) {
     const list = foodsByMealId.get(food.meal_log_id) ?? [];
@@ -558,6 +585,86 @@ export function buildPersonalDataCsv(data: PersonalExportData): string {
       ['date', 'caption', 'storage_path'],
       data.photos.map((photo) => [photo.taken_on, photo.caption, photo.storage_path]),
     ),
+    section(
+      'exercise_logs',
+      ['date', 'exercise', 'sets_completed', 'target_sets', 'reps_completed', 'target_reps', 'weight_lb', 'rir', 'notes'],
+      data.exerciseLogs
+        .map((row) => ({ row, date: dateByDailyLogId.get(row.daily_log_id) ?? '' }))
+        .sort((a, b) => a.date.localeCompare(b.date))
+        .map(({ row, date }) => [
+          date,
+          row.exercise_name,
+          row.sets_completed,
+          row.target_sets,
+          row.reps_completed,
+          row.target_reps,
+          row.weight_lb,
+          row.rir,
+          row.notes,
+        ]),
+    ),
+    section(
+      'custom_exercises',
+      ['name', 'muscle_group', 'equipment', 'log_type', 'cue'],
+      data.customExercises.map((row) => [row.name, row.muscle_group, row.equipment, row.log_type, row.cue]),
+    ),
+    section(
+      'overload_decisions',
+      ['date', 'exercise', 'exercise_id', 'decision', 'suggested_reps', 'suggested_weight_lb'],
+      data.overloadDecisions.map((row) => [
+        row.workout_date,
+        exerciseNameById.get(row.exercise_id) ?? null,
+        row.exercise_id,
+        row.decision,
+        row.suggested_reps,
+        row.suggested_weight,
+      ]),
+    ),
+    section(
+      'recommendations',
+      ['date', 'rule', 'severity', 'message', 'passed', 'dismissed'],
+      data.recommendations.map((row) => [
+        row.log_date,
+        row.rule_id,
+        row.severity,
+        row.message,
+        row.passed,
+        row.dismissed,
+      ]),
+    ),
+    section(
+      'weekly_summaries',
+      [
+        'week_start',
+        'training_compliance_pct',
+        'protein_avg_g',
+        'calories_avg',
+        'casein_compliance_pct',
+        'snack_3pm_compliance_pct',
+        'caffeine_cutoff_pct',
+        'sleep_quality_avg',
+        'candy_cravings_total',
+        'weight_change_lb',
+        'waist_change_inches',
+        'compliance_pct',
+        'weakest_area',
+      ],
+      data.weeklySummaries.map((row) => [
+        row.week_start,
+        row.training_compliance_pct,
+        row.protein_avg_g,
+        row.calories_avg,
+        row.casein_compliance_pct,
+        row.snack_3pm_compliance_pct,
+        row.caffeine_cutoff_pct,
+        row.sleep_quality_avg,
+        row.candy_cravings_total,
+        row.weight_change_lb,
+        row.waist_change_inches,
+        row.compliance_pct,
+        row.weakest_area,
+      ]),
+    ),
   ];
 
   return `${sections.join('\n\n')}\n`;
@@ -773,6 +880,11 @@ export async function fetchPersonalExportData(userId: string): Promise<PersonalE
     routines,
     measurements,
     photos,
+    exerciseLogs,
+    customExercises,
+    overloadDecisions,
+    recommendations,
+    weeklySummaries,
   ] = await Promise.all([
     getProfile(userId),
     supabase
@@ -838,6 +950,51 @@ export async function fetchPersonalExportData(userId: string): Promise<PersonalE
         .order('id', { ascending: true })
         .range(from, to),
     ),
+    // No user_id column: the row policy limits it to the user's own daily logs.
+    fetchAllPages<ExerciseLog>((from, to) =>
+      supabase
+        .from('exercise_logs')
+        .select('*')
+        .order('daily_log_id', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPages<ExportCustomExercise>((from, to) =>
+      supabase
+        .from('custom_exercises')
+        .select('*')
+        .eq('user_id', userId)
+        .order('name', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPages<ExportOverloadDecision>((from, to) =>
+      supabase
+        .from('overload_decisions')
+        .select('*')
+        .eq('user_id', userId)
+        .order('workout_date', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPages<Recommendation>((from, to) =>
+      supabase
+        .from('recommendations')
+        .select('*')
+        .eq('user_id', userId)
+        .order('log_date', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
+    fetchAllPages<WeeklySummary>((from, to) =>
+      supabase
+        .from('weekly_summaries')
+        .select('*')
+        .eq('user_id', userId)
+        .order('week_start', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+    ),
   ]);
 
   if (settingsRes.error) throw new Error(settingsRes.error.message);
@@ -855,6 +1012,11 @@ export async function fetchPersonalExportData(userId: string): Promise<PersonalE
     routines,
     measurements,
     photos,
+    exerciseLogs,
+    customExercises,
+    overloadDecisions,
+    recommendations,
+    weeklySummaries,
   };
 }
 

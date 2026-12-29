@@ -27,6 +27,7 @@ export const DEFAULT_REMINDER_PREFS: ReminderPrefs = {
 };
 
 const STORAGE_KEY_PREFIX = 'fac-reminder-prefs-v1';
+const PREFS_CHANGED = 'fac-reminder-prefs-changed';
 
 function keyFor(userId: string): string {
   return `${STORAGE_KEY_PREFIX}:${userId}`;
@@ -48,6 +49,21 @@ export function getReminderPrefs(userId: string): ReminderPrefs {
 
 export function saveReminderPrefs(userId: string, prefs: ReminderPrefs): void {
   localStorage.setItem(keyFor(userId), JSON.stringify(prefs));
+  window.dispatchEvent(new Event(PREFS_CHANGED));
+}
+
+/** Runs `onChange` when reminder settings change in this tab or another one. */
+export function subscribeToReminderPrefs(userId: string, onChange: () => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    // A null key means all storage was cleared.
+    if (event.key === null || event.key === keyFor(userId)) onChange();
+  };
+  window.addEventListener(PREFS_CHANGED, onChange);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(PREFS_CHANGED, onChange);
+    window.removeEventListener('storage', onStorage);
+  };
 }
 
 export function isNotificationSupported(): boolean {
@@ -100,11 +116,11 @@ export function buildTodayReminders(timing: MealTiming): ReminderDefinition[] {
   ];
 }
 
-function minutesUntil(hhmm: string, now: Date): number {
+function msUntil(hhmm: string, now: Date): number {
   const [h, m] = hhmm.split(':').map(Number);
   const target = new Date(now);
   target.setHours(h, m, 0, 0);
-  return Math.round((target.getTime() - now.getTime()) / 60000);
+  return target.getTime() - now.getTime();
 }
 
 /**
@@ -124,8 +140,8 @@ export function scheduleTodayReminders(
   const timers: ReturnType<typeof setTimeout>[] = [];
   for (const reminder of reminders) {
     if (!prefs.categories[reminder.category]) continue;
-    const minutes = minutesUntil(reminder.time, now);
-    if (minutes <= 0) continue; // already passed today
+    const delay = msUntil(reminder.time, now);
+    if (delay <= 0) continue; // already passed today
     timers.push(
       setTimeout(
         () => {
@@ -134,7 +150,7 @@ export function scheduleTodayReminders(
             tag: `fac-reminder-${reminder.category}`,
           });
         },
-        minutes * 60000,
+        delay,
       ),
     );
   }

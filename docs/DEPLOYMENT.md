@@ -21,12 +21,11 @@ Ship in this order — each step depends on the previous one being live:
 
 2. **Edge Function**: `supabase functions deploy calculate-macros`.
    The function *fails closed* if `consume_macro_calc_quota()` is missing, so the
-   migration must be applied first. Required function secrets: `OPENROUTER_API_KEY`
-   (primary) and `NVIDIA_API_KEY` (fallback). `SUPABASE_URL`/`SUPABASE_ANON_KEY`
-   are injected automatically.
-   Provider policy: **OpenRouter first**, then **NVIDIA** if OpenRouter fails. Success
-   responses always include `provider`, `model`, and `fallback` (true when NVIDIA
-   served). Fallback is never silent — the UI shows a status banner.
+   migration must be applied first. Required function secret: `OPENROUTER_API_KEY`.
+   `SUPABASE_URL`/`SUPABASE_ANON_KEY` are injected automatically.
+   Provider policy: typed meals and photos go only to **OpenRouter**, limited to
+   providers that keep nothing (`zdr`, `data_collection: 'deny'`). There is no
+   second service: on failure the user retries or enters the meal manually.
    The function must also be **redeployed before the 014 frontend**: its
    request allowlist must recognize `pre_workout_snack`/`bedtime_snack` before
    users can calculate those meals with AI. Separately, migration 014 must be
@@ -56,13 +55,9 @@ frontend or Edge Function change needed.
 | 401 | `unauthenticated` | Missing/invalid user JWT (anon key alone is rejected) |
 | 400 | `invalid_request` | Bad body (empty description / unknown meal slot) |
 | 429 | `rate_limited` | App per-user quota exhausted (`retry_after_seconds` included) |
-| 503 | `provider_unavailable` | Both providers unavailable or fallback not configured |
+| 503 | `provider_unavailable` | AI service unavailable, too slow or not configured |
 | 502 | `provider_invalid_output` | Model output unparseable |
 | 500 | `internal` | Unexpected fault only |
-
-Fallback provider is **NVIDIA** after OpenRouter. It is never silent: 200 bodies
-include `fallback: true` plus `provider`/`model`, and the MealCard shows a status
-banner. Both providers failing still surfaces a structured 503.
 
 ## CI / smoke tests
 
@@ -70,7 +65,9 @@ banner. Both providers failing still surfaces a structured 503.
   unit/component tests → production build.
 - Authenticated Playwright smoke (`npm run test:e2e`) reads credentials from the
   gitignored `.env.smoke.local` (`SMOKE_USER_EMAIL`, `SMOKE_USER_PASSWORD`,
-  `SMOKE_USER_ID`). Never commit these values. In CI it runs after the quality
+  `SMOKE_USER_ID`, and the same three for the second account: `SMOKE_USER_B_*`).
+  The run deletes data, so it first checks that each sign-in has the expected
+  user id and stops otherwise. Never commit these values. In CI it runs after the quality
   gate for same-repository PRs and can also be triggered manually after merge;
   it requires the same names as GitHub secrets. It never runs on fork PRs.
 - The two-account suites (RLS isolation, per-user supplement/meal-slot
