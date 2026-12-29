@@ -1,5 +1,6 @@
 import rulesJson from '../../rules/rules.json';
 import {
+  CALORIE_MINIMUM,
   MEAL_TIMING,
   addMinutesToHhmm,
   muscleForExercise,
@@ -628,6 +629,8 @@ export function buildContext(
     target_calories: targets.calories,
     target_calories_min: targets.caloriesMin,
     target_calories_max: targets.caloriesMax,
+    // False when eating 100 less, as the weight advice suggests, would go under the minimum.
+    calories_can_drop: targets.calories - 100 >= CALORIE_MINIMUM,
     target_protein: targets.proteinG,
     target_protein_min: targets.proteinMinG,
     target_protein_max: targets.proteinMaxG,

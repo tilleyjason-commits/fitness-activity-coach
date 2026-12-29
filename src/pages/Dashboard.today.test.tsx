@@ -392,6 +392,21 @@ describe('macro hero', () => {
     expect(bar.firstElementChild).toHaveClass('bg-emerald-500');
   });
 
+  it('explains the 1,500 calorie minimum only to someone it applies to', async () => {
+    const profile = { id: 'user-1', user_id: 'user-1', age: 30, height_cm: 163, weight_lb: 120, goal_weight_lb: 110, coaching_flags: [] };
+    db.getProfile.mockResolvedValue(profile);
+    const { unmount } = renderDashboard();
+    expect(await screen.findByText(/1,500 is the lowest daily calorie target/i)).toBeInTheDocument();
+    // Read on its own, not as part of the link's name.
+    expect(screen.getByRole('link', { name: /today's macros/i })).not.toHaveAccessibleName(/lowest daily/i);
+    unmount();
+
+    db.getProfile.mockResolvedValue({ ...profile, weight_lb: 208, goal_weight_lb: 185 });
+    renderDashboard();
+    expect(await screen.findAllByText(/2,312/)).not.toHaveLength(0);
+    expect(screen.queryByText(/lowest daily calorie target/i)).not.toBeInTheDocument();
+  });
+
   it('shows the full target as remaining before anything is logged', () => {
     renderDashboard();
 

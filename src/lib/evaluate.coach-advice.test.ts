@@ -305,6 +305,46 @@ describe('weight-loss advice is for people losing weight', () => {
     expect(advice(id, null).status).toBe('skipped');
   });
 
+  it.each(['weekly_weight_change', 'waist_trend_down'])('%s: never says to eat less near the 1,500 minimum', (id) => {
+    const message = (weight_lb: number, goal_weight_lb: number) => {
+      const p = profile({ weight_lb, goal_weight_lb });
+      const sunday = (d: string) => log(d, { weekly_weight_lb: weight_lb, weekly_waist_inches: 30 });
+      const w = week([sunday(SUN)], scoring(NEXT_MON), p, [sunday('2026-12-13')]);
+      const result = rule(sunday(SUN), id, NEXT_MON, p, w);
+      expect(result.status).toBe('fail');
+      expect(result.message).not.toMatch(/[{}]/);
+      return result.message;
+    };
+    const eatLess = /reduce 100|tighten|deficit may need/i;
+    // Targets 1,500 (raised), 1,540 (100 less is under the minimum), 1,600 (100 less is allowed).
+    for (const [weight, goal] of [[120, 110], [135, 125]]) {
+      expect(message(weight, goal)).not.toMatch(eatLess);
+      expect(message(weight, goal)).toMatch(/do not cut calories further/i);
+    }
+    expect(message(140, 130)).toMatch(eatLess);
+    expect(message(208, 185)).toMatch(eatLess);
+  });
+
+  it('still tells a light person who loses too fast to eat more', () => {
+    const p = profile({ weight_lb: 120, goal_weight_lb: 110 });
+    const sunday = (d: string, lb: number) => log(d, { weekly_weight_lb: lb });
+    const w = week([sunday(SUN, 118)], scoring(NEXT_MON), p, [sunday('2026-12-13', 120)]);
+    const { message } = rule(sunday(SUN, 118), 'weekly_weight_change', NEXT_MON, p, w);
+    expect(message).toMatch(/Too fast.*Add 150-200/);
+    expect(message).not.toMatch(/further|too slow/i);
+  });
+
+  it('scores a 120 lb person against 1,500-1,650 calories and 115 g protein', () => {
+    const p = profile({ weight_lb: 120, goal_weight_lb: 110 });
+    const status = (id: string, values: Partial<DailyLog>) => rule(log(MON, values), id, TUE, p).status;
+    expect(status('calories_daily_range', { daily_calories: 1490 })).toBe('fail');
+    expect(status('calories_daily_range', { daily_calories: 1500 })).toBe('pass');
+    expect(status('calories_daily_range', { daily_calories: 1650 })).toBe('pass');
+    expect(status('calories_daily_range', { daily_calories: 1660 })).toBe('fail');
+    expect(status('protein_daily_target', { daily_protein_g: 114 })).toBe('fail');
+    expect(status('protein_daily_target', { daily_protein_g: 115 })).toBe('pass');
+  });
+
   it('stops once a weigh-in reaches the goal, although the profile weight is older', () => {
     expect(advice('weekly_weight_change', 199, 199).status).toBe('skipped');
   });

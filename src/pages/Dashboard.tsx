@@ -38,7 +38,7 @@ import {
   isCanonicalActive,
   isSupplementRuleApplicable,
 } from '~/lib/supplements';
-import { resolveTargets, type MacroTargets } from '~/lib/constants';
+import { calorieMinimumNote, resolveTargets, type MacroTargets } from '~/lib/constants';
 import {
   SEVERITY_ORDER,
   type DailyLog,
@@ -350,7 +350,15 @@ function MacroBar({ pct, tone, label }: { pct: number; tone: MacroReadingProps['
  * from the same daily_logs totals the macro tracker writes, so it never
  * disagrees with the meal pages.
  */
-function MacroHero({ log, targets }: { log: DailyLog | null; targets: MacroTargets }) {
+function MacroHero({
+  log,
+  targets,
+  note,
+}: {
+  log: DailyLog | null;
+  targets: MacroTargets;
+  note: string | null;
+}) {
   const calories = log?.daily_calories ?? 0;
   const protein = log?.daily_protein_g ?? 0;
 
@@ -364,41 +372,44 @@ function MacroHero({ log, targets }: { log: DailyLog | null; targets: MacroTarge
     target <= 0 ? 0 : Math.min(100, Math.max(0, (value / target) * 100));
 
   return (
-    <Link
-      to="/macros"
-      className="card block min-w-0 transition-colors hover:border-emerald-500/50"
-    >
-      <span className="sr-only">Today&apos;s macros — open the meal tracker. </span>
-      <div className="mb-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-        <MacroReading
-          label="Calories"
-          caption={
-            calories > targets.caloriesMax
-              ? 'Calories over range'
-              : calories > targets.calories
-                ? 'Calories above target · in range'
-                : 'Calories left'
-          }
-          left={caloriesLeft}
-          consumed={calories}
-          target={targets.calories}
-          tone={caloriesTone}
-        />
-        <MacroReading
-          label="Protein"
-          left={proteinLeft}
-          consumed={protein}
-          target={targets.proteinG}
-          unit="g"
-          tone={proteinTone}
-          align="right"
-        />
-      </div>
-      <div className="space-y-1.5">
-        <MacroBar pct={pct(calories, targets.calories)} tone={caloriesTone} label="Calories logged" />
-        <MacroBar pct={pct(protein, targets.proteinG)} tone={proteinTone} label="Protein logged" />
-      </div>
-    </Link>
+    <div className="flex min-w-0 flex-col">
+      <Link
+        to="/macros"
+        className="card block min-w-0 grow transition-colors hover:border-emerald-500/50"
+      >
+        <span className="sr-only">Today&apos;s macros — open the meal tracker. </span>
+        <div className="mb-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+          <MacroReading
+            label="Calories"
+            caption={
+              calories > targets.caloriesMax
+                ? 'Calories over range'
+                : calories > targets.calories
+                  ? 'Calories above target · in range'
+                  : 'Calories left'
+            }
+            left={caloriesLeft}
+            consumed={calories}
+            target={targets.calories}
+            tone={caloriesTone}
+          />
+          <MacroReading
+            label="Protein"
+            left={proteinLeft}
+            consumed={protein}
+            target={targets.proteinG}
+            unit="g"
+            tone={proteinTone}
+            align="right"
+          />
+        </div>
+        <div className="space-y-1.5">
+          <MacroBar pct={pct(calories, targets.calories)} tone={caloriesTone} label="Calories logged" />
+          <MacroBar pct={pct(protein, targets.proteinG)} tone={proteinTone} label="Protein logged" />
+        </div>
+      </Link>
+      {note && <p className="mt-2 px-1 text-xs text-slate-500 dark:text-slate-400">{note}</p>}
+    </div>
   );
 }
 
@@ -692,7 +703,7 @@ export default function Dashboard() {
       </header>
 
       <div className="mb-4 grid grid-cols-1 gap-4 md:grid-cols-2">
-        <MacroHero log={log} targets={targets} />
+        <MacroHero log={log} targets={targets} note={calorieMinimumNote(profile)} />
 
         <TodayWorkoutCard
           today={todayWorkout}
