@@ -100,7 +100,7 @@ export default function Login() {
       if (result.needsConfirmation) {
         show(
           'signup-code',
-          'We emailed you an 8-digit code. Nothing arrived? You may already have an account with this email: go back and sign in.',
+          'If this email is new here, an 8-digit code is on its way. You may already have an account with this email: if nothing arrives, go back and sign in.',
         );
       }
       return result.error;
@@ -116,13 +116,15 @@ export default function Login() {
   }
 
   async function resend(): Promise<string | null> {
-    if (mode === 'signup-code') {
-      const message = await resendSignupCode(email);
-      if (!message) setNotice('If this account still needs confirming, a new code is on its way. Older codes no longer work.');
-      return message;
+    const signup = mode === 'signup-code';
+    const message = signup ? await resendSignupCode(email) : await resetPassword(email);
+    if (!message) {
+      // The new email makes any code typed so far useless.
+      setCode('');
+      setNotice(
+        `If ${signup ? 'this account still needs confirming' : 'an account exists for that email'}, a new code is on its way. Older codes no longer work.`,
+      );
     }
-    const message = await resetPassword(email);
-    if (!message) setNotice('If an account exists for that email, a new code is on its way. Older codes no longer work.');
     return message;
   }
 
@@ -290,8 +292,13 @@ export default function Login() {
       )}
 
       {/* A phone may reload the app while the user reads the email. */}
-      {mode === 'forgot' && (
-        <button type="button" disabled={busy} onClick={() => show('reset-code')} className={`mt-4 ${LINK_BUTTON}`}>
+      {(mode === 'signup' || mode === 'forgot') && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => show(mode === 'signup' ? 'signup-code' : 'reset-code')}
+          className={`mt-4 ${LINK_BUTTON}`}
+        >
           I already have a code
         </button>
       )}

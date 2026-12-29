@@ -120,6 +120,46 @@ describe('password reset with an emailed code', () => {
   });
 });
 
+describe('a reset link that no longer works', () => {
+  /** The hash is read once, when the module loads. */
+  async function openDeadLink() {
+    window.location.hash = '#access_token=old&type=recovery';
+    vi.resetModules();
+    const fresh = await import('~/context/AuthContext');
+    window.location.hash = '';
+    const { result } = renderHook(() => fresh.useAuth(), {
+      wrapper: ({ children }: { children: ReactNode }) => <fresh.AuthProvider>{children}</fresh.AuthProvider>,
+    });
+    return result;
+  }
+
+  it('does not make the next ordinary sign-in choose a new password', async () => {
+    let settle: (value: unknown) => void = () => {};
+    api.getSession.mockReturnValue(new Promise((resolve) => (settle = resolve)));
+    const auth = await openDeadLink();
+    expect(auth.current.passwordRecovery).toBe(true);
+    await act(async () => settle({ data: { session: null }, error: null }));
+    expect(auth.current.passwordRecovery).toBe(false);
+    act(() => emit('SIGNED_IN', SESSION));
+    expect(auth.current.user?.id).toBe('user-1');
+    expect(auth.current.passwordRecovery).toBe(false);
+  });
+
+  it('is dropped as well when the session cannot be read', async () => {
+    api.getSession.mockRejectedValue(new Error('storage blocked'));
+    const auth = await openDeadLink();
+    await waitFor(() => expect(auth.current.loading).toBe(false));
+    expect(auth.current.passwordRecovery).toBe(false);
+  });
+
+  it('still asks for a new password when the link worked', async () => {
+    api.getSession.mockResolvedValue({ data: { session: SESSION }, error: null });
+    const auth = await openDeadLink();
+    await waitFor(() => expect(auth.current.loading).toBe(false));
+    expect(auth.current.passwordRecovery).toBe(true);
+  });
+});
+
 describe('leaving a password reset unfinished', () => {
   it('signing out drops the reset, so the next sign-in opens the app', async () => {
     const auth = await renderAuth();

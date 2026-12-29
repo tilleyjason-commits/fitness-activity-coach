@@ -6,19 +6,31 @@ type Row = Record<string, unknown>;
 
 const tables = vi.hoisted(() => ({ rows: {} as Record<string, Record<string, unknown>[]> }));
 
-/** Applies filters for real, as if the row policies were missing. */
+/**
+ * Applies filters for real, as if the row policies were missing. Like PostgREST,
+ * it refuses a filter on a joined table that was not selected, and such a filter
+ * only drops the parent row when the join is `!inner`.
+ */
 vi.mock('~/lib/supabase', () => {
-  const read = (row: Row, path: string) =>
-    path.split('.').reduce<unknown>((value, key) => (value as Row | undefined)?.[key], row);
-  const query = (rows: Row[]) => {
+  type Result = { data: Row[] | null; error: { message: string } | null };
+  const query = (rows: Row[], columns = '', error: Result['error'] = null) => {
     const builder = {
-      select: () => builder,
+      select: (wanted: string) => query(rows, wanted),
       order: () => builder,
-      eq: (path: string, value: unknown) => query(rows.filter((row) => read(row, path) === value)),
-      in: (path: string, values: unknown[]) => query(rows.filter((row) => values.includes(read(row, path)))),
-      limit: (count: number) => query(rows.slice(0, count)),
-      then: (resolve: (result: { data: Row[]; error: null }) => unknown) =>
-        Promise.resolve({ data: rows, error: null }).then(resolve),
+      eq: (path: string, value: unknown) => {
+        const [table, column] = path.split('.');
+        if (!column) return query(rows.filter((row) => row[path] === value), columns, error);
+        if (!columns.includes(`${table}(`) && !columns.includes(`${table}!inner(`)) {
+          return query([], columns, { message: `'${table}' is not an embedded resource in this request` });
+        }
+        const joined = rows.map((row) => ((row[table] as Row)[column] === value ? row : { ...row, [table]: null }));
+        return query(columns.includes(`${table}!inner(`) ? joined.filter((row) => row[table]) : joined, columns, error);
+      },
+      in: (column: string, values: unknown[]) =>
+        query(rows.filter((row) => values.includes(row[column])), columns, error),
+      limit: (count: number) => query(rows.slice(0, count), columns, error),
+      then: (resolve: (result: Result) => unknown) =>
+        Promise.resolve({ data: error ? null : rows, error }).then(resolve),
     };
     return builder;
   };

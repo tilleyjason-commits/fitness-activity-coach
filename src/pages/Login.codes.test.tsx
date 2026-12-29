@@ -75,7 +75,7 @@ describe('confirming a new account with a code', () => {
 
   it('does not claim an account was created, because the address may already have one', async () => {
     await signUpNeedingCode();
-    expect(screen.queryByText(/account created/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/account created|we emailed you/i)).not.toBeInTheDocument();
     expect(screen.getByText(/already have an account with this email/i)).toBeInTheDocument();
   });
 
@@ -108,17 +108,34 @@ describe('confirming a new account with a code', () => {
   it('sends a new sign-up code, not a reset', async () => {
     auth.resendSignupCode.mockResolvedValue(null);
     const user = await signUpNeedingCode();
+    await user.type(codeField(), '12345678');
     await user.click(button(/send a new code/i));
     expect(auth.resendSignupCode).toHaveBeenCalledWith('new@example.com');
+    expect(codeField()).toHaveValue('');
     expect(auth.resetPassword).not.toHaveBeenCalled();
     expect(await screen.findByText(/new code/i, { selector: 'p' })).toBeInTheDocument();
   });
 
-  it('shows why a new code could not be sent', async () => {
+  it('shows why a new code could not be sent, and keeps the one typed', async () => {
     auth.resendSignupCode.mockResolvedValue('email rate limit exceeded');
     const user = await signUpNeedingCode();
+    await user.type(codeField(), '12345678');
     await user.click(button(/send a new code/i));
     expect(await screen.findByRole('alert')).toHaveTextContent(/rate limit/i);
+    expect(codeField()).toHaveValue('12345678');
+  });
+
+  it('lets someone enter a code they already have, without signing up again', async () => {
+    auth.verifySignupCode.mockResolvedValue(null);
+    const user = userEvent.setup();
+    renderLogin();
+    await user.click(button(/create an account/i));
+    await user.click(button(/already have a code/i));
+    await user.type(screen.getByLabelText(/^email$/i), 'new@example.com');
+    await user.type(codeField(), '12345678');
+    await user.click(button(/^confirm account$/i));
+    expect(auth.verifySignupCode).toHaveBeenCalledWith('new@example.com', '12345678');
+    expect(auth.signUp).not.toHaveBeenCalled();
   });
 
   it('skips the code step when sign-up signs the user in', async () => {
@@ -160,8 +177,10 @@ describe('resetting a password with a code', () => {
 
   it('sends a new reset code, not a sign-up code', async () => {
     const user = await requestReset();
+    await user.type(codeField(), '12345678');
     await user.click(button(/send a new code/i));
     expect(auth.resetPassword).toHaveBeenCalledTimes(2);
+    expect(codeField()).toHaveValue('');
     expect(auth.resendSignupCode).not.toHaveBeenCalled();
   });
 

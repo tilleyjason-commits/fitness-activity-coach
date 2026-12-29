@@ -96,6 +96,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!active) return;
         sessionRef.current = data.session;
         setSession(data.session);
+        // The reset link was dead: the next sign-in is an ordinary one.
+        if (!data.session) setPasswordRecovery(false);
         setLoading(false);
         setStalled(false);
         clearTimeout(fallback);
@@ -117,6 +119,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // getSession rejected: there is no readable session, so this one is a
         // real "signed out" answer, not a slow one.
         if (active) {
+          setPasswordRecovery(false);
           setLoading(false);
           setStalled(false);
           clearTimeout(fallback);
