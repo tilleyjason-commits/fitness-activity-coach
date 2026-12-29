@@ -25,6 +25,7 @@ it('reviews editable photo estimates without a description and only saves meal d
   expect(library).not.toHaveAttribute('capture');
   await user.upload(library, photo);
   expect(onCalculatePhoto).not.toHaveBeenCalled();
+  expect(screen.getByText(/Analysis sends the photo to DeepInfra\./)).toBeVisible();
   await user.click(screen.getByRole('button', { name: 'Analyze photo' }));
   expect(onCalculatePhoto).toHaveBeenCalledExactlyOnceWith(photo, 'lunch', expect.any(AbortSignal));
   expect(onCalculate).not.toHaveBeenCalled();

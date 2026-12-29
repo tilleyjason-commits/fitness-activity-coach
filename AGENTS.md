@@ -98,8 +98,9 @@ number follows the highest applied. Newest applied is **030**.
 - List reads filter by the owner's user id as well as relying on row policies. `meal_logs` has no
   `user_id`, so match it through `daily_logs!inner(user_id)`; without `!inner` the filter does not
   drop other rows.
-- Meal estimates (typed and photo) go to OpenRouter only, limited to hosts that keep nothing. Do not
-  add a backup provider: when it is unavailable, show the error with Retry and manual entry.
+- Meal estimates (typed and photo) go to DeepInfra only, which does not store them. Do not add a
+  backup provider: when it is unavailable, show the error with Retry and manual entry. Keep
+  `reasoning_effort: 'none'`: thinking uses up `max_tokens` and cuts off photo estimates.
 - Settings → Export CSV is a full, sectioned export. Every dataset is read in 1000-row pages
   (PostgREST truncates silently past that) and text cells are formula-safe. Add new user data there.
 - `daily_logs.barbell_squat_done` / `barbell_ohp_done` are set by the
