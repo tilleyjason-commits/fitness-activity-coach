@@ -28,7 +28,7 @@ belong to the **ministry** profile. Never log in as, or deploy to, those from he
 2. Open a PR, wait for the `verify` and `smoke` checks, merge with `--merge` (history uses merge
    commits), then confirm the Deploy run on `main` succeeded.
 3. Push a branch with personal credentials:
-   `git -c credential.helper= -c "credential.helper!<personal gh wrapper> auth git-credential" push -u origin <branch>`
+   `git -c credential.helper= -c "credential.helper=!<personal gh wrapper> auth git-credential" push -u origin <branch>`
    — bare `git` uses the wrong login.
 4. Stage only the paths you changed: `git add -A -- src` (plus `supabase/` for migrations).
    **Never `git add -A` blindly** — the tree may carry unrelated hosting changes.
@@ -51,7 +51,7 @@ needs no flag. `npm run verify` runs lint + typecheck + test + build.
 
 Migrations go to the **live project first** (migration file + connector SQL + a `schema_migrations`
 row), then to the PR. Code must tolerate both states. Migrations 015–019 do not exist; the next
-number follows the highest applied. Newest applied is **027**.
+number follows the highest applied. Newest applied is **030**.
 
 - `profiles.coaching_flags` (`text[]`, default `'{}'`) is opt-in; the check constraint allows only
   `knee_limited`, `shoulder_limited`, `habit_casein`, `habit_snack_3pm`, `habit_caffeine_cutoff`.
@@ -76,8 +76,13 @@ number follows the highest applied. Newest applied is **027**.
   Discard and is never auto-retried. `db.ts` writers must keep the HTTP status on the thrown error,
   since `classifySaveError` depends on it. Offline, REST GET/HEAD reads fail fast (`offlineAwareFetch` in `src/lib/supabase.ts`); writes, auth, functions
   and storage pass through.
-- A second workout on the same date is a supported flow ("repeat a day"), so `save_workout` must
-  not refuse to insert an active row when a completed one exists.
+- Workouts are saved with `sync_workout` (migration 029): a client-chosen id, the version the edit is
+  based on, and a per-device writer id. It returns an outcome (`saved`, `conflict`, `finished`,
+  `gone`) instead of raising, so the app can ask before replacing another device's copy. A completed
+  workout is never changed. `save_workout` remains only for old app versions that are still open.
+- A second workout on the same date is a supported flow ("repeat a day"), so neither function may
+  refuse to insert an active row when a completed one exists. The one exception is a routine that
+  loaded by itself (`p_auto_seeded`).
 - Rules engine (`src/lib/evaluate.ts`, `rules/rules.json`): a rule referencing a null/undefined
   context field is **skipped, not failed**. End-of-day triggers (`log.day.complete`) apply only to
   days before today. Do not map supplement booleans (beta-alanine, omega-3) into context with
@@ -88,18 +93,32 @@ number follows the highest applied. Newest applied is **027**.
   rules behind a flag or a profile value.
 - Recommendations are re-evaluated from the current `daily_logs` on view, so a stored row can be
   stale. Sync only after the weekly data settles. A dismissal is stored as `passed=false,
-  dismissed=true`; live-only items get a row when dismissed.
+  dismissed=true`; live-only items get a row when dismissed. There is one row per user, day and rule
+  (unique key, migration 030): treat `23505` as "another tab saved first" and read again.
+- List reads filter by the owner's user id as well as relying on row policies. `meal_logs` has no
+  `user_id`, so match it through `daily_logs!inner(user_id)`; without `!inner` the filter does not
+  drop other rows.
+- Meal estimates (typed and photo) go to OpenRouter only, limited to hosts that keep nothing. Do not
+  add a backup provider: when it is unavailable, show the error with Retry and manual entry.
 - Settings → Export CSV is a full, sectioned export. Every dataset is read in 1000-row pages
   (PostgREST truncates silently past that) and text cells are formula-safe. Add new user data there.
 - `daily_logs.barbell_squat_done` / `barbell_ohp_done` are set by the
   `summarize_completed_workout` trigger from the live workout. `double_progression_followed` is set
   **only** by the backfill form.
-- Auth: `AuthContext` exposes `stalled` (slow first lookup — keep the spinner, offer retry),
-  `passwordRecovery`, `resetPassword`, `updatePassword`. The app uses `HashRouter`, so recovery is
-  driven by the `PASSWORD_RECOVERY` event and a synchronous read of `#...type=recovery` at load —
-  **not** by routing on the URL. `src/lib/profile-gate.ts` decides ready / needs-setup / error; a
-  lookup error lets in only users previously seen complete (offline use) and otherwise shows a
-  retry screen.
+- Auth: `AuthContext` exposes `stalled` (slow first lookup — keep the spinner, offer retry).
+  `src/lib/profile-gate.ts` decides ready / needs-setup / error; a lookup error lets in only users
+  previously seen complete (offline use) and otherwise shows a retry screen.
+- Sign-up and password reset use an **8-digit code** from the email (`verifySignupCode`,
+  `verifyRecoveryCode`), never a link: company mail scanners open links, which confirmed an account
+  before its owner had read the email. Sign-up must not claim an account was created or an email was
+  sent, because Supabase answers a taken address the same way.
+- `passwordRecovery` sends the user to `/reset-password`. The `PASSWORD_RECOVERY` event sets it, and
+  so does a synchronous read of `#...type=recovery` at load, for links in older emails. It is
+  cleared by a new password, `SIGNED_OUT`, or a start without a session. Do not clear it on
+  `SIGNED_IN`, which auth-js repeats when the tab regains focus. The redirects in `App`
+  (`RecoveryRedirect`) and `Login` must agree.
+- auth-js reports every server failure with the text `{}`. Show Auth errors through `authErrorText`,
+  never `error.message`.
 - Sign-out: **Log out** is `signOut({ scope: 'local' })` (this device only); **Log out everywhere**
   is `scope: 'global'` (other devices drop off when their access token expires, within the hour).
   auth-js clears this device and emits `SIGNED_OUT` before returning most global-logout errors, so
@@ -145,6 +164,10 @@ number follows the highest applied. Newest applied is **027**.
   To locate it, count renders from the mock and throw past a cap; write traces with
   `fs.appendFileSync` — worker console output is lost when the worker crashes.
 
+- The CI smoke test (`e2e/smoke.spec.ts`) writes and deletes in the **live** project, and its logs are
+  public. Sign in only through `e2e/smoke-accounts.ts`, which compares the user id with
+  `SMOKE_USER_ID` / `SMOKE_USER_B_ID` before anything is written.
+
 ## Hosting
 
 | Host | URL | Trigger |
@@ -182,10 +205,18 @@ supabase projects api-keys --project-ref pctsrnaevhjeahbnrjfm --name anon
 Get the legacy key (type `legacy`), not the short publishable key — the client is not changed.
 Env-add and protection-disable rules live in the `hermes-profile-operations` skill.
 
-Confirmation emails follow `site_url` = `https://fitness-coach-xi-nine.vercel.app/`. `signUp` does
-not pass `redirectTo`, so **do not move `site_url` back to Pages**. Keep the Pages origin,
+## Auth emails
+
+Emails are sent through custom SMTP (Gmail with a Google app password, stored only in Supabase).
+Without custom SMTP, Supabase's free plan refuses template changes and delivers only to the
+project's team. The templates and setup steps are in `docs/SMTP-SETUP.md`; both templates must
+contain `{{ .Token }}` and never `{{ .ConfirmationURL }}`. The code length in the Auth settings must
+stay 8, because `Login.tsx` accepts exactly 8 digits. When no email arrives, read the Auth logs: a
+535 or 534 from Gmail means the app password is wrong or was revoked.
+
+Links in older emails follow `site_url` = `https://fitness-coach-xi-nine.vercel.app/` (sign-up) or
+`origin + BASE_URL` (reset), so **do not move `site_url` back to Pages**. Keep the Pages origin,
 `http://localhost:5173/**`, and `https://fitness-coach-xi-nine.vercel.app/**` in `uri_allow_list`.
-Password reset uses `origin + BASE_URL`.
 
 ## Do not
 
