@@ -57,7 +57,8 @@ describe('access gate', () => {
     expect(await screen.findByRole('heading', { name: 'Waiting for approval' })).toBeInTheDocument();
     expect(screen.getByText(/new@example\.test/)).toBeInTheDocument();
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
-    expect(mocks.requestApproval).toHaveBeenCalledTimes(1);
+    // Sent from an effect, which on a slow machine can run after the screen is already showing.
+    await waitFor(() => expect(mocks.requestApproval).toHaveBeenCalledTimes(1));
   });
 
   it.each(['#/setup', '#/macros', '#/settings/approvals'])('also holds it at %s', async (hash) => {
