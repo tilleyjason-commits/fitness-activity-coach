@@ -80,7 +80,16 @@ export function approvedMail(email: string, appUrl: string): Mail {
   return {
     to: email,
     subject: 'You can now use Fitness Activity Coach',
-    text: ['Your account has been approved. Sign in here to get started:', appUrl].join('\n'),
+    // The link may open another browser than the one they signed up in, which
+    // is still signed in. Without this they end up resetting a password.
+    text: [
+      'Your account has been approved.',
+      '',
+      'If you still have the app open from signing up, go back to it and tap Check again. You don\'t need to sign in again.',
+      '',
+      'Otherwise, sign in here:',
+      appUrl,
+    ].join('\n'),
   };
 }
 
