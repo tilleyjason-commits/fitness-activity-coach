@@ -23,9 +23,15 @@ export interface AccountAccess {
   createdAt: string;
 }
 
-/** Set by AuthGuard. Pages rendered on their own (tests) are not administrators. */
-export const AdminContext = createContext(false);
-export const useIsAdmin = () => useContext(AdminContext);
+/** The page the approval email links to (supabase/functions/signup-approval). */
+export const APPROVALS_PATH = '/settings/approvals';
+
+/**
+ * Set by AuthGuard; null when the lookup failed (offline). Pages rendered on
+ * their own (tests) are not administrators.
+ */
+export const AdminContext = createContext<boolean | null>(false);
+export const useIsAdmin = () => useContext(AdminContext) === true;
 
 export async function getMyAccess(): Promise<MyAccess> {
   const { data, error } = await supabase.rpc('my_access');

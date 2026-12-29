@@ -151,12 +151,12 @@ describe('access gate', () => {
     expect(await screen.findByText(/could not load your profile/i)).toBeInTheDocument();
   });
 
-  it('sends someone who is not an administrator away from the approvals page', async () => {
+  it('tells someone who is not an administrator that they cannot approve', async () => {
     window.location.hash = '#/settings/approvals';
     mocks.getProfile.mockResolvedValue(PROFILE);
     mocks.getMyAccess.mockResolvedValue({ status: 'approved', isAdmin: false });
     render(<App />);
-    expect(await screen.findByText('Settings page')).toBeInTheDocument();
+    expect(await screen.findByText(/this account cannot approve people/i)).toBeInTheDocument();
   });
 
   it('drops a late answer for an account that has logged out', async () => {

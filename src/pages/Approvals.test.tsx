@@ -10,6 +10,10 @@ import Approvals from '~/pages/Approvals';
 const { rpc, invoke } = vi.hoisted(() => ({ rpc: vi.fn(), invoke: vi.fn() }));
 vi.mock('~/lib/supabase', () => ({ supabase: { rpc, functions: { invoke } } }));
 
+vi.mock('~/context/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 'me', email: 'me@example.test' }, signOut: vi.fn() }),
+}));
+
 const row = (name: string, extra: Partial<Record<string, unknown>> = {}) => ({
   user_id: `id-${name}`,
   email: `${name}@example.test`,
@@ -157,6 +161,7 @@ describe('Approvals', () => {
 
   it('reads nothing for someone who is not an administrator', () => {
     show(false);
+    expect(screen.getByText(/this account cannot approve people/i)).toBeInTheDocument();
     expect(rpc).not.toHaveBeenCalled();
   });
 });

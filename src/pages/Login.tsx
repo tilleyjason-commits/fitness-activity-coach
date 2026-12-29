@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
-import { Navigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { useAuth } from '~/context/AuthContext';
 import { Logo } from '~/components/Logo';
@@ -9,6 +9,7 @@ import {
   subscribePostLogoutNotice,
   type PostLogoutNotice,
 } from '~/lib/account-device-data';
+import { APPROVALS_PATH } from '~/lib/access';
 import { isSupabaseConfigured } from '~/lib/supabase';
 
 type Mode = 'signin' | 'signup' | 'signup-code' | 'forgot' | 'reset-code';
@@ -56,6 +57,9 @@ export default function Login() {
     resetPassword,
     verifyRecoveryCode,
   } = useAuth();
+  const { state } = useLocation();
+  // Set by AuthGuard for the link in the approval email.
+  const home = (state as { returnTo?: unknown } | null)?.returnTo === APPROVALS_PATH ? APPROVALS_PATH : '/';
   const [mode, setMode] = useState<Mode>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -69,7 +73,7 @@ export default function Login() {
   const busy = pending !== null;
 
   // This redirect runs after App's RecoveryRedirect, so it has to agree with it.
-  if (!loading && user) return <Navigate to={passwordRecovery ? '/reset-password' : '/'} replace />;
+  if (!loading && user) return <Navigate to={passwordRecovery ? '/reset-password' : home} replace />;
 
   const asksPassword = mode === 'signin' || mode === 'signup';
   const asksCode = mode === 'signup-code' || mode === 'reset-code';

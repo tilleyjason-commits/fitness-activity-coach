@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Navigate } from 'react-router-dom';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { format, parseISO } from 'date-fns';
 import { Loader2 } from 'lucide-react';
 import { ConfirmInline, useInlineConfirm } from '~/components/ConfirmInline';
 import { PageHeader } from '~/components/PageHeader';
+import { SignedInAs } from '~/components/SignedInAs';
 import {
+  AdminContext,
   announceApproval,
   listAccountAccess,
   setAccountAccess,
-  useIsAdmin,
   type AccountAccess,
 } from '~/lib/access';
 import { friendlyErrorMessage, logTechnicalError } from '~/lib/user-errors';
@@ -105,7 +105,7 @@ const GROUPS = [
 
 /** Administrators approve, decline and remove accounts here. The database checks the role again. */
 export default function Approvals() {
-  const isAdmin = useIsAdmin();
+  const isAdmin = useContext(AdminContext);
   const [accounts, setAccounts] = useState<AccountAccess[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -134,7 +134,33 @@ export default function Approvals() {
     };
   }, [isAdmin, load]);
 
-  if (!isAdmin) return <Navigate to="/settings" replace />;
+  if (!isAdmin) {
+    return (
+      <div>
+        <PageHeader title="Approvals" subtitle="Who can use this app" backTo="/settings" />
+        <div className="card space-y-3">
+          {isAdmin === null ? (
+            <>
+              <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+                We could not check whether this account can approve people. Check your connection and try again.
+              </p>
+              <button type="button" className="btn-primary" onClick={() => window.location.reload()}>
+                Try again
+              </button>
+            </>
+          ) : (
+            <>
+              <p className="text-sm text-slate-700 dark:text-slate-200">
+                This account cannot approve people. Log out and sign in with an administrator account to come back to
+                this page.
+              </p>
+              <SignedInAs />
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   async function decide(account: AccountAccess, decision: Decision): Promise<boolean> {
     const { userId, email } = account;

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { Check, Dumbbell, Loader2 } from 'lucide-react';
+import { SignedInAs } from '~/components/SignedInAs';
 import { useAuth } from '~/context/AuthContext';
 import { getMyAccess } from '~/lib/access';
 import { getProfile, savePreferredUnits, upsertProfile } from '~/lib/db';
@@ -303,6 +304,7 @@ export default function SetupWizard() {
             A few details so the coach can personalize your plan.
           </p>
         </div>
+        <SignedInAs disabled={saving} />
       </div>
 
       <Stepper step={step} />
