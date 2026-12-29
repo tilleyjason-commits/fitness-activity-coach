@@ -38,7 +38,7 @@ import {
   isCanonicalActive,
   isSupplementRuleApplicable,
 } from '~/lib/supplements';
-import { resolveTargets, type MacroTargets } from '~/lib/constants';
+import { calorieMinimumNote, resolveTargets, type MacroTargets } from '~/lib/constants';
 import {
   SEVERITY_ORDER,
   type DailyLog,
@@ -350,7 +350,15 @@ function MacroBar({ pct, tone, label }: { pct: number; tone: MacroReadingProps['
  * from the same daily_logs totals the macro tracker writes, so it never
  * disagrees with the meal pages.
  */
-function MacroHero({ log, targets }: { log: DailyLog | null; targets: MacroTargets }) {
+function MacroHero({
+  log,
+  targets,
+  note,
+}: {
+  log: DailyLog | null;
+  targets: MacroTargets;
+  note: string | null;
+}) {
   const calories = log?.daily_calories ?? 0;
   const protein = log?.daily_protein_g ?? 0;
 
@@ -398,6 +406,7 @@ function MacroHero({ log, targets }: { log: DailyLog | null; targets: MacroTarge
         <MacroBar pct={pct(calories, targets.calories)} tone={caloriesTone} label="Calories logged" />
         <MacroBar pct={pct(protein, targets.proteinG)} tone={proteinTone} label="Protein logged" />
       </div>
+      {note && <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">{note}</p>}
     </Link>
   );
 }
@@ -692,7 +701,7 @@ export default function Dashboard() {
       </header>
 
       <div className="mb-4 grid grid-cols-1 gap-4 md:grid-cols-2">
-        <MacroHero log={log} targets={targets} />
+        <MacroHero log={log} targets={targets} note={calorieMinimumNote(profile)} />
 
         <TodayWorkoutCard
           today={todayWorkout}

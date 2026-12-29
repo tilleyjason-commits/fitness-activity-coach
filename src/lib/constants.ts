@@ -73,36 +73,58 @@ function addMinutes(hhmm: string, delta: number): string {
   return addMinutesToHhmm(hhmm, delta);
 }
 
+/** Lowest daily calories the app ever sets or calls on target (owner's decision). */
+export const CALORIE_MINIMUM = 1500;
+
+/** Goal-aware calories before the minimum and maximum; null without a body weight. */
+function estimateCalories(weight: number | null, goalWeight: number | null): number | null {
+  if (!weight) return null;
+  // No goal weight: maintenance-ish, not a deficit.
+  if (!goalWeight) return weight * 13;
+  // Recomposition deficit: ~200-300 cal/day max (Helms MASS V10I7).
+  // Maintenance estimate ~12 cal/lb, deficit capped at 250, scaled at
+  // 8 cal/lb of gap.
+  const deltaLb = weight - goalWeight;
+  return 12 * weight - Math.sign(deltaLb) * Math.min(250, Math.abs(deltaLb) * 8);
+}
+
+function positive(value: number | null | undefined): number | null {
+  return value && value > 0 ? value : null;
+}
+
+/** Why the calorie target is higher than the estimate, or null when it is not. */
+export function calorieMinimumNote(profile: Profile | null | undefined): string | null {
+  const weight = positive(profile?.weight_lb);
+  const goalWeight = positive(profile?.goal_weight_lb);
+  const estimate = estimateCalories(weight, goalWeight);
+  if (estimate === null || Math.round(estimate) >= CALORIE_MINIMUM) return null;
+  const losing = weight !== null && goalWeight !== null && goalWeight < weight;
+  return `${CALORIE_MINIMUM.toLocaleString('en-US')} is the lowest daily calorie target this app sets. The estimate for your weight ${
+    losing ? 'and goal is lower, so weight loss may be slow or stall.' : 'is a little lower.'
+  }`;
+}
+
 /**
- * Profile-driven macro targets. Protein ~1.0 g per lb bodyweight (clamped),
- * calorie band ±150 around a goal-aware baseline, fat ~0.3 g/lb.
+ * Profile-driven macro targets. Protein ~1.0 g per lb bodyweight (max 220 g),
+ * calorie band ±150 around a goal-aware baseline and never under the minimum,
+ * fat ~0.3 g/lb.
  */
 export function resolveTargets(profile: Profile | null | undefined): MacroTargets {
   if (!profile) return { ...DEFAULT_TARGETS };
 
-  const weight = profile.weight_lb && profile.weight_lb > 0 ? profile.weight_lb : null;
-  const goalWeight =
-    profile.goal_weight_lb && profile.goal_weight_lb > 0 ? profile.goal_weight_lb : weight;
+  const weight = positive(profile.weight_lb);
 
   const proteinG = weight
-    ? Math.round(Math.min(220, Math.max(140, weight * 1.0)))
+    ? Math.round(Math.min(220, weight))
     : DEFAULT_TARGETS.proteinG;
   const proteinMinG = proteinG - 5;
   const proteinMaxG = proteinG + 5;
 
-  let calories = DEFAULT_TARGETS.calories;
-  if (weight && goalWeight) {
-    // Recomposition deficit: ~200-300 cal/day max (Helms MASS V10I7).
-    // Maintenance estimate ~12 cal/lb, deficit capped at 250, scaled at
-    // 8 cal/lb of gap so large gaps don't push below the 2000 floor.
-    const deltaLb = weight - goalWeight;
-    calories = Math.round(
-      Math.min(3200, Math.max(2000, 12 * weight - Math.sign(deltaLb) * Math.min(250, Math.abs(deltaLb) * 8))),
-    );
-  } else if (weight) {
-    // No goal weight: maintenance-ish, not a deficit.
-    calories = Math.round(Math.min(3200, Math.max(2000, weight * 13)));
-  }
+  const estimate = estimateCalories(weight, positive(profile.goal_weight_lb));
+  const calories =
+    estimate === null
+      ? DEFAULT_TARGETS.calories
+      : Math.round(Math.min(3200, Math.max(CALORIE_MINIMUM, estimate)));
 
   const fatG = weight
     ? Math.round(Math.min(90, Math.max(45, weight * 0.3)))
@@ -114,7 +136,7 @@ export function resolveTargets(profile: Profile | null | undefined): MacroTarget
 
   return {
     calories,
-    caloriesMin: calories - 150,
+    caloriesMin: Math.max(CALORIE_MINIMUM, calories - 150),
     caloriesMax: calories + 150,
     proteinG,
     proteinMinG,

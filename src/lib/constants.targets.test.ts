@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  calorieMinimumNote,
   DEFAULT_TARGETS,
   getMealSlotTimes,
   resolveMealTiming,
@@ -34,6 +35,73 @@ describe('resolveTargets', () => {
     expect(targets.proteinMaxG).toBeGreaterThanOrEqual(targets.proteinG);
     expect(targets.caloriesMin).toBeLessThan(targets.calories);
     expect(targets.caloriesMax).toBeGreaterThan(targets.calories);
+  });
+
+  it.each([
+    // weight, goal, calories, low end of the range
+    [120, 110, 1500, 1500],
+    [135, 125, 1540, 1500],
+    [150, 140, 1720, 1570],
+    [165, 150, 1860, 1710],
+    [208, 185, 2312, 2162],
+    [320, 250, 3200, 3050],
+  ])('gives a %i lb person aiming for %i lb %i calories', (weight_lb, goal_weight_lb, calories, low) => {
+    const targets = resolveTargets(baseProfile({ weight_lb, goal_weight_lb }));
+    expect(targets.calories).toBe(calories);
+    expect(targets.caloriesMin).toBe(low);
+    expect(targets.caloriesMax).toBe(calories + 150);
+  });
+
+  it('never sets a target or a range below 1,500 calories', () => {
+    for (let weight_lb = 70; weight_lb <= 700; weight_lb += 5) {
+      for (const goal_weight_lb of [null, 70, weight_lb, weight_lb + 30]) {
+        const targets = resolveTargets(baseProfile({ weight_lb, goal_weight_lb }));
+        expect(targets.caloriesMin).toBeGreaterThanOrEqual(1500);
+        expect(targets.calories).toBeGreaterThanOrEqual(targets.caloriesMin);
+      }
+    }
+  });
+
+  it('applies the minimum without a goal weight too', () => {
+    expect(resolveTargets(baseProfile({ weight_lb: 110, goal_weight_lb: null })).calories).toBe(1500);
+    expect(resolveTargets(baseProfile({ weight_lb: 130, goal_weight_lb: null })).calories).toBe(1690);
+  });
+
+  it('sets protein at 1 g per lb for light people and keeps the 220 g cap', () => {
+    const protein = (weight_lb: number) => resolveTargets(baseProfile({ weight_lb })).proteinG;
+    expect(protein(105)).toBe(105);
+    expect(protein(120)).toBe(120);
+    expect(protein(280)).toBe(220);
+  });
+
+  it('keeps the macros adding up to the calories at the minimum', () => {
+    const t = resolveTargets(baseProfile({ weight_lb: 120, goal_weight_lb: 110 }));
+    expect(Math.abs(t.proteinG * 4 + t.carbsG * 4 + t.fatG * 9 - t.calories)).toBeLessThanOrEqual(4);
+  });
+});
+
+describe('calorieMinimumNote', () => {
+  const note = (weight_lb: number | null, goal_weight_lb: number | null) =>
+    calorieMinimumNote(baseProfile({ weight_lb, goal_weight_lb }));
+
+  it('explains the minimum, and that loss may be slow, only when it raised the target', () => {
+    expect(note(120, 110)).toMatch(/1,500/);
+    expect(note(120, 110)).toMatch(/weight loss may be slow/i);
+    expect(note(150, 140)).toBeNull();
+    expect(note(208, 185)).toBeNull();
+  });
+
+  it('does not talk about weight loss without a lower goal', () => {
+    for (const goal of [null, 110]) {
+      expect(note(110, goal)).toMatch(/1,500/);
+      expect(note(110, goal)).not.toMatch(/loss/i);
+    }
+  });
+
+  it('is silent when the estimate equals the minimum or the weight is unknown', () => {
+    expect(note(125, 125)).toBeNull();
+    expect(note(null, null)).toBeNull();
+    expect(calorieMinimumNote(null)).toBeNull();
   });
 });
 
