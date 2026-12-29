@@ -1,4 +1,4 @@
-import { HashRouter, Navigate, Outlet, Route, Routes, useNavigate } from 'react-router-dom';
+import { HashRouter, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { useAuth } from '~/context/AuthContext';
 import { ProfileProvider } from '~/context/ProfileContext';
@@ -6,7 +6,7 @@ import type { Profile } from '~/lib/types';
 import { NavBar } from '~/components/NavBar';
 import { ReminderScheduler } from '~/components/ReminderScheduler';
 import { WaitingForApproval } from '~/components/WaitingForApproval';
-import { AdminContext, getMyAccess, type AccessStatus } from '~/lib/access';
+import { AdminContext, APPROVALS_PATH, getMyAccess, type AccessStatus } from '~/lib/access';
 import { getProfile } from '~/lib/db';
 import { forgetProfileComplete, resolveProfileGate, type ProfileGateOutcome } from '~/lib/profile-gate';
 import { lazy, Suspense, useEffect, useState } from 'react';
@@ -71,7 +71,8 @@ interface GateState {
   userId: string;
   outcome: ProfileGateOutcome | Exclude<AccessStatus, 'approved'>;
   profile: Profile | null;
-  isAdmin: boolean;
+  /** null: the lookup failed, so nobody knows. */
+  isAdmin: boolean | null;
 }
 
 /** Decides what a signed-in account sees. Rejects when the lookups fail. */
@@ -96,6 +97,7 @@ async function lookUpGate(userId: string): Promise<GateState> {
  */
 function AuthGuard() {
   const { user, loading, stalled } = useAuth();
+  const onApprovals = useLocation().pathname === APPROVALS_PATH;
   const [profileState, setProfileState] = useState<GateState | null>(null);
   const [attempt, setAttempt] = useState(0);
 
@@ -117,7 +119,7 @@ function AuthGuard() {
             userId: user.id,
             outcome: resolveProfileGate(user.id, { ok: false }),
             profile: null,
-            isAdmin: false,
+            isAdmin: null,
           });
         }
       });
@@ -127,7 +129,9 @@ function AuthGuard() {
   }, [user, loading, attempt]);
 
   if (loading) return <LoadingScreen stalled={stalled} />;
-  if (!user) return <Navigate to="/login" replace />;
+  // Only the page from the approval email is reopened after signing in: after an
+  // ordinary log-out the next person should start at home.
+  if (!user) return <Navigate to="/login" replace state={onApprovals ? { returnTo: APPROVALS_PATH } : null} />;
   // Do not redirect to setup until this specific user's profile lookup settles.
   // The old boolean initialized false and redirected every existing user to
   // /setup before the async lookup could complete.
@@ -155,7 +159,18 @@ function AuthGuard() {
       />
     );
   }
-  if (profileState.outcome === 'needs-setup') return <Navigate to="/setup" replace />;
+  if (profileState.outcome === 'needs-setup') {
+    if (!onApprovals) return <Navigate to="/setup" replace />;
+    // Approving needs no profile, and an account that cannot approve has to be
+    // told so. The rest of the app does need one, so there is no menu here.
+    return (
+      <main className="mx-auto w-full max-w-md px-4 py-6">
+        <AdminContext.Provider value={profileState.isAdmin}>
+          <Outlet />
+        </AdminContext.Provider>
+      </main>
+    );
+  }
 
   // Phone: single column with the tab bar fixed to the bottom. Desktop (md+):
   // the same column, centred beside a sticky nav rail.
@@ -211,7 +226,7 @@ export default function App() {
             <Route path="/weekly" element={<WeeklySummary />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/settings/supplements" element={<ManageSupplements />} />
-            <Route path="/settings/approvals" element={<Approvals />} />
+            <Route path={APPROVALS_PATH} element={<Approvals />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
