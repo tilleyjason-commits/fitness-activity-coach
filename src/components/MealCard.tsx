@@ -817,7 +817,7 @@ export function MealCard({
                 <div className="mt-2 space-y-2">
                   <p className="truncate text-sm">{photo.name}</p>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Analysis sends the photo to OpenRouter. The photo is not saved with your meal.
+                    Analysis sends the photo to DeepInfra. The photo is not saved with your meal.
                     {drafts.length > 0 && ' A new estimate replaces the food rows below.'}
                   </p>
                   {photoError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{photoError}</p>}

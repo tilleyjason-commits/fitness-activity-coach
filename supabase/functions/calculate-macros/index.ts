@@ -3,16 +3,16 @@
 // POST { description: string, meal_slot: MealSlot }  (Authorization: user JWT required)
 // → { foods, meal_total, provider, model }
 //
-// Typed meals and photos both go only to OpenRouter, with no-retention routing
-// (openrouter.ts). There is no second service: when it is unavailable the user
+// Typed meals and photos both go only to DeepInfra, which does not store them
+// (deepinfra.ts). There is no second service: when it is unavailable the user
 // retries or enters the meal manually.
 //
-// Required secret: OPENROUTER_API_KEY
+// Required secret: DEEPINFRA_API_KEY
 // (SUPABASE_URL / SUPABASE_ANON_KEY injected automatically)
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { createMacroHandler, type RateLimitDecision } from './handler.ts';
-import { requestPhotoEstimate, requestTextEstimate } from './openrouter.ts';
+import { requestPhotoEstimate, requestTextEstimate } from './deepinfra.ts';
 
 const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
 const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
@@ -46,13 +46,13 @@ async function consumeRateLimit(_userId: string, authHeader: string): Promise<Ra
   return data as RateLimitDecision;
 }
 
-const openRouterKey = () => Deno.env.get('OPENROUTER_API_KEY') ?? '';
+const deepInfraKey = () => Deno.env.get('DEEPINFRA_API_KEY') ?? '';
 
 const handler = createMacroHandler({
   verifyUser,
   consumeRateLimit,
-  callTextProvider: (description, slot) => requestTextEstimate(description, slot, openRouterKey()),
-  callPhotoProvider: (photo, slot) => requestPhotoEstimate(photo, slot, openRouterKey()),
+  callTextProvider: (description, slot) => requestTextEstimate(description, slot, deepInfraKey()),
+  callPhotoProvider: (photo, slot) => requestPhotoEstimate(photo, slot, deepInfraKey()),
   log: (...parts: string[]) => console.error(...parts),
 });
 

@@ -17,13 +17,12 @@ MODIFIED FILES:
 10. src/pages/LogNutrition.tsx - Add link to macro tracker
 
 IMPORTANT IMPLEMENTATION DETAILS:
-- The Edge Function calls OpenRouter first, then NVIDIA NIM at
-  `https://api.nvcf.nvidia.com/v1/chat/completions` with model `z-ai/glm-5.2`
-- It reads `OPENROUTER_API_KEY` and `NVIDIA_API_KEY` from Supabase secrets;
-  OpenRouter is primary and NVIDIA is the fallback
-- The function parses either provider's JSON response and uses Supabase only for
+- The Edge Function calls DeepInfra only, with model
+  `deepseek-ai/DeepSeek-V4.1-Flash-1214`; there is no fallback provider
+- It reads `DEEPINFRA_API_KEY` from Supabase secrets
+- The function parses the provider's JSON response and uses Supabase only for
   authentication and the server-enforced rate-limit RPC
-- Use fetch() in Deno for the NVIDIA API call
+- Use fetch() in Deno for the DeepInfra API call
 - The frontend calls the Edge Function with supabase.functions.invoke('calculate-macros', { body: { description, meal_slot } })
 - syncDailyTotals() queries meal_logs, sums totals, then updates daily_logs
 - MealCard has 5 states: idle, calculating, results, saved, error

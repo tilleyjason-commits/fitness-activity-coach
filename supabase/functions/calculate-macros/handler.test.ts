@@ -41,8 +41,8 @@ const SAMPLE_FOODS = {
   meal_total: { calories: 165, protein_g: 31, carbs_g: 0, fat_g: 3.6 },
 };
 
-function openrouterOk(): ProviderAttempt {
-  return { provider: 'openrouter', model: 'openai/gpt-4o-mini', response: providerOk(SAMPLE_FOODS) };
+function deepinfraOk(): ProviderAttempt {
+  return { provider: 'deepinfra', model: 'deepseek-ai/DeepSeek-V4.1-Flash-1214', response: providerOk(SAMPLE_FOODS) };
 }
 
 function makeDeps(overrides: Partial<MacroHandlerDeps> = {}): MacroHandlerDeps {
@@ -50,8 +50,8 @@ function makeDeps(overrides: Partial<MacroHandlerDeps> = {}): MacroHandlerDeps {
     verifyUser: vi.fn().mockResolvedValue('user-1'),
     consumeRateLimit: vi.fn().mockResolvedValue({ allowed: true }),
     // A new response each time: a body can be read only once.
-    callTextProvider: vi.fn(async () => openrouterOk()),
-    callPhotoProvider: vi.fn(async () => openrouterOk()),
+    callTextProvider: vi.fn(async () => deepinfraOk()),
+    callPhotoProvider: vi.fn(async () => deepinfraOk()),
     log: vi.fn(),
     ...overrides,
   };
@@ -67,39 +67,41 @@ function post(body: unknown, headers: Record<string, string> = {}): Request {
 
 import handlerSource from './handler.ts?raw';
 import indexSource from './index.ts?raw';
-import { requestPhotoEstimate, requestTextEstimate } from './openrouter.ts';
-import openrouterSource from './openrouter.ts?raw';
+import { requestPhotoEstimate, requestTextEstimate } from './deepinfra.ts';
+import deepinfraSource from './deepinfra.ts?raw';
 
-it('uses inline photo input and retention-restricted OpenRouter routing', async () => {
+it('sends the photo inline to DeepInfra with thinking off', async () => {
   const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response('{}'));
   const photo = 'data:image/jpeg;base64,/9j/2Q==';
   await requestPhotoEstimate(photo, 'lunch', 'test-key', fetcher);
   expect(fetcher).toHaveBeenCalledTimes(1);
   const [url, options] = fetcher.mock.calls[0];
-  expect(url).toBe('https://openrouter.ai/api/v1/chat/completions');
+  expect(url).toBe('https://api.deepinfra.com/v1/openai/chat/completions');
   expect(options?.redirect).toBe('error');
   const body = JSON.parse(String(options?.body));
-  expect(body.model).toBe('openai/gpt-4o-mini');
-  expect(body.provider).toMatchObject({ zdr: true, data_collection: 'deny' });
+  expect(body.model).toBe('deepseek-ai/DeepSeek-V4.1-Flash-1214');
+  // Thinking counts against max_tokens, so photo answers get cut off when it is on.
+  expect(body.reasoning_effort).toBe('none');
   expect(body.messages[1].content).toEqual([
     { type: 'text', text: expect.stringContaining('lunch') },
     { type: 'image_url', image_url: { url: photo } },
   ]);
 });
 
-it('sends typed meals with the same no-retention routing and time limit as photos', async () => {
+it('sends typed meals with the same address, settings and time limit as photos', async () => {
   const timeout = vi.spyOn(AbortSignal, 'timeout');
   const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response('{}'));
   await requestPhotoEstimate('data:image/jpeg;base64,/9j/2Q==', 'lunch', 'test-key', fetcher);
   await requestTextEstimate(DESCRIPTION, 'dinner', 'test-key', fetcher);
   const [photoCall, textCall] = fetcher.mock.calls;
   const body = JSON.parse(String(textCall[1]?.body));
-  expect(textCall[0]).toBe('https://openrouter.ai/api/v1/chat/completions');
+  expect(textCall[0]).toBe('https://api.deepinfra.com/v1/openai/chat/completions');
   expect(textCall[1]?.redirect).toBe('error');
   expect(textCall[1]?.signal).toBeInstanceOf(AbortSignal);
   expect(timeout.mock.calls).toEqual([[30_000], [30_000]]);
-  expect(body.provider).toEqual({ zdr: true, data_collection: 'deny', require_parameters: true });
-  expect(body.provider).toEqual(JSON.parse(String(photoCall[1]?.body)).provider);
+  const settings = { model: 'deepseek-ai/DeepSeek-V4.1-Flash-1214', reasoning_effort: 'none', temperature: 0.1, max_tokens: 2048, stream: false, response_format: { type: 'json_object' } };
+  expect(body).toEqual({ ...settings, messages: expect.any(Array) });
+  expect(JSON.parse(String(photoCall[1]?.body))).toEqual({ ...settings, messages: expect.any(Array) });
   expect(body.messages[1]).toEqual({ role: 'user', content: `Meal slot: dinner\nMeal description: ${DESCRIPTION}` });
   expect(body.messages[0].content).toMatch(/USDA/);
   timeout.mockRestore();
@@ -194,7 +196,7 @@ describe('calculate-macros handler', () => {
 
   it('does not offer a meal to save when the AI sees no food', async () => {
     deps = makeDeps({ callPhotoProvider: vi.fn().mockResolvedValue({
-      ...openrouterOk(), response: providerOk({ foods: [] }),
+      ...deepinfraOk(), response: providerOk({ foods: [] }),
     }) });
     const response = await createMacroHandler(deps)(post(photoBody, AUTH));
     expect(response.status).toBe(422);
@@ -243,12 +245,12 @@ describe('calculate-macros handler', () => {
     expect(deps.callTextProvider).not.toHaveBeenCalled();
   });
 
-  const reply = (response: Response): ProviderAttempt => ({ provider: 'openrouter', model: 'openai/gpt-4o-mini', response });
+  const reply = (response: Response): ProviderAttempt => ({ provider: 'deepinfra', model: 'deepseek-ai/DeepSeek-V4.1-Flash-1214', response });
 
   it('returns a typed estimate from one request', async () => {
     const res = await createMacroHandler(deps)(post(VALID_BODY, AUTH));
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ provider: 'openrouter', model: 'openai/gpt-4o-mini', meal_total: SAMPLE_FOODS.meal_total });
+    expect(await res.json()).toMatchObject({ provider: 'deepinfra', model: 'deepseek-ai/DeepSeek-V4.1-Flash-1214', meal_total: SAMPLE_FOODS.meal_total });
     expect(deps.callTextProvider).toHaveBeenCalledExactlyOnceWith(DESCRIPTION, 'lunch');
     expect(deps.callPhotoProvider).not.toHaveBeenCalled();
   });
@@ -256,7 +258,7 @@ describe('calculate-macros handler', () => {
   it.each([429, 500, 503])('tries a typed meal once more after a %i', async (status) => {
     deps.callTextProvider = vi.fn()
       .mockResolvedValueOnce(reply(new Response('busy', { status })))
-      .mockResolvedValueOnce(openrouterOk());
+      .mockResolvedValueOnce(deepinfraOk());
     const res = await createMacroHandler(deps)(post(VALID_BODY, AUTH));
     expect(res.status).toBe(200);
     expect(deps.callTextProvider).toHaveBeenCalledTimes(2);
@@ -285,9 +287,9 @@ describe('calculate-macros handler', () => {
   });
 
   it('knows only one AI service', () => {
-    const source = indexSource + handlerSource + openrouterSource;
-    expect(source.match(/https:\/\/[^/'"]+/g)).toEqual(['https://openrouter.ai']);
-    expect(source).not.toMatch(/nvidia/i);
+    const source = indexSource + handlerSource + deepinfraSource;
+    expect(source.match(/https:\/\/[^/'"]+/g)).toEqual(['https://api.deepinfra.com']);
+    expect(source).not.toMatch(/nvidia|openrouter/i);
   });
 
   it('accepts authenticated pre_workout_snack and bedtime_snack slots', async () => {
@@ -345,8 +347,8 @@ describe('calculate-macros handler', () => {
   it('never logs the meal description, auth header, or provider body', async () => {
     deps = makeDeps({
       callTextProvider: vi.fn().mockResolvedValue({
-        provider: 'openrouter',
-        model: 'openai/gpt-4o-mini',
+        provider: 'deepinfra',
+        model: 'deepseek-ai/DeepSeek-V4.1-Flash-1214',
         response: new Response('provider secret sauce diagnostics', { status: 500 }),
       }),
     });

@@ -23,10 +23,10 @@ Ship in this order — each step depends on the previous one being live:
 
 2. **Edge Function**: `supabase functions deploy calculate-macros`.
    The function *fails closed* if `consume_macro_calc_quota()` is missing, so the
-   migration must be applied first. Required function secret: `OPENROUTER_API_KEY`.
+   migration must be applied first. Required function secret: `DEEPINFRA_API_KEY`.
    `SUPABASE_URL`/`SUPABASE_ANON_KEY` are injected automatically.
-   Provider policy: typed meals and photos go only to **OpenRouter**, limited to
-   providers that keep nothing (`zdr`, `data_collection: 'deny'`). There is no
+   Provider policy: typed meals and photos go only to **DeepInfra**, which
+   does not store inputs or outputs. There is no
    second service: on failure the user retries or enters the meal manually.
    The function must also be **redeployed before the 014 frontend**: its
    request allowlist must recognize `pre_workout_snack`/`bedtime_snack` before

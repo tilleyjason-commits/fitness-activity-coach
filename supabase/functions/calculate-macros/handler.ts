@@ -13,7 +13,7 @@
 //   503 { error: { code: 'provider_unavailable' } }   — the AI service failed
 //   500 { error: { code: 'internal' } }               — unexpected fault
 //
-// Provider policy: OpenRouter only, with no-retention routing (openrouter.ts).
+// Provider policy: DeepInfra only, which does not store requests (deepinfra.ts).
 //
 // Log hygiene: nothing user-supplied (meal descriptions), no auth headers, no
 // provider response bodies — only codes, statuses, and lengths.
@@ -47,7 +47,7 @@ export interface RateLimitDecision {
 }
 
 export interface ProviderAttempt {
-  provider: 'openrouter';
+  provider: 'deepinfra';
   /** Exact model id sent to the provider. */
   model: string;
   response: Response;
