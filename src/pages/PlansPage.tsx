@@ -189,10 +189,11 @@ function PlansEditor() {
   }
 
   const load = useCallback(async () => {
+    if (!userId) return;
     setLoading(true);
     setLoadError(null);
     try {
-      const [summaries, customRows] = await Promise.all([listPlans(), listCustomExercises()]);
+      const [summaries, customRows] = await Promise.all([listPlans(userId), listCustomExercises(userId)]);
       const first = summaries.find((item) => item.active) ?? summaries[0];
       const next = first ? await getPlan(first.id) : blankPlan();
       setPlans(summaries);
@@ -204,12 +205,12 @@ function PlansEditor() {
     } finally {
       setLoading(false);
     }
-  }, [showPlan]);
+  }, [showPlan, userId]);
 
   // By id: a refreshed session is a new user object and must not reload over edits.
   useEffect(() => {
-    if (userId) void load();
-  }, [load, userId]);
+    void load();
+  }, [load]);
 
   function ask(trigger: HTMLButtonElement, next: Question) {
     confirm.triggerRef.current = trigger;
@@ -269,8 +270,9 @@ function PlansEditor() {
 
   /** Current plan list, or null when only the refresh failed. */
   async function refreshPlans(): Promise<PlanSummary[] | null> {
+    if (!userId) return null;
     try {
-      const summaries = await listPlans();
+      const summaries = await listPlans(userId);
       setPlans(summaries);
       return summaries;
     } catch (e) {
@@ -714,7 +716,7 @@ function PlansEditor() {
                     cue: '',
                   }).then(() => {
                     setCustomName('');
-                    return listCustomExercises().then(setCustom);
+                    return listCustomExercises(user.id).then(setCustom);
                   }).catch((e: unknown) => fail(e, 'save'));
                 }}
               >

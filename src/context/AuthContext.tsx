@@ -19,21 +19,33 @@ import { supabase } from '~/lib/supabase';
 
 export type SignOutScope = 'local' | 'global';
 
+export interface SignUpResult {
+  error: string | null;
+  /** True when no session was opened: the emailed code has to be entered first. */
+  needsConfirmation: boolean;
+}
+
 interface AuthContextValue {
   user: User | null;
   session: Session | null;
   loading: boolean;
   /** True when the first session lookup is taking unusually long (still loading, NOT signed out). */
   stalled: boolean;
-  /** True after the user opened a password-recovery email link; they must set a new password. */
+  /** True after a recovery code or link was accepted; the user must set a new password. */
   passwordRecovery: boolean;
   /** Sends a reset email. Returns an error message on failure, null on success. */
   resetPassword: (email: string) => Promise<string | null>;
+  /** Signs in with the code from a reset email. Returns an error message or null. */
+  verifyRecoveryCode: (email: string, code: string) => Promise<string | null>;
   /** Sets a new password for the current (recovery) session. Returns an error message or null. */
   updatePassword: (password: string) => Promise<string | null>;
   /** Returns an error message on failure, null on success. */
   signIn: (email: string, password: string) => Promise<string | null>;
-  signUp: (email: string, password: string) => Promise<string | null>;
+  signUp: (email: string, password: string) => Promise<SignUpResult>;
+  /** Confirms a new account with the emailed code and signs in. Returns an error message or null. */
+  verifySignupCode: (email: string, code: string) => Promise<string | null>;
+  /** Emails a new sign-up code. Returns an error message or null. */
+  resendSignupCode: (email: string) => Promise<string | null>;
   /** Signs out this device by default (`local`), or all sessions when `global`. */
   signOut: (scope?: SignOutScope) => Promise<void>;
 }
@@ -45,6 +57,19 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 // subscribed. Read the hash synchronously at load so neither race loses it.
 const LOADED_FROM_RECOVERY_LINK =
   typeof window !== 'undefined' && /[#&]type=recovery(&|$)/.test(window.location.hash);
+
+/**
+ * Emails carry a code to type instead of a link, because mail scanners open
+ * links: that confirmed accounts nobody had confirmed and used up reset links.
+ */
+async function verifyEmailCode(email: string, token: string, type: 'signup' | 'recovery') {
+  const { error } = await supabase.auth.verifyOtp({ email: email.trim(), token, type });
+  if (!error) return null;
+  // Supabase answers the same for a wrong and an expired code.
+  return error.code === 'otp_expired'
+    ? 'That code is wrong or has expired. Check it, or send a new one.'
+    : error.message;
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
@@ -71,6 +96,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!active) return;
         sessionRef.current = data.session;
         setSession(data.session);
+        // The reset link was dead: the next sign-in is an ordinary one.
+        if (!data.session) setPasswordRecovery(false);
         setLoading(false);
         setStalled(false);
         clearTimeout(fallback);
@@ -92,6 +119,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // getSession rejected: there is no readable session, so this one is a
         // real "signed out" answer, not a slow one.
         if (active) {
+          setPasswordRecovery(false);
           setLoading(false);
           setStalled(false);
           clearTimeout(fallback);
@@ -108,9 +136,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (event === 'SIGNED_OUT' && previous?.user?.id) {
         void resolvePendingAccountDeletion(previous.user.id, previous.access_token).catch(() => {});
       }
-      // The recovery link signs the user in with a one-time session. Flag it so
-      // the app sends them to the new-password form instead of the dashboard.
+      // A recovery code or link signs the user in. Flag it so the app sends them
+      // to the new-password form instead of the dashboard. Do not clear the flag
+      // on SIGNED_IN: auth-js repeats that event when the tab regains focus.
       if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true);
+      if (event === 'SIGNED_OUT') setPasswordRecovery(false);
       // TOKEN_REFRESHED after a mobile window switch must not replace the
       // session object: a new user identity remounts AuthGuard and wipes
       // in-memory workout state.
@@ -128,22 +158,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signIn = useCallback(async (email: string, password: string) => {
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
     return error ? error.message : null;
   }, []);
 
-  const signUp = useCallback(async (email: string, password: string) => {
-    const { error } = await supabase.auth.signUp({ email, password });
+  const signUp = useCallback(async (email: string, password: string): Promise<SignUpResult> => {
+    const { data, error } = await supabase.auth.signUp({ email: email.trim(), password });
+    if (error) return { error: error.message, needsConfirmation: false };
+    return { error: null, needsConfirmation: !data.session };
+  }, []);
+
+  const verifySignupCode = useCallback(
+    (email: string, code: string) => verifyEmailCode(email, code, 'signup'),
+    [],
+  );
+
+  const resendSignupCode = useCallback(async (email: string) => {
+    const { error } = await supabase.auth.resend({ type: 'signup', email: email.trim() });
     return error ? error.message : null;
   }, []);
 
   const resetPassword = useCallback(async (email: string) => {
-    // Land back on the app root; the recovery event (not the URL) drives the UI,
-    // which keeps this working under HashRouter.
+    // Only matters for an email that still carries a link: land on the app root,
+    // where the recovery event (not the URL) drives the UI under HashRouter.
     const redirectTo = `${window.location.origin}${import.meta.env.BASE_URL}`;
-    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo });
     return error ? error.message : null;
   }, []);
+
+  const verifyRecoveryCode = useCallback(
+    (email: string, code: string) => verifyEmailCode(email, code, 'recovery'),
+    [],
+  );
 
   const updatePassword = useCallback(async (password: string) => {
     const { error } = await supabase.auth.updateUser({ password });
@@ -177,12 +223,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       stalled,
       passwordRecovery,
       resetPassword,
+      verifyRecoveryCode,
       updatePassword,
       signIn,
       signUp,
+      verifySignupCode,
+      resendSignupCode,
       signOut,
     }),
-    [session, loading, stalled, passwordRecovery, resetPassword, updatePassword, signIn, signUp, signOut],
+    [
+      session,
+      loading,
+      stalled,
+      passwordRecovery,
+      resetPassword,
+      verifyRecoveryCode,
+      updatePassword,
+      signIn,
+      signUp,
+      verifySignupCode,
+      resendSignupCode,
+      signOut,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

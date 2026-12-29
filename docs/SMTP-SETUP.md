@@ -33,8 +33,31 @@ Supabase's built-in auth email sender is limited to roughly **2 emails per hour*
      - `https://tilleyjason-commits.github.io/fitness-activity-coach/**`
      - `http://localhost:5173/**`
 
-6. **Verify end-to-end delivery**
+6. **Email templates: send a code, never a link**
+   - Company mail scanners open every link in an email. A scanner confirmed an account seconds after sign-up, before its owner had read the email, and it uses up password-reset links the same way. So the app asks for an 8-digit code, and the emails must not contain `{{ .ConfirmationURL }}`.
+   - Deploy the app version that asks for a code **first**. Older versions have no field to enter it.
+   - In **Authentication → Emails**, set **Confirm signup** (subject `Your Fitness Activity Coach code`):
+
+     ```html
+     <h2>Confirm your email address</h2>
+     <p>Enter this code in Fitness Activity Coach to finish signing up:</p>
+     <p style="font-size:28px;letter-spacing:4px"><strong>{{ .Token }}</strong></p>
+     <p>It works for one hour. If you didn't sign up, you can ignore this email.</p>
+     ```
+
+   - And **Reset password** (subject `Your password reset code`):
+
+     ```html
+     <h2>Reset your password</h2>
+     <p>Enter this code in Fitness Activity Coach to choose a new password:</p>
+     <p style="font-size:28px;letter-spacing:4px"><strong>{{ .Token }}</strong></p>
+     <p>It works for one hour. If you didn't ask for this, you can ignore this email.</p>
+     ```
+
+   - Keep the code length (`mailer_otp_length`) at **8** and the expiry (`mailer_otp_exp`) at **3600** seconds. `src/pages/Login.tsx` accepts exactly 8 digits.
+
+7. **Verify end-to-end delivery**
    - Sign up using a real email address that is **not** a member of the Supabase organization.
-   - Confirm the signup verification email arrives promptly (not in spam) and that clicking the confirmation link lands on `https://fitness-coach-xi-nine.vercel.app/`.
-   - Trigger a password reset from **Forgot your password?** and verify the recovery link opens the reset-password screen.
+   - Confirm the code arrives promptly (not in spam) and that entering it opens the setup page.
+   - Choose **Forgot your password?** and verify that the code opens the new-password form.
    - Delete the test account in **More → Your data → Delete account** when finished.
